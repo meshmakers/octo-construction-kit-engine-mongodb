@@ -16,7 +16,10 @@ namespace Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 ///     <see cref="StartValue" /> when the range has handed out no number in that interval yet.
 /// </param>
 /// <param name="DocumentCount">The released documents read for the range and fiscal year, the irregular ones included.</param>
-/// <param name="Missing">The counter values no document carries, as ascending, non-overlapping intervals.</param>
+/// <param name="Missing">
+///     The counter values no document carries, as ascending, non-overlapping intervals; at most
+///     <see cref="NumberRangeGapReportLimits.MaxMissing" /> are listed, the lowest first (<see cref="MissingTruncated" />).
+/// </param>
 /// <param name="Duplicates">The counter values more than one document carries, ascending.</param>
 /// <param name="Irregular">
 ///     Documents counted for the range and fiscal year whose number lies outside the interval, or whose number does not
@@ -32,7 +35,15 @@ public sealed record NumberRangeGapReport(
     IReadOnlyList<NumberRangeGap> Missing,
     IReadOnlyList<NumberRangeDuplicate> Duplicates,
     IReadOnlyList<NumberRangeIrregularNumber> Irregular,
-    long IrregularCount);
+    long IrregularCount)
+{
+    /// <summary>
+    ///     True when the interval has more missing intervals than <see cref="Missing" /> lists
+    ///     (<see cref="NumberRangeGapReportLimits.MaxMissing" />): the numbers above the last listed interval are not
+    ///     proven complete.
+    /// </summary>
+    public bool MissingTruncated { get; init; }
+}
 
 /// <summary>Counter values <paramref name="From" /> to <paramref name="To" /> (both included) no document carries.</summary>
 /// <param name="From">First missing value.</param>
@@ -58,6 +69,9 @@ public static class NumberRangeGapReportLimits
 {
     /// <summary>Most irregular documents the report lists.</summary>
     public const int MaxIrregular = 1000;
+
+    /// <summary>Most missing intervals the report lists.</summary>
+    public const int MaxMissing = 1000;
 
     /// <summary>Largest interval (CurrentValue - StartValue + 1) the report checks.</summary>
     public const long MaxInterval = 100_000_000;

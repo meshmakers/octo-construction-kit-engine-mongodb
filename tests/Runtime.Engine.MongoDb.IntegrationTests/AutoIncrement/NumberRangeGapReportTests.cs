@@ -315,6 +315,108 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
         });
     }
 
+    /// <summary>
+    ///     With the year after the counter (<c>RE-{counter:D5}-{yyyy}</c>) the prefix does not hold the year, so the
+    ///     report of 2027 reads the numbers of 2028 too: they are neither counted nor irregular there, while a malformed
+    ///     number of 2027 stays irregular in 2027 only.
+    /// </summary>
+    [Fact]
+    public async Task YearAfterTheCounter_NumbersOfAnotherFiscalYear_AreNotIrregular()
+    {
+        await WithTenantAsync("gapyearlast", async (repository, database) =>
+        {
+            await InsertInvoiceRangeAsync(repository, database, "RE-{counter:D5}-{yyyy}", (2027, 2), (2028, 1));
+            await SeedInvoiceAsync(database, "RE-00001-2027", Released);
+            await SeedInvoiceAsync(database, "RE-00002-2027", Released);
+            await SeedInvoiceAsync(database, "RE-00001-2028", Released);
+            var malformed = await SeedInvoiceAsync(database, "RE-0003-2027", Released);
+
+            var year2027 = await ReportAsync(repository, InvoiceRange, 2027);
+            var year2028 = await ReportAsync(repository, InvoiceRange, 2028);
+
+            Assert.Equal(3, year2027.DocumentCount);
+            Assert.Empty(year2027.Missing);
+            Assert.Empty(year2027.Duplicates);
+            var irregular = Assert.Single(year2027.Irregular);
+            Assert.Equal((malformed, "RE-0003-2027"), (irregular.Document.RtId, irregular.Number));
+            Assert.Equal(1, year2027.IrregularCount);
+
+            Assert.Equal(1, year2028.DocumentCount);
+            Assert.Empty(year2028.Missing);
+            Assert.Empty(year2028.Irregular);
+        });
+    }
+
+    /// <summary>
+    ///     A range without periods with String numbers reads every numbered document, not only those with the format's
+    ///     prefix: a malformed number such as <c>BROKEN</c> is irregular and counted.
+    /// </summary>
+    [Fact]
+    public async Task RangeWithoutPeriods_StringNumberWithoutThePrefix_IsIrregular()
+    {
+        await WithTenantAsync("gapflat", async (repository, database) =>
+        {
+            await InsertPeriodFreeInvoiceRangeAsync(repository, "N-{0:D5}", 2);
+            await SeedInvoiceAsync(database, "N-00001", Released);
+            await SeedInvoiceAsync(database, "N-00002", Released);
+            var broken = await SeedInvoiceAsync(database, "BROKEN", Released);
+
+            var report = await ReportAsync(repository, InvoiceRange, null);
+
+            Assert.Equal(3, report.DocumentCount);
+            Assert.Empty(report.Missing);
+            var irregular = Assert.Single(report.Irregular);
+            Assert.Equal((broken, "BROKEN", (long?)null),
+                (irregular.Document.RtId, irregular.Number, irregular.SequenceValue));
+        });
+    }
+
+    /// <summary>
+    ///     A legacy format whose specifier writes more than digits (<c>{0:N0}</c> writes a group separator) cannot be
+    ///     read back: the report refuses it instead of listing every number from 1,000 on as irregular and missing.
+    /// </summary>
+    [Fact]
+    public async Task LegacyFormatWithAGroupSeparator_IsRefused()
+    {
+        await WithTenantAsync("gapgroup", async (repository, database) =>
+        {
+            await InsertPeriodFreeInvoiceRangeAsync(repository, "INV-{0:N0}", 1);
+            await SeedInvoiceAsync(database, "INV-1", Released);
+
+            using var session = await repository.GetSessionAsync();
+            var refused = await Assert.ThrowsAsync<AutoIncrementFailedException>(() =>
+                repository.GetNumberRangeGapReportAsync(session, InvoiceRange, null,
+                    TestContext.Current.CancellationToken));
+            Assert.Contains("cannot read its numbers back", refused.Message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    ///     Every second number missing: the report lists the lowest <see cref="NumberRangeGapReportLimits.MaxMissing" />
+    ///     missing intervals and says that there are more, instead of building one entry per missing number.
+    /// </summary>
+    [Fact]
+    public async Task ManyMissingIntervals_AreBounded_AndTheReportSaysSo()
+    {
+        await WithTenantAsync("gapmany", async (repository, database) =>
+        {
+            const int documents = NumberRangeGapReportLimits.MaxMissing + 1;
+            await InsertInvoiceRangeAsync(repository, database, (2027, 2L * documents + 1));
+            await SeedInvoicesAsync(database, Enumerable.Range(1, documents).Select(i => Number(2027, 2L * i)));
+
+            var report = await ReportAsync(repository, InvoiceRange, 2027);
+
+            Assert.Equal(documents, report.DocumentCount);
+            Assert.Equal(NumberRangeGapReportLimits.MaxMissing, report.Missing.Count);
+            Assert.True(report.MissingTruncated);
+            Assert.Equal((1L, 1L), (report.Missing[0].From, report.Missing[0].To));
+            Assert.Equal((3L, 3L), (report.Missing[1].From, report.Missing[1].To));
+
+            var clean = await ReportAsync(repository, InvoiceRange, 2026);
+            Assert.False(clean.MissingTruncated);
+        });
+    }
+
     private static IEnumerable<BsonDocument> Stages(BsonValue node)
     {
         switch (node)
@@ -353,6 +455,18 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 
     private static string Number(int fiscalYear, long value) => $"RE-{fiscalYear:D4}-{value:D5}";
 
+    /// <summary>The invoice range without periods (numbers of no fiscal year), with its counter at <paramref name="currentValue" />.</summary>
+    private static async Task InsertPeriodFreeInvoiceRangeAsync(ITenantRepository repository, string format,
+        int currentValue)
+    {
+        var counter = await NewInvoiceRangeAsync(repository);
+        counter.Format = format;
+        counter.PeriodKind = null;
+        counter.ReferenceTimeZone = null;
+        counter.CurrentValue = currentValue;
+        await ApplyAsync(repository, Insert(counter));
+    }
+
     private static async Task<NumberRangeGapReport> ReportAsync(ITenantRepository repository, string range,
         int? fiscalYear)
     {
@@ -364,10 +478,16 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
     }
 
     /// <summary>The fiscal-year range of the invoices, with the given period counters.</summary>
+    private static Task InsertInvoiceRangeAsync(ITenantRepository repository, IMongoDatabase database,
+        params (int FiscalYear, long CurrentValue)[] periods) =>
+        InsertInvoiceRangeAsync(repository, database, "RE-{yyyy}-{counter:D5}", periods);
+
+    /// <summary>The fiscal-year range of the invoices with <paramref name="format" /> and the given period counters.</summary>
     private static async Task InsertInvoiceRangeAsync(ITenantRepository repository, IMongoDatabase database,
-        params (int FiscalYear, long CurrentValue)[] periods)
+        string format, params (int FiscalYear, long CurrentValue)[] periods)
     {
         var counter = await NewInvoiceRangeAsync(repository);
+        counter.Format = format;
         await ApplyAsync(repository, Insert(counter));
 
         if (periods.Length > 0)
@@ -429,6 +549,20 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
             ["rtChangedDateTime"] = now, ["attributes"] = attributes
         }, cancellationToken: TestContext.Current.CancellationToken);
         return new OctoObjectId(id.ToString());
+    }
+
+    /// <summary>Stores released invoices with <paramref name="numbers" /> in one write, bypassing the allocator.</summary>
+    private static async Task SeedInvoicesAsync(IMongoDatabase database, IEnumerable<string> numbers)
+    {
+        var now = DateTime.UtcNow;
+        var documents = numbers.Select(number => new BsonDocument
+        {
+            ["_id"] = ObjectId.GenerateNewId(), ["ckTypeId"] = InvoiceTypeId.SemanticVersionedFullName,
+            ["rtCreationDateTime"] = now, ["rtChangedDateTime"] = now,
+            ["attributes"] = new BsonDocument { ["title"] = "seeded", ["documentState"] = Released, ["number"] = number }
+        });
+        await database.GetCollection<BsonDocument>(InvoiceCollection)
+            .InsertManyAsync(documents, cancellationToken: TestContext.Current.CancellationToken);
     }
 
     private static IEntityUpdateInfo<RtEntity> Insert(RtEntity entity) => EntityUpdateInfo<RtEntity>.CreateInsert(entity);

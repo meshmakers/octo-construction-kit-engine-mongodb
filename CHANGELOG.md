@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#9763 Fix: the gap report (review of #292) skips a number of another fiscal year when the year stands after the
+  counter (`RE-{counter:D5}-{yyyy}`) instead of listing it as irregular; reads every String number of a range without
+  periods, so a malformed one without the prefix is irregular; reads a format that shows the counter twice; refuses a
+  legacy format whose specifier writes more than digits (`{0:N0}`) instead of reporting false gaps; lists at most 1000
+  missing intervals (`NumberRangeGapReportLimits.MaxMissing`, new `NumberRangeGapReport.MissingTruncated`); and lists
+  no duplicate whose second read finds fewer than two documents. A release in a tenant without the
+  `System/DocumentAuditEntry` type is refused instead of written without its audit entry. Tests:
+  `AutoIncrementNumberReaderTests`, `NumberRangeGapReportTests`. Docs: `docs/number-range-gap-report.md`,
+  `docs/test-configuration.md` (the distributed lock tests with wall-clock bounds are `Stress`).
 - AB#9758 Fix: `AutoIncrementModifier` judges a partial update by the type of the stored entity (design note D13): an
   update that names a sibling type of the stored document's collection and releases a stored draft numbers it from the
   draft's range, and one that supplies its number is refused (message 174); before, the modifier skipped such an update

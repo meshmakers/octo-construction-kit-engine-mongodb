@@ -467,10 +467,12 @@ public class AutoIncrementModifier(
 
         if (!DocumentAuditTrail.TryGetGraph(ckCacheService, repositoryDataSource.TenantId, out var auditGraph))
         {
-            logger.LogWarning(
-                "Tenant '{TenantId}' has no System/DocumentAuditEntry type; {Count} release(s) are not audited",
-                repositoryDataSource.TenantId, released.Count);
-            return;
+            // The System model that has the release configuration has the audit type too: a tenant without it is
+            // inconsistent, and a document is never released without its Release entry.
+            throw new InvalidOperationException(
+                $"Tenant '{repositoryDataSource.TenantId}' has no System/DocumentAuditEntry type: the release of " +
+                $"{released.Count} document(s) of number range '{released[0].Request.Reference}' cannot be audited " +
+                "and is refused.");
         }
 
         var caller = session.GetSecurityContext();

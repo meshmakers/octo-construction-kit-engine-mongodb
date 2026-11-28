@@ -29,15 +29,17 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.PreDocumentModific
 ///         <c>StartValue</c> (or 1) to the current value of the fiscal year's period (of the range without periods).</item>
 ///         <item>Every concrete CK type with an attribute whose <c>autoIncrementReference</c> names the range is read
 ///         with one aggregation per type and attribute: <c>$match</c> on the type, on the number attribute - for a String
-///         number an anchored prefix (<see cref="AutoIncrementNumberReader.Prefix" />, the fiscal year included), so
-///         the numbers of one fiscal year are a range of the index the document model declares on the number attribute,
-///         for a numeric number every number -, on the released state values of the range's release configuration
+///         number of a fiscal year an anchored prefix (<see cref="AutoIncrementNumberReader.Prefix" />, the fiscal year
+///         included when it stands before the counter), so the numbers of one fiscal year are a range of the index the
+///         document model declares on the number attribute, for a String number of a range without periods every
+///         string, for a numeric number every number -, on the released state values of the range's release configuration
 ///         (drafts have no number and are not read) and on the caller's data-permission read filter; <c>$project</c>
 ///         keeps the id and the number.</item>
 ///         <item>Each number is read back into its counter value with the range's format. Values seen are marked in a
 ///         bit set over the interval; a value seen twice is a duplicate, whose documents a second, indexed read
 ///         (<c>$in</c> on the duplicate numbers) collects. A number outside the interval, or one that does not have the
-///         format, is irregular.</item>
+///         format, is irregular; a number of another fiscal year (read when the year stands after the counter) is
+///         skipped. At most <see cref="NumberRangeGapReportLimits.MaxMissing" /> missing intervals are listed.</item>
 ///     </list>
 ///     The report never writes and never reads as the system: a document the caller may not read is not counted, so
 ///     its number shows as missing.
@@ -112,6 +114,11 @@ internal sealed class NumberRangeGapReportQuery(
         long documentCount = 0;
 
         var sources = GetSources(numberRange, release);
+        if (sources.Any(IsStringNumber))
+        {
+            RequireReadableFormat(counter, numberRange, settings, reader, startValue);
+        }
+
         foreach (var source in sources)
         {
             var filter = await BuildFilterAsync(source, reader, null).ConfigureAwait(false);
@@ -121,14 +128,22 @@ internal sealed class NumberRangeGapReportQuery(
             {
                 foreach (var row in cursor.Current)
                 {
-                    documentCount++;
                     var number = NumberText(row);
                     if (!TryReadValue(source, reader, row, out var value))
                     {
+                        // The prefix does not hold the year when it stands after the counter: a number of another
+                        // fiscal year is read here, and it is neither counted nor irregular in this one.
+                        if (IsStringNumber(source) && reader.BelongsToAnotherFiscalYear(number))
+                        {
+                            continue;
+                        }
+
+                        documentCount++;
                         AddIrregular(new NumberRangeIrregularNumber(DocumentId(source, row), number, null));
                         continue;
                     }
 
+                    documentCount++;
                     if (value < startValue || value > currentValue)
                     {
                         AddIrregular(new NumberRangeIrregularNumber(DocumentId(source, row), number, value));
@@ -149,8 +164,9 @@ internal sealed class NumberRangeGapReportQuery(
         var duplicates = await CollectDuplicatesAsync(handle, sources, reader, settings, fiscalYear, duplicateValues,
             cancellationToken).ConfigureAwait(false);
 
-        return new NumberRangeGapReport(numberRange, fiscalYear, startValue, currentValue, documentCount,
-            MissingIntervals(seen, startValue, settings, fiscalYear), duplicates, irregular, irregularCount);
+        var missing = MissingIntervals(seen, startValue, settings, fiscalYear, out var missingTruncated);
+        return new NumberRangeGapReport(numberRange, fiscalYear, startValue, currentValue, documentCount, missing,
+            duplicates, irregular, irregularCount) { MissingTruncated = missingTruncated };
 
         void AddIrregular(NumberRangeIrregularNumber entry)
         {
@@ -216,8 +232,8 @@ internal sealed class NumberRangeGapReportQuery(
     }
 
     /// <summary>
-    ///     The <c>$match</c> of one source: the type, the number attribute (a String number by the anchored prefix of
-    ///     the fiscal year, a numeric one by any number; <paramref name="numbers" /> narrows it to those values), the
+    ///     The <c>$match</c> of one source: the type, the number attribute (a String number of a fiscal year by the
+    ///     anchored prefix of the fiscal year, one of a range without periods by any string, a numeric one by any number; <paramref name="numbers" /> narrows it to those values), the
     ///     released states and the caller's read filter.
     /// </summary>
     internal async Task<FilterDefinition<RtEntity>> BuildFilterAsync(Source source, AutoIncrementNumberReader reader,
@@ -233,10 +249,16 @@ internal sealed class NumberRangeGapReportQuery(
         {
             filters.Add(new BsonDocument(source.NumberFieldPath, new BsonDocument("$in", numbers)));
         }
-        else if (IsStringNumber(source))
+        else if (IsStringNumber(source) && reader.FiscalYear != null)
         {
             filters.Add(new BsonDocument(source.NumberFieldPath,
                 new BsonRegularExpression("^" + QuotePrefix(reader.Prefix))));
+        }
+        else if (IsStringNumber(source))
+        {
+            // A range without periods: every String number, so a malformed one that does not start with the format's
+            // prefix is listed as irregular too.
+            filters.Add(new BsonDocument(source.NumberFieldPath, new BsonDocument("$type", "string")));
         }
         else
         {
@@ -301,15 +323,23 @@ internal sealed class NumberRangeGapReportQuery(
             }
         }
 
+        // A write between the two reads can take a document out of the second one: a value that no longer has two
+        // documents is not listed as a duplicate.
         return documents
+            .Where(d => d.Value.Count > 1)
             .Select(d => new NumberRangeDuplicate(d.Key, Formatted(settings, d.Key, fiscalYear),
                 d.Value.OrderBy(id => id.RtId.ToString(), StringComparer.Ordinal).ToList()))
             .ToList();
     }
 
+    /// <summary>
+    ///     The missing intervals, the lowest <see cref="NumberRangeGapReportLimits.MaxMissing" />;
+    ///     <paramref name="truncated" /> says when there are more.
+    /// </summary>
     private static List<NumberRangeGap> MissingIntervals(BitArray seen, long startValue,
-        AutoIncrementRangeSettings settings, int? fiscalYear)
+        AutoIncrementRangeSettings settings, int? fiscalYear, out bool truncated)
     {
+        truncated = false;
         var gaps = new List<NumberRangeGap>();
         var index = 0;
         while (index < seen.Length)
@@ -318,6 +348,12 @@ internal sealed class NumberRangeGapReportQuery(
             {
                 index++;
                 continue;
+            }
+
+            if (gaps.Count == NumberRangeGapReportLimits.MaxMissing)
+            {
+                truncated = true;
+                break;
             }
 
             var first = index;
@@ -369,6 +405,25 @@ internal sealed class NumberRangeGapReportQuery(
         }
 
         return values;
+    }
+
+    /// <summary>
+    ///     Refuses a format whose numbers the reader cannot read back (a legacy specifier that writes more than digits,
+    ///     such as <c>{0:N0}</c>): every number above the first group separator would be reported as irregular and its
+    ///     value as missing.
+    /// </summary>
+    private static void RequireReadableFormat(RtAutoIncrement counter, string numberRange,
+        AutoIncrementRangeSettings settings, AutoIncrementNumberReader reader, long startValue)
+    {
+        foreach (var probe in new[] { startValue, 1_234_567L })
+        {
+            if (!reader.ReadsBack(probe))
+            {
+                throw AutoIncrementFailedException.InvalidNumberRange(counter.RtId, numberRange,
+                    $"the gap report cannot read its numbers back: Format '{counter.Format}' writes " +
+                    $"'{Formatted(settings, probe, reader.FiscalYear)}' for {probe}, which is not the counter in digits.");
+            }
+        }
     }
 
     private static bool IsStringNumber(Source source) =>
