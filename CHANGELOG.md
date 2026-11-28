@@ -75,6 +75,60 @@
   `ReleasedValues` when the range is configured, and a `StateAttribute` that the document type does not have when a
   document is numbered. Tests: `AutoIncrementReleaseTests`.
 
+- AB#10017 Fix: a tenant restore that replaces an existing tenant (`dropExistingTenant: true`) no longer leaves the tenant
+  dropped when the System-model check or the raise of a genuine older model fails at run time (migration error, catalog
+  gone between the checks). The whole dump is restored into a staging database (`<prefix>restorestage_<id>`), checked
+  and raised there, dumped into a temp archive, and only then is the existing tenant dropped and the checked copy restored
+  into the target; no catalog read, check or raise runs after the drop. On every outcome the staging database and the
+  database user the raise created for it are dropped, the tenant's CK cache in this process is unloaded and the temp
+  archive is deleted; a refusal names "The existing tenant '...' was not changed." A CK migration of the raise that
+  reports a failure (until now only logged) refuses the restore (`upgrade_failed`). A database user the check kept for
+  the attach is dropped again when the attach fails (review of #290). Restores into a new tenant keep the two-check flow.
+  The staged flow needs a second archive's disk space in the temp folder and copies the data three times. No public
+  contract changes. Tests: `RestoreSystemModelCheckTests` (staged flow with failure injection). Docs:
+  `docs/ck-model-import.md`, "Restore check of service-managed models".
+
+- AB#10060 Fix: creating a child tenant with a blueprint in one call (`CreateChildTenantAsync` with a `BlueprintId`,
+  POST tenants with `blueprintId`) failed for every blueprint with "Tenant '<id>' not found; cannot install CK model": the
+  tenant's registry entry is still in the caller's uncommitted transaction (AB#8796) while the blueprint's CK install
+  resolves the tenant in its own session. `CreatingTenantScope` now makes exactly that tenant id resolve to its new
+  database in the creating async flow while the blueprint is applied; the transaction boundary is unchanged.
+- AB#9326 Fix (Bug AB#10061): the restore check no longer refuses a genuine dump because the resolved dependency closure
+  (`dependencies`) of a service-managed model differs from the catalog's. That closure is written by the compiler from the
+  dependency versions the build saw, so the same model version exists with several closures (published System.UI-2.12.0
+  lists `System-2.8.0`, services built from main embed it with `System-2.10.0`), and every genuine dump of a fresh tenant
+  was refused as `content_differs` for System.UI and System.Files - on shared environments too, the published catalog
+  carries the same skew. For a range-retaining model (every published System.* model) the closure is now validated
+  instead of compared (`RestoreSystemModelClosure`, the rule of the engine's `CkClosureMove`, AB#5435): same model names,
+  every differing entry of the same major and inside the declared range and floor, and published in the catalog (new
+  refusal reason `dependency_unpublished`). Element rows, `writeAccess` and the declared `dependencyRanges` stay compared
+  exactly; classic models keep their exact pins. The raise target is judged the same way. No public contract change.
+  Tests: `RestoreSystemModelCheckTests` (MongoDB, mongodump; published System.UI, System.Notification and System.Files files as
+  test data), `RestoreSystemModelClosureTests`,
+  `RestoreSystemModelDeciderTests`. Docs: `docs/ck-model-import.md`, "Resolved dependency closure".
+- AB#9326 New: a tenant restore can no longer bring in a manipulated or outdated service-managed CK model (System,
+  System.*). `TenantBackupService.RestoreTenantAsync` compares every such model of the dump (model row and element rows,
+  read back like the CK cache reads them) in canonical form with the catalog's model of the same id. It runs once on the
+  dump's `Ck*` collections in a scratch database before anything destructive, and once on the restored database before
+  the attach. Refused, with an error starting with `RESTORE_SYSTEM_MODEL_REFUSED` that names model, version and reason:
+  content that differs from the published model of the same id (also for an older version), an unpublished version, a
+  higher major than published, an unknown model name, a model row whose id and `ModelId` differ, element or link rows that
+  the compared form does not hold (filed under another model, without a model row, extra link rows), two versions of one model,
+  a version below the security floor (System.Identity 3.6.0), and an unreadable catalog or system tenant (fail closed).
+  A genuine older model is raised to the platform's version (the system tenant's, which must be published with identical
+  content) through the guarded system import with migrations, while the database is still unattached
+  (`RestoringTenantScope`). A refused restore attaches nothing and drops the restored database when it created it; an
+  existing target tenant stays as it was. WARN log per refused model and counters `octo.ck.restore_system_model.refused`
+  (tag `reason`) and `octo.ck.restore_system_model.raised` (tag `model`). The per-process memo of the service-managed
+  auto-import is now keyed by the tenant's registry record, so a re-attached tenant is checked again on its next resolve.
+  The round-trip gate of the tests and the restore check share one canonical form (`CkCompiledModelCanonicalizer`), which
+  now converts attribute default values to their value type like the import (a `TimeSpan` default is stored as ticks).
+  Behaviour change: a dump with an unpublished System version (e.g. from a dev lane) is no longer restorable, and a restore
+  needs the CK catalog. No public contract changes. Tests: `RestoreSystemModelCheckTests`,
+  `PublishedSystemModelRoundTripTests`, `ServiceManagedImportMemoReattachTests`, `RestoreSystemModelDeciderTests`,
+  `RestoreSystemModelContentTests`, `RestoringTenantScopeTests`. Docs: `docs/ck-model-import.md`, "Restore check of
+  service-managed models".
+
 - AB#9932 Fix: a native dump of an archive without Hidden columns or leftovers of computed columns copies the whole row
   again, so the restore gives a NULL in a column with a DEFAULT its default (`rtcreationdatetime`, `was_updated`;
   AB#5490, AB#6647). Since AB#9837 every dump named its columns (`format = 'json_object'`), which writes a NULL as an
