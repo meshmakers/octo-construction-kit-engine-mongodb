@@ -63,8 +63,9 @@ public sealed class AutoIncrementNumberReader
     /// <summary>
     ///     True when <paramref name="number" /> has the shape of this format for another fiscal year: the year it shows
     ///     (<c>{yyyy}</c>, else <c>{yy}</c>) is not the reader's. Such a number belongs to the report of its own fiscal
-    ///     year, not to this one; a text with the reader's year that is not read is malformed. Always false for a
-    ///     format that does not show the fiscal year.
+    ///     year, not to this one; a text with the reader's year that is not read is malformed, and so is a text whose
+    ///     <c>{yyyy}</c> and <c>{yy}</c> show two different years. Always false for a format that does not show the
+    ///     fiscal year.
     /// </summary>
     public bool BelongsToAnotherFiscalYear(string? number)
     {
@@ -80,12 +81,19 @@ public sealed class AutoIncrementNumberReader
         }
 
         var year4 = match.Groups["y4"];
+        var year2 = match.Groups["y2"];
         if (year4.Success)
         {
-            return int.Parse(year4.Value, NumberStyles.None, CultureInfo.InvariantCulture) != FiscalYear.Value;
+            var shown = int.Parse(year4.Value, NumberStyles.None, CultureInfo.InvariantCulture);
+            // A number whose two year fields disagree (RE-00012-2028/27) is of no fiscal year: it is malformed.
+            if (year2.Success && int.Parse(year2.Value, NumberStyles.None, CultureInfo.InvariantCulture) != shown % 100)
+            {
+                return false;
+            }
+
+            return shown != FiscalYear.Value;
         }
 
-        var year2 = match.Groups["y2"];
         return year2.Success &&
                int.Parse(year2.Value, NumberStyles.None, CultureInfo.InvariantCulture) != FiscalYear.Value % 100;
     }

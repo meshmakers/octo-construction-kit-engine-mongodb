@@ -213,8 +213,10 @@ public sealed partial class AutoIncrementNumberFormat
                 switch (part.Kind)
                 {
                     case PartKind.Counter:
+                        // The pattern of every fiscal year repeats the counter as the reader does, so the year is
+                        // located between the counters (in {counter}{yyyy}{counter}, 20271202620271 is of 2026).
                         pattern.Append(beforeCounter ? FirstCounterPattern : RepeatedCounterPattern);
-                        anyYearPattern?.Append(AnyCounterPattern);
+                        anyYearPattern?.Append(beforeCounter ? FirstCounterPattern : RepeatedCounterPattern);
                         beforeCounter = false;
                         continue;
                     case PartKind.Year4:
@@ -270,9 +272,6 @@ public sealed partial class AutoIncrementNumberFormat
 
     /// <summary>The counter where it appears again: the same value, zero-padded or not.</summary>
     private const string RepeatedCounterPattern = @"0*\k<c>";
-
-    /// <summary>The counter in the pattern of every fiscal year, which reads only the year.</summary>
-    private const string AnyCounterPattern = "[0-9]+";
 
     /// <summary>
     ///     A legacy <c>string.Format</c> format: escaped braces are literal text, every placeholder (only <c>{0}</c>

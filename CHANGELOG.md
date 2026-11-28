@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AB#9763 Fix: the gap report (second review of #292) reads a number whose `{yyyy}` and `{yy}` show two different
+  years as irregular instead of skipping it as one of another fiscal year; locates the year between a repeated
+  counter (`{counter}{yyyy}{counter}`); reads the documents of the duplicate values in batches of at most 10,000 per
+  `$in`, so many duplicates stay below the BSON document limit; and lists each document of a duplicate value once, so
+  one document with the same number in two attributes is no duplicate. Two updates of one batch with one id in two
+  collection roots are numbered each from its own range (before, the second took the first one's number). Tests:
+  `AutoIncrementNumberReaderTests`, `NumberRangeGapReportTests`, `AutoIncrementReleaseTests`.
 - AB#9763 Fix: the gap report (review of #292) skips a number of another fiscal year when the year stands after the
   counter (`RE-{counter:D5}-{yyyy}`) instead of listing it as irregular; reads every String number of a range without
   periods, so a malformed one without the prefix is irregular; reads a format that shows the counter twice; refuses a

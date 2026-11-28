@@ -41,6 +41,8 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 {
     private const string InvoiceRange = "GapInvoiceNumber";
     private const string NoteRange = "GapNoteNumber";
+    private const string LedgerRange = "GapLedgerNumber";
+    private const string LedgerCollection = "RtEntity_GapReportTestLedger";
     private const string InvoiceCollection = "RtEntity_GapReportTestInvoice";
     private const string Vienna = "Europe/Vienna";
     private const int Draft = 0;
@@ -49,6 +51,7 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 
     private static readonly RtCkId<CkTypeId> InvoiceTypeId = new("GapReportTest/Invoice");
     private static readonly RtCkId<CkTypeId> NoteTypeId = new("GapReportTest/Note");
+    private static readonly RtCkId<CkTypeId> LedgerTypeId = new("GapReportTest/Ledger");
 
     /// <summary>A range with released numbers 1..10 for fiscal year 2027 lists no missing and no duplicate number.</summary>
     [Fact]
@@ -417,6 +420,68 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
         });
     }
 
+    /// <summary>
+    ///     A type with two attributes numbered from one range, and a document that holds the same number in both: it is
+    ///     one document, so the value is no duplicate; a value two documents hold is listed with each document once.
+    /// </summary>
+    [Fact]
+    public async Task OneDocumentWithTheSameNumberInTwoAttributes_IsNoDuplicate()
+    {
+        await WithTenantAsync("gaptwoattr", async (repository, database) =>
+        {
+            var counter = await NewInvoiceRangeAsync(repository);
+            counter.RtWellKnownName = LedgerRange;
+            counter.Format = "LE-{counter:D5}";
+            counter.PeriodKind = null;
+            counter.ReferenceTimeZone = null;
+            counter.CurrentValue = 2;
+            await ApplyAsync(repository, Insert(counter));
+            await SeedLedgerAsync(database, "LE-00001", "LE-00001");
+            var two = new[]
+            {
+                await SeedLedgerAsync(database, "LE-00002", null), await SeedLedgerAsync(database, "LE-00002", null)
+            };
+
+            var report = await ReportAsync(repository, LedgerRange, null);
+
+            var duplicate = Assert.Single(report.Duplicates);
+            Assert.Equal(2, duplicate.SequenceValue);
+            Assert.Equal(two.Select(s => s.ToString()).Order(StringComparer.Ordinal),
+                duplicate.Documents.Select(d => d.RtId.ToString()).Order(StringComparer.Ordinal));
+        });
+    }
+
+    /// <summary>
+    ///     The documents of many duplicate values are read in batches of <c>$in</c> (here 2 values per read, so five
+    ///     values take three reads per source): every duplicate value is listed with both its documents.
+    /// </summary>
+    [Fact]
+    public async Task DuplicateLookup_InBatches_ListsEveryDuplicate()
+    {
+        await WithTenantAsync("gapbatch", async (repository, database) =>
+        {
+            await InsertInvoiceRangeAsync(repository, database, (2027, 5));
+            var numbers = Enumerable.Range(1, 5).Select(i => Number(2027, i)).ToList();
+            await SeedInvoicesAsync(database, numbers.Concat(numbers));
+
+            var tenantId = database.DatabaseNamespace.DatabaseName;
+            var dataSource = new MongoDbRepositoryDataSource(NullLogger<MongoDbRepositoryDataSource>.Instance,
+                fixture.GetService<IAdminRepositoryAccess>().GetRepositoryClient(tenantId), tenantId, tenantId);
+            var query = new NumberRangeGapReportQuery(repository.TenantId, fixture.GetService<ICkCacheService>(),
+                dataSource, _ => Task.FromResult<Contracts.DataPermissions.RtDataSecurityQueryFilter?>(null))
+            {
+                DuplicateLookupBatchSize = 2
+            };
+            using var session = await repository.GetSessionAsync();
+            var report = await query.RunAsync(session, InvoiceRange, 2027, TestContext.Current.CancellationToken);
+
+            Assert.NotNull(report);
+            Assert.Equal([1L, 2L, 3L, 4L, 5L], report.Duplicates.Select(d => d.SequenceValue).Order());
+            Assert.All(report.Duplicates, d => Assert.Equal(2, d.Documents.Count));
+            Assert.Empty(report.Missing);
+        });
+    }
+
     private static IEnumerable<BsonDocument> Stages(BsonValue node)
     {
         switch (node)
@@ -551,6 +616,26 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
         return new OctoObjectId(id.ToString());
     }
 
+    /// <summary>Stores a released ledger document straight into its collection, bypassing the allocator.</summary>
+    private static async Task<OctoObjectId> SeedLedgerAsync(IMongoDatabase database, string number,
+        string? secondNumber)
+    {
+        var id = ObjectId.GenerateNewId();
+        var attributes = new BsonDocument { ["title"] = "seeded", ["documentState"] = Released, ["number"] = number };
+        if (secondNumber != null)
+        {
+            attributes["secondNumber"] = secondNumber;
+        }
+
+        var now = DateTime.UtcNow;
+        await database.GetCollection<BsonDocument>(LedgerCollection).InsertOneAsync(new BsonDocument
+        {
+            ["_id"] = id, ["ckTypeId"] = LedgerTypeId.SemanticVersionedFullName, ["rtCreationDateTime"] = now,
+            ["rtChangedDateTime"] = now, ["attributes"] = attributes
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        return new OctoObjectId(id.ToString());
+    }
+
     /// <summary>Stores released invoices with <paramref name="numbers" /> in one write, bypassing the allocator.</summary>
     private static async Task SeedInvoicesAsync(IMongoDatabase database, IEnumerable<string> numbers)
     {
@@ -627,7 +712,8 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 
     /// <summary>
     ///     Invoice (enum DocumentState, String Number from "GapInvoiceNumber", index on Number - the document model's
-    ///     part, D12) and Note (Int Number from "GapNoteNumber", index on Number).
+    ///     part, D12), Note (Int Number from "GapNoteNumber", index on Number) and Ledger (enum DocumentState, two String
+    ///     attributes, Number and SecondNumber, from "GapLedgerNumber").
     /// </summary>
     private static CkCompiledModelRoot Model(CkModelId system)
     {
@@ -668,7 +754,9 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
                 new CkAttributeDto
                     { AttributeId = new CkAttributeId("InvoiceNumber-1"), ValueType = AttributeValueTypesDto.String },
                 new CkAttributeDto
-                    { AttributeId = new CkAttributeId("NoteNumber-1"), ValueType = AttributeValueTypesDto.Int }
+                    { AttributeId = new CkAttributeId("NoteNumber-1"), ValueType = AttributeValueTypesDto.Int },
+                new CkAttributeDto
+                    { AttributeId = new CkAttributeId("SecondNumber-1"), ValueType = AttributeValueTypesDto.String }
             ],
             Enums =
             [
@@ -687,7 +775,10 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
             [
                 Type("Invoice", Attribute("DocumentState-1", "DocumentState"),
                     Attribute("InvoiceNumber-1", "Number", InvoiceRange)),
-                Type("Note", Attribute("NoteNumber-1", "Number", NoteRange))
+                Type("Note", Attribute("NoteNumber-1", "Number", NoteRange)),
+                Type("Ledger", Attribute("DocumentState-1", "DocumentState"),
+                    Attribute("InvoiceNumber-1", "Number", LedgerRange),
+                    Attribute("SecondNumber-1", "SecondNumber", LedgerRange))
             ]
         };
     }

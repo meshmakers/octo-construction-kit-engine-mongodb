@@ -29,14 +29,15 @@ schema it reads (`Format`, `StartValue`, `Periods`, `Release`) is described in t
 - **Other fiscal years**: when the year stands after the counter (`RE-{counter:D5}-{yyyy}`) the prefix does not hold
   the year, so the report of one fiscal year also reads the numbers of the others. A number that shows another fiscal
   year is skipped: it is neither counted nor irregular. A number that shows the report's year but is not read is
-  irregular.
+  irregular, and so is one whose `{yyyy}` and `{yy}` show two different years (`RE-00012-2028/27`). A repeated
+  counter locates the year (`{counter}{yyyy}{counter}`: `20271202620271` is a number of 2026).
 - **Result** (`NumberRangeGapReport`): `Missing` as ascending intervals (`From`..`To`, with the formatted numbers;
   at most 1000 listed, the lowest first, `MissingTruncated` says when there are more), `Duplicates` (counter value,
-  number, every document id; a value whose second read finds fewer than two documents, because a write came between
-  the reads, is not listed), `Irregular` (a number outside the interval or without the
+  number, every document id, each once; a value whose second read finds fewer than two documents, because a write
+  came between the reads or one document holds it in two attributes, is not listed), `Irregular` (a number outside the interval or without the
   format; at most 1000 listed, `IrregularCount` counts all) and `DocumentCount`. The values seen are a bit set over the
   interval (at most 100 million numbers); the documents of a duplicate value are collected by a second indexed read
-  (`$in` on the duplicate numbers).
+  (`$in` on the duplicate numbers, at most 10,000 per read, so many duplicates stay below the BSON document limit).
 - **Arguments**: a range with fiscal-year periods needs `fiscalYear`, one without refuses it (`ArgumentException`); a
   range that is not valid is refused with `AutoIncrementFailedException.InvalidNumberRange`. An unknown range answers
   null.
@@ -80,4 +81,5 @@ caller may not read is not counted, so its number shows as missing; the report n
   numbers; the explain plan (`IXSCAN` of the number index with the prefix bounds, no `COLLSCAN`, written to the test
   output); a clean report from numbers the allocator handed out; a range without periods; the year after the counter
   with two fiscal years; a malformed String number of a range without periods; a `{0:N0}` format refused; more than
-  1000 missing intervals bounded and flagged.
+  1000 missing intervals bounded and flagged; the duplicate read in batches; one document with the same number in
+  two attributes is no duplicate.

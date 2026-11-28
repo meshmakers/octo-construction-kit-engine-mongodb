@@ -306,19 +306,22 @@ public class AutoIncrementModifier(
         requests = requests.OrderBy(r => order[r.Entity]).ToList();
 
         // Two updates of one batch may name one stored document under two types of its collection (the engine keys
-        // them by type and id): the document gets one number, written by both updates.
-        var primaries = new Dictionary<(OctoObjectId RtId, string Attribute), NumberRequest>();
+        // them by type and id): the document gets one number, written by both updates. A document is identified by its
+        // collection root and its id, as in the lock: the same id in two collections is two documents, each numbered
+        // from its own range.
+        var primaries = new Dictionary<(CkId<CkTypeId> Root, OctoObjectId RtId, string Attribute), NumberRequest>();
         var unique = new List<NumberRequest>(requests.Count);
         var followers = new List<(NumberRequest Follower, NumberRequest Primary)>();
         foreach (var request in requests)
         {
-            if (primaries.TryGetValue((request.Entity.RtId, request.Attribute.AttributeName), out var primary))
+            var key = (CollectionRootOf(request.CkTypeGraph), request.Entity.RtId, request.Attribute.AttributeName);
+            if (primaries.TryGetValue(key, out var primary))
             {
                 followers.Add((request, primary));
                 continue;
             }
 
-            primaries[(request.Entity.RtId, request.Attribute.AttributeName)] = request;
+            primaries[key] = request;
             unique.Add(request);
         }
 
@@ -380,6 +383,10 @@ public class AutoIncrementModifier(
                                                  type != null && type.AllAttributes.Values.Any(a =>
                                                      !string.IsNullOrEmpty(a.AutoIncrementReference)));
     }
+
+    /// <summary>The collection root the documents of <paramref name="graph" /> are stored under.</summary>
+    private static CkId<CkTypeId> CollectionRootOf(CkTypeGraph graph) =>
+        graph.IsCollectionRoot ? graph.CkTypeId : graph.DefiningCollectionRootCkTypeId ?? graph.CkTypeId;
 
     private static bool IsOfType(RtEntity stored, RtCkId<CkTypeId> ckTypeId) =>
         stored.CkTypeId == null ||

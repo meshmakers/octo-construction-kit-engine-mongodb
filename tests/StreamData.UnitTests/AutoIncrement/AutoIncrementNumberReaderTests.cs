@@ -87,6 +87,13 @@ public class AutoIncrementNumberReaderTests
     [InlineData("{counter:D4}/{yy}", 2027, "0001/27", false)]
     [InlineData("RE-{yyyy}-{counter:D5}", 2027, "RE-2026-00001", true)]
     [InlineData("INV-{0:D6}", null, "INV-000042", false)]
+    // Two year fields that disagree belong to no fiscal year: malformed, so irregular in this one.
+    [InlineData("RE-{counter:D5}-{yyyy}/{yy}", 2027, "RE-00012-2028/27", false)]
+    [InlineData("RE-{counter:D5}-{yyyy}/{yy}", 2027, "RE-00012-2028/28", true)]
+    // A repeated counter locates the year: 20271202620271 is counter 20271 of 2026, not of 2027.
+    [InlineData("{counter}{yyyy}{counter}", 2027, "20271202620271", true)]
+    [InlineData("{counter}{yyyy}{counter}", 2027, "20271202720271", false)]
+    [InlineData("{counter:D5}{yyyy}{counter}", 2027, "0012202612", true)] // wrong padding, unambiguous year
     public void BelongsToAnotherFiscalYear_ReadsOnlyTheYear(string format, int? fiscalYear, string number,
         bool expected)
     {

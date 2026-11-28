@@ -202,6 +202,9 @@ public class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
             var retitled = new RtEntity(InvoiceTypeId, released.RtId,
                 new Dictionary<string, object?> { ["Title"] = "retitled" });
             await ApplyAsync(repository, EntityUpdateInfo<RtEntity>.CreateUpdate(retitled.ToRtEntityId(), retitled));
+            var afterRetitle = await AttributesAsync(database, released.RtId);
+            Assert.Equal("retitled", afterRetitle["title"].AsString);
+            Assert.Equal(number, afterRetitle["number"].AsString);
             var releasedAgain = StateUpdate(released.RtId, Released);
             await ApplyAsync(repository,
                 EntityUpdateInfo<RtEntity>.CreateUpdate(releasedAgain.ToRtEntityId(), releasedAgain));
@@ -365,6 +368,51 @@ public class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
             Assert.Null(await TryFindDocumentAsync(database, invoice.RtId));
         });
     }
+
+    /// <summary>
+    ///     The same id in two collections is two documents: one batch that releases an Invoice draft and a LegacyDoc
+    ///     draft with the same id (two collection roots, the same attribute name) numbers each from its own range, and
+    ///     each range moves by one.
+    /// </summary>
+    [Fact]
+    public async Task TwoDraftsWithOneIdInTwoCollections_AreEachNumberedFromTheirOwnRange()
+    {
+        await WithTenantAsync("reltworoots", async (repository, database, _) =>
+        {
+            var invoiceCounterId = await InsertReleaseCounterAsync(repository);
+            var legacyCounter = await NewReleaseCounterAsync(repository, ["Released", "Cancelled"]);
+            legacyCounter.RtWellKnownName = "LegacyNumber";
+            legacyCounter.Format = "LD-{yyyy}-{counter:D5}";
+            await ApplyAsync(repository, Insert(legacyCounter));
+
+            var invoice = Invoice(Draft);
+            var legacy = new RtEntity(LegacyDocTypeId, invoice.RtId,
+                new Dictionary<string, object?> { ["Title"] = "legacy", [StateAttribute] = Draft });
+            await ApplyAsync(repository, Insert(invoice), Insert(legacy));
+
+            var releaseInvoice = StateUpdate(invoice.RtId, Released);
+            var releaseLegacy = new RtEntity(LegacyDocTypeId, invoice.RtId,
+                new Dictionary<string, object?> { [StateAttribute] = Released });
+            await ApplyAsync(repository,
+                EntityUpdateInfo<RtEntity>.CreateUpdate(releaseInvoice.ToRtEntityId(), releaseInvoice),
+                EntityUpdateInfo<RtEntity>.CreateUpdate(releaseLegacy.ToRtEntityId(), releaseLegacy));
+
+            var year = ViennaYearNow();
+            Assert.Equal($"RE-{year}-00001",
+                (await AttributesInAsync(database, "RtEntity_ReleaseTestInvoice", invoice.RtId))["number"].AsString);
+            Assert.Equal($"LD-{year}-00001",
+                (await AttributesInAsync(database, "RtEntity_ReleaseTestLegacyDoc", invoice.RtId))["number"].AsString);
+            Assert.Equal(1, (await PeriodsAsync(database, invoiceCounterId)).Values.Single());
+            Assert.Equal(1, (await PeriodsAsync(database, legacyCounter.RtId)).Values.Single());
+            Assert.Equal(2, (await ReleaseEntriesAsync(database, invoice.RtId)).Count);
+        });
+    }
+
+    private static async Task<BsonDocument> AttributesInAsync(IMongoDatabase database, string collection,
+        OctoObjectId rtId) =>
+        (await database.GetCollection<BsonDocument>(collection)
+            .Find(new BsonDocument("_id", ObjectId.Parse(rtId.ToString())))
+            .SingleAsync(TestContext.Current.CancellationToken))["attributes"].AsBsonDocument;
 
     private async Task<OctoObjectId> InsertReleaseCounterAsync(ITenantRepository repository)
     {
@@ -740,7 +788,9 @@ public class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
                 new Dictionary<string, object?> { [StateAttribute] = Released });
             await ApplyAsync(repository, EntityUpdateInfo<RtEntity>.CreateUpdate(release.ToRtEntityId(), release));
 
-            Assert.False((await AttributesAsync(database, memo.RtId)).Contains("number"));
+            var stored = await AttributesAsync(database, memo.RtId);
+            Assert.Equal(Released, stored["documentState"].ToInt32());
+            Assert.False(stored.Contains("number"));
             Assert.Equal(counterBefore, await CounterDocumentAsync(database, counterId));
         }, SiblingModel);
     }

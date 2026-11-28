@@ -37,7 +37,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.PreDocumentModific
 ///         keeps the id and the number.</item>
 ///         <item>Each number is read back into its counter value with the range's format. Values seen are marked in a
 ///         bit set over the interval; a value seen twice is a duplicate, whose documents a second, indexed read
-///         (<c>$in</c> on the duplicate numbers) collects. A number outside the interval, or one that does not have the
+///         (<c>$in</c> on the duplicate numbers, in batches) collects. A number outside the interval, or one that does not have the
 ///         format, is irregular; a number of another fiscal year (read when the year stands after the counter) is
 ///         skipped. At most <see cref="NumberRangeGapReportLimits.MaxMissing" /> missing intervals are listed.</item>
 ///     </list>
@@ -53,6 +53,9 @@ internal sealed class NumberRangeGapReportQuery(
     internal const string NumberField = "n";
 
     private const string AttributesField = "attributes";
+
+    /// <summary>The duplicate numbers one <c>$in</c> of the second read looks up (a test sets it lower).</summary>
+    internal int DuplicateLookupBatchSize { get; init; } = 10_000;
 
     public async Task<NumberRangeGapReport?> RunAsync(IOctoSession session, string numberRange, int? fiscalYear,
         CancellationToken cancellationToken)
@@ -300,24 +303,30 @@ internal sealed class NumberRangeGapReportQuery(
             return [];
         }
 
-        var documents = duplicateValues.ToDictionary(v => v, _ => new List<RtEntityId>());
+        // A document is listed once per value, also when two of its attributes are numbered from the range.
+        var documents = duplicateValues.ToDictionary(v => v, _ => new HashSet<RtEntityId>());
         foreach (var source in sources)
         {
-            // A String number by its text; a numeric one by its value ($in compares Int32 and Int64 by value).
-            var numbers = new BsonArray(duplicateValues.Select(v => IsStringNumber(source)
-                ? (BsonValue)Formatted(settings, v, fiscalYear)
-                : new BsonInt64(v)));
-
-            var filter = await BuildFilterAsync(source, reader, numbers).ConfigureAwait(false);
-            using var cursor = await source.Collection.AggregateAsync(handle, BuildPipeline(source, filter),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-            while (await cursor.MoveNextAsync(cancellationToken).ConfigureAwait(false))
+            // In batches, so the $in of many duplicates stays far below the BSON document limit.
+            foreach (var batch in duplicateValues.Chunk(DuplicateLookupBatchSize))
             {
-                foreach (var row in cursor.Current)
+                // A String number by its text; a numeric one by its value ($in compares Int32 and Int64 by value).
+                var numbers = new BsonArray(batch.Select(v => IsStringNumber(source)
+                    ? (BsonValue)Formatted(settings, v, fiscalYear)
+                    : new BsonInt64(v)));
+
+                var filter = await BuildFilterAsync(source, reader, numbers).ConfigureAwait(false);
+                using var cursor = await source.Collection.AggregateAsync(handle, BuildPipeline(source, filter),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                while (await cursor.MoveNextAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    if (TryReadValue(source, reader, row, out var value) && documents.TryGetValue(value, out var list))
+                    foreach (var row in cursor.Current)
                     {
-                        list.Add(DocumentId(source, row));
+                        if (TryReadValue(source, reader, row, out var value) &&
+                            documents.TryGetValue(value, out var set))
+                        {
+                            set.Add(DocumentId(source, row));
+                        }
                     }
                 }
             }
