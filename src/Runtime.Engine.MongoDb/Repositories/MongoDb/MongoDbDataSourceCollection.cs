@@ -1280,14 +1280,28 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         return found == null ? null : DescribeState(found);
     }
 
+    /// <summary>
+    ///     Finds the document that holds the duplicate key. An active document comes first: an archived and an
+    ///     active document can share the key (a UniqueNotDeleted index only holds the active one), and only the
+    ///     active one blocks such an index. Any document is taken only when no active one holds the key, which
+    ///     (short of the active one being archived between the failed write and this lookup) only a plain Unique
+    ///     index can cause, so the plain-Unique advice for an Archived blocker stays right.
+    /// </summary>
     private async Task<(string? Id, string? State)> FindBlockerAsync(FilterDefinition<TDocument> filter)
     {
-        var found = await _documentCollection.Find(filter)
-            .Project<BsonDocument>(Builders<TDocument>.Projection.Include(RtStateField))
-            .FirstOrDefaultAsync().ConfigureAwait(false);
+        var found = await FindFirstWithStateAsync(Builders<TDocument>.Filter.And(filter, ActiveStateFilter()))
+                        .ConfigureAwait(false)
+                    ?? await FindFirstWithStateAsync(filter).ConfigureAwait(false);
         return found == null
             ? (null, null)
             : (found.TryGetValue("_id", out var id) ? id.ToString() : null, DescribeState(found));
+    }
+
+    private async Task<BsonDocument?> FindFirstWithStateAsync(FilterDefinition<TDocument> filter)
+    {
+        return await _documentCollection.Find(filter)
+            .Project<BsonDocument>(Builders<TDocument>.Projection.Include(RtStateField))
+            .FirstOrDefaultAsync().ConfigureAwait(false);
     }
 
     private static string DescribeState(BsonDocument document)
@@ -1300,6 +1314,12 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     private static FilterDefinition<TDocument> ArchivedStateFilter()
     {
         return Builders<TDocument>.Filter.Eq(RtStateField, (int)RtState.Archived);
+    }
+
+    // Active as the partial filter of a UniqueNotDeleted index reads it: rtState missing, null or 0.
+    private static FilterDefinition<TDocument> ActiveStateFilter()
+    {
+        return Builders<TDocument>.Filter.In(RtStateField, new int?[] { null, 0 });
     }
 
 

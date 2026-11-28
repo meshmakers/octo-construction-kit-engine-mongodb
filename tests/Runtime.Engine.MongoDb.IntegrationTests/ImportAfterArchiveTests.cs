@@ -327,7 +327,33 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
                 value: {{code}}
         """;
 
-    private async Task<Exception?> ReimportKeyWithOtherRtIdAfterArchiveAsync(IndexTypeDto indexType)
+    private Task<Exception?> ReimportKeyWithOtherRtIdAfterArchiveAsync(IndexTypeDto indexType) =>
+        InKeyedTenantAsync(indexType, async (repository, typeId) =>
+        {
+            var first = OctoObjectId.GenerateNewId();
+            var second = OctoObjectId.GenerateNewId();
+            await ImportAsync(repository, KeyedItemModel(first, "ITEM-0001"), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, first);
+
+            return await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+        });
+
+    private async Task<Exception?> TryImportAsync(IRuntimeRepository repository, string model)
+    {
+        try
+        {
+            await ImportAsync(repository, model, ImportStrategy.Insert);
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e;
+        }
+    }
+
+    // Runs the steps in a fresh child tenant whose keyed type carries one index of the given type on the key.
+    private async Task<T> InKeyedTenantAsync<T>(IndexTypeDto indexType,
+        Func<ITenantRepository, RtCkId<CkTypeId>, Task<T>> steps)
     {
         var systemContext = fixture.GetSystemContext();
         var tenantId = $"IT_{Guid.NewGuid():N}"[..20];
@@ -346,20 +372,7 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
             var typeId = new RtCkId<CkTypeId>($"{KeyModelName}/{KeyTypeName}");
             await repository.GetCkTypeGraphAsync(typeId);
 
-            var first = OctoObjectId.GenerateNewId();
-            var second = OctoObjectId.GenerateNewId();
-            await ImportAsync(repository, KeyedItemModel(first, "ITEM-0001"), ImportStrategy.Insert);
-            await DeleteAsync(repository, typeId, first);
-
-            try
-            {
-                await ImportAsync(repository, KeyedItemModel(second, "ITEM-0001"), ImportStrategy.Insert);
-                return null;
-            }
-            catch (Exception e)
-            {
-                return e;
-            }
+            return await steps(repository, typeId);
         }
         finally
         {
@@ -389,6 +402,35 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
         Assert.Contains("state Archived", failure.Message);
         Assert.Contains("UniqueNotDeleted", failure.Message);
         Assert.Contains("Erase", failure.Message);
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
+
+    [Fact]
+    public async Task UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice()
+    {
+        var archived = OctoObjectId.GenerateNewId();
+        var active = OctoObjectId.GenerateNewId();
+        var third = OctoObjectId.GenerateNewId();
+
+        var failure = await InKeyedTenantAsync(IndexTypeDto.UniqueNotDeleted, async (repository, typeId) =>
+        {
+            // The archived document is written first, so a lookup without a state filter meets it first.
+            await ImportAsync(repository, KeyedItemModel(archived, "ITEM-0001"), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, archived);
+            await ImportAsync(repository, KeyedItemModel(active, "ITEM-0001"), ImportStrategy.Insert);
+
+            return await TryImportAsync(repository, KeyedItemModel(third, "ITEM-0001"));
+        });
+
+        Assert.NotNull(failure);
+        Assert.Contains("unique index", failure.Message);
+        Assert.Contains("ITEM-0001", failure.Message);
+        Assert.Contains(third.ToString(), failure.Message);
+        Assert.Contains($"The blocking document '{active}' is in state Active.", failure.Message);
+        Assert.DoesNotContain(archived.ToString(), failure.Message);
+        Assert.DoesNotContain("state Archived", failure.Message);
+        Assert.DoesNotContain("plain Unique", failure.Message);
+        Assert.DoesNotContain("Erase", failure.Message);
         Assert.DoesNotContain("E11000", failure.Message);
     }
 }

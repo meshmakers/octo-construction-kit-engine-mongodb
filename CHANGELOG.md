@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- AB#10070 Fix: a bulk import rejected by a `UniqueNotDeleted` index while an archived and an active entity share the
+  business key now names the active document as the blocker, in state Active. The lookup of the blocking document in
+  `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` had no state filter and could return the archived one, so
+  the message wrongly said the blocker was Archived, called the index plain Unique and advised erasing the archived
+  entity, which removes history and does not free the key. `FindBlockerAsync` now looks for an active document first
+  (`rtState` missing, null or 0, as the partial filter of the index reads it) and takes any document only when no active
+  one holds the key; an Archived blocker, and with it the plain-Unique advice, therefore only appears for a plain
+  `Unique` index. Message text only: no change to indexes, write behaviour or public contracts. Test:
+  `ImportAfterArchiveTests.UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice`.
+  Docs: `docs/runtime-write-semantics.md`, "Re-importing an archived entity".
+
 - AB#9933 Fix: an archive restored from a dump that names its columns (a Hidden column or a leftover of a removed
   computed column, AB#9932) no longer holds NULL in `rtcreationdatetime` / `rtchangeddatetime`, and reading such rows no
   longer fails. After a load into an empty table, `StagingCopyRunner` sets every NULL of a column with a DEFAULT to that

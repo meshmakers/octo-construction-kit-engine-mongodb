@@ -66,6 +66,11 @@ Rules:
   the CK type declare the index as UniqueNotDeleted.` (`MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync`;
   the key text is parsed from the server message by `DuplicateKeyMessageParser`, the lookup runs outside the aborted
   transaction and falls back to the raw message if it fails).
+- The blocking document is looked up active first (`rtState` missing, null or 0, as the partial filter of
+  `UniqueNotDeleted` reads it); any document with the key is taken only when no active one holds it
+  (`MongoDbDataSourceCollection.FindBlockerAsync`). An archived and an active document can share a `UniqueNotDeleted`
+  key, and only the active one blocks. So a `UniqueNotDeleted` violation names the active document in state Active and
+  carries no erase advice; an Archived blocker with the plain-Unique sentence only appears for a plain `Unique` index.
 - A seed item that an operator deleted (archived) comes back with the next Upsert / blueprint update and with an
   InsertOnly import of the same rtId. Whether that is wanted is an open product question, tracked there.
 - Tests: `ImportAfterArchiveTests` (rtId, Upsert, Erase, to-one and N:M edges, `Unique` vs `UniqueNotDeleted`),
