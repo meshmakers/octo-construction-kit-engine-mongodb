@@ -113,9 +113,23 @@ internal static class ImportAfterArchiveRawMongo
                 }),
             cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Contains(cached, i => i["name"].AsString == oldName);
-        Assert.DoesNotContain(cached, i => i["name"].AsString == newName);
+        // What the cache hands out after the rename: still the list from before it.
+        var stale = await CollectionIndexCache.GetAsync(collection, TestContext.Current.CancellationToken);
+        Assert.NotNull(stale);
+        Assert.Contains(stale, i => i["name"].AsString == oldName);
+        Assert.DoesNotContain(stale, i => i["name"].AsString == newName);
         return newName;
+    }
+
+    /// <summary>
+    ///     Removes the entry of the keyed collection from the process-wide <see cref="CollectionIndexCache" />, so the
+    ///     stale list <see cref="CacheIndexesThenRenameUniqueIndexAsync" /> left there does not outlive the test.
+    /// </summary>
+    internal static async Task ForgetCachedIndexesAsync(ImportTestCkModelFixture fixture, string tenantId,
+        OctoObjectId rtIdInCollection)
+    {
+        var (collection, _) = await OpenKeyedCollectionAsync(fixture, tenantId, rtIdInCollection);
+        CollectionIndexCache.Invalidate(collection);
     }
 
     private static async Task<(IMongoCollection<BsonDocument> Collection, string KeyPath)> OpenKeyedCollectionAsync(

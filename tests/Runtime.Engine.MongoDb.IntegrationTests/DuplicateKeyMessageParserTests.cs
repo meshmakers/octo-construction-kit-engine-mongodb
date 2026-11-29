@@ -46,6 +46,19 @@ public class DuplicateKeyMessageParserTests
     }
 
     [Fact]
+    public void Parse_UniqueIndexWithCollation_ReturnsNothing()
+    {
+        // For an index with a collation the server writes the collation between the index name and the key, and
+        // string values as collation keys. The parser does not read that form: no index is named and no lookup runs.
+        var parsed = DuplicateKeyMessageParser.Parse(
+            "E11000 duplicate key error collection: db.RtEntities index: ItemCode_ci " +
+            "collation: { locale: \"de\", strength: 2 } dup key: { attributes.ItemCode: \"CollationKey(0x2d2f)\" }");
+
+        Assert.Null(parsed.IndexName);
+        Assert.Null(parsed.DupKey);
+    }
+
+    [Fact]
     public void BuildKeyFilter_QuotesDottedFieldNames()
     {
         var filter = DuplicateKeyMessageParser.BuildKeyFilter<BsonDocument>("{ attributes.ItemCode: \"ITEM-0001\" }");

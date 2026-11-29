@@ -377,10 +377,7 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
         }
         finally
         {
-            using var cleanupSession = await systemContext.GetAdminSessionAsync();
-            cleanupSession.StartTransaction();
-            await systemContext.DropChildTenantAsync(cleanupSession, tenantId);
-            await cleanupSession.CommitTransactionAsync();
+            await ThrowawayTenant.DropAsync(systemContext, tenantId);
         }
     }
 
@@ -594,7 +591,9 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
             renamedIndex =
                 await ImportAfterArchiveRawMongo.CacheIndexesThenRenameUniqueIndexAsync(fixture, tenantId, archived);
 
-            return await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+            var result = await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+            await ImportAfterArchiveRawMongo.ForgetCachedIndexesAsync(fixture, tenantId, archived);
+            return result;
         });
 
         Assert.NotNull(failure);

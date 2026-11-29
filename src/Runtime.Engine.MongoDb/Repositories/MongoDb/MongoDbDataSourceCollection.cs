@@ -1201,19 +1201,19 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     private const string RtStateField = "rtState";
 
     /// <summary>
-    ///     AB#7018: turns the raw E11000 of a bulk write into a message an operator can act on: the entity that
-    ///     was written, the violated index, and the state (Active / Archived) of the document that blocks it.
+    ///     Turns the raw E11000 of a bulk write into a message an operator can act on: the entity that was written,
+    ///     the violated index, and the state (Active / Archived) of the document that blocks it.
     ///     The index definition is read fresh (<see cref="FindIndexDefinitionAsync" />). The key values come from the
     ///     written document at the fields of the violated index's key, and only from the key text of the server when
     ///     there is no written document or no index definition, or the key cannot be read from the document
     ///     (<see cref="DuplicateKeyBlockerFilter.FromWrittenDocument{TDocument}" />). The lookup runs without the
     ///     transaction session: the failed write has aborted the transaction, so only a committed blocking document
-    ///     can be found. When none is found, the message says the holder is probably uncommitted (same import or
-    ///     transaction, or a concurrent write not visible yet) only when the index is classified Unique or
-    ///     UniqueNotDeleted (an index with a collation counts as foreign) and the key came from the written document;
-    ///     otherwise the state is unknown. The plain-Unique advice is given only when the index is classified Unique
-    ///     and the blocker it holds is Archived. Without the definition the message says the found document has this
-    ///     value (it is not called the blocking document), with its state and no advice. These sentences are built by
+    ///     can be found, and its state is the last committed one. When none is found, the message says the holder is
+    ///     probably uncommitted (same import or transaction, or a concurrent write not visible yet) only when the
+    ///     index is classified Unique or UniqueNotDeleted and the key came from the written document; otherwise the
+    ///     state is unknown. The plain-Unique advice is given only when the index is classified Unique and the blocker
+    ///     it holds is Archived. Without the definition the message says the found document has this value (it is not
+    ///     called the blocking document), with its state and no advice. These sentences are built by
     ///     <see cref="DuplicateKeyBlockerMessage.Describe" />.
     /// </summary>
     private async Task<Exception> DescribeBulkDuplicateKeyAsync(MongoBulkWriteException<TDocument> exception,
@@ -1242,8 +1242,8 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                 // Only documents the violated index holds can block it: the key filter is narrowed by the index's
                 // partial filter (types, and for UniqueNotDeleted the active state), which also lets the lookup use
                 // the index. Without the index definition the key filter alone is used and the kind stays unknown.
-                // An index with a collation compares values in a way the lookup (no collation) does not, so it is
-                // treated as foreign: neither the advice nor the "same import" sentence depends on it.
+                // A unique index with a collation does not get here: the server writes the collation between the
+                // index name and the key, a form DuplicateKeyMessageParser does not read, so no index is named.
                 var index = parsed.IndexName != null
                     ? await FindIndexDefinitionAsync(parsed.IndexName).ConfigureAwait(false)
                     : null;
@@ -1251,8 +1251,8 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                     index != null && index.TryGetValue(PartialFilterExpressionField, out var partialValue)
                         ? partialValue as BsonDocument
                         : null;
-                UniquePartialFilter? indexKind = index == null ? null
-                    : index.Contains(CollationField) ? UniquePartialFilter.Foreign
+                UniquePartialFilter? indexKind = index == null
+                    ? null
                     : TiebreakIndexShape.ClassifyUniquePartialFilter(partialFilter);
 
                 // The key values come from the written document at the fields of the index key: the key text of the
@@ -1353,7 +1353,6 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
 
     private const string PartialFilterExpressionField = "partialFilterExpression";
     private const string IndexKeyField = "key";
-    private const string CollationField = "collation";
 
     /// <summary>
     ///     The definition of the index named <paramref name="indexName" /> from a fresh <c>listIndexes</c>. This rare

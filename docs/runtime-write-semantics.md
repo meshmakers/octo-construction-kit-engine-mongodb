@@ -72,8 +72,10 @@ Rules:
     up to its TTL old and lack the index (another process or replica built or renamed it, e.g. `<Type>_<n>_<hash>`) or
     hold an older definition under the same name. When the indexes cannot be listed, or no index has that name, the
     definition is unknown. A known definition is classified by its partial filter
-    (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted` or foreign); an index with a
-    `collation` counts as foreign, because the lookup compares without it.
+    (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted` or foreign). A unique index with a
+    `collation` is never a CK index, and its duplicate key is not diagnosed: the server writes the collation between the
+    index name and the key, a form `DuplicateKeyMessageParser` does not read, so the message names neither the index nor
+    a state.
   - The key values come from the written document (the insert or replace of the failed write), serialized with the
     collection's document serializer, at the fields of the index's `key`; a field the document lacks is null, as the
     unique index treats it. The key text of the server (`DuplicateKeyMessageParser`) is used for the lookup only when
@@ -89,7 +91,9 @@ Rules:
     two queries gets its own copy, so the active condition of the first never reaches the fallback.
   - The state is compared numerically: missing, null or any numeric 0 is Active, any numeric 1 (`NumberLong(1)`, `1.0`)
     is Archived, every other value (`1.5`, `2`, a string) is `unknown`.
-  - The lookup runs without the transaction session, so it sees only committed documents.
+  - The lookup runs without the transaction session, so it sees only committed documents, in their last committed
+    state. A document the failed transaction itself wrote or deleted before the failing write is reported as it was
+    before that transaction, and the plain-Unique advice follows that state.
 - What the message says after the violated index and value (`DuplicateKeyBlockerMessage.Describe`):
   - a document found, definition known: `The blocking document 'id' is in state Active|Archived|unknown.`; the
     plain-Unique sentence and the Erase advice follow **only** when the index is classified `Unique` and the found
@@ -100,7 +104,7 @@ Rules:
     document holds this value in the index: the conflicting entity is probably written earlier in the same import or
     transaction, or by a concurrent write that is not visible yet.` (also the text when the holder was erased, or
     archived under a `UniqueNotDeleted` index, between the failed write and the lookup), no advice;
-  - none found otherwise (definition unknown, index foreign or collated, no key, or a key from the server's text):
+  - none found otherwise (definition unknown, index foreign, no key, or a key from the server's text):
     `The blocking document is in state unknown.`, no advice.
 - A seed item that an operator deleted (archived) comes back with the next Upsert / blueprint update and with an
   InsertOnly import of the same rtId. Whether that is wanted is an open product question, tracked there.
@@ -109,7 +113,7 @@ Rules:
   archived blocker whose `rtState` is stored as a `NumberLong`, an `rtState` of `1.5`, key values the server's text
   does not read back, a violated index missing from the cached list), `DuplicateKeyMessageParserTests` (key from the
   written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
-  definition).
+  definition, the message of an index with a collation).
 
 ## Atomic update of one RecordArray item
 
