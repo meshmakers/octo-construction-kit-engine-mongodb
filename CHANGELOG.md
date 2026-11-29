@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#10065 Fix: a blueprint whose CK model needs a model the blueprint does not declare (System.Ai needs
+  System.Communication, as in `System.Ai.Starter`) failed in the one-call create (`CreateChildTenantAsync` with a
+  `BlueprintId`, POST tenants with `blueprintId`) with "CK model ... could not be installed; required CK model dependencies
+  may be missing" and the tenant was rolled back. `MongoRuntimeRepositoryProvider.EnsureCkModelInstalledAsync` now installs
+  the missing transitive dependencies from the catalogs first, depth first (service-managed ones at the host's descriptor
+  version, others at the highest catalog version inside the range the tenant can take). A dependency the tenant already
+  has in any version is never touched, `System.StreamData` is never installed this way (AB#7991), a dependency no catalog
+  offers fails the apply naming it. The provider takes `ICatalogService` as an optional constructor parameter (DI fills
+  it); without it nothing changes. Tests: `MongoRuntimeRepositoryProviderTests`, `TransitiveCkDependencyIntegrationTests`.
+  Docs: `docs/ck-model-import.md`, "Transitive CK model dependencies on blueprint apply".
 - AB#10070 Fix: the message of a bulk import rejected by a unique CK index now names a document the violated index
   really holds. The lookup in `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` used the key alone and took
   the first match, so with an archived and an active entity on one `UniqueNotDeleted` key it could name the archived
