@@ -90,7 +90,8 @@ Rules:
     matching document is taken only when no active one matches. The lookup filter is rendered once and each of the
     two queries gets its own copy, so the active condition of the first never reaches the fallback.
   - The state is compared numerically: missing, null or any numeric 0 is Active, any numeric 1 (`NumberLong(1)`, `1.0`)
-    is Archived, every other value (`1.5`, `2`, a string) is `unknown`.
+    is Archived, every other value (`1.5`, `2`, a string) is `unknown`. A Decimal128 is compared exactly and not
+    through a double, so `NumberDecimal("1.0000000000000001")` is `unknown`.
   - The lookup runs without the transaction session, so it sees only committed documents, in their last committed
     state. A document the failed transaction itself wrote or deleted before the failing write is reported as it was
     before that transaction, and the plain-Unique advice follows that state.
@@ -110,7 +111,8 @@ Rules:
   InsertOnly import of the same rtId. Whether that is wanted is an open product question, tracked there.
 - Tests: `ImportAfterArchiveTests` (rtId, Upsert, Erase, to-one and N:M edges, `Unique` vs `UniqueNotDeleted`, the
   blocker of a shared key, a duplicate inside one import, an active document of another type with the same value, an
-  archived blocker whose `rtState` is stored as a `NumberLong`, an `rtState` of `1.5`, key values the server's text
+  archived blocker whose `rtState` is stored as a `NumberLong`, an `rtState` of `1.5`, a Decimal128 `rtState`, key
+  values the server's text
   does not read back, a violated index missing from the cached list), `DuplicateKeyMessageParserTests` (key from the
   written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
   definition, the message of an index with a collation).

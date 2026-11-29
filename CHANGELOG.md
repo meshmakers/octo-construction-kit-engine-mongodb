@@ -19,7 +19,8 @@
   probably written earlier in the same import or transaction, or by a concurrent write that is not visible yet;
   otherwise the state is unknown. When the index definition is not available the key alone is used and the message
   says only which document has this value and its state, no advice. The state is compared numerically: missing, null or
-  0 is Active, 1 is Archived, any other value is unknown. The lookup sees committed documents only, so the state is the
+  0 is Active, 1 is Archived, any other value is unknown (a Decimal128 is compared exactly, not through a double). The
+  lookup sees committed documents only, so the state is the
   last committed one. A unique index with a collation, which the engine never builds, is not diagnosed: the parser does
   not read the server's message for it, as before. Message text only: no change to indexes, write behaviour or
   public contracts. Tests: `ImportAfterArchiveTests`
@@ -30,7 +31,8 @@
   `PlainUnique_KeyValueOverTheServersTextLimit_NamesTheArchivedBlockerWithTheAdvice`,
   `PlainUnique_KeyValueWithBackslashes_NamesTheArchivedBlockerWithTheAdvice`,
   `PlainUnique_ViolatedIndexMissingFromTheCachedIndexList_IsReadFreshAndNamesTheArchivedBlocker`,
-  `PlainUnique_BlockerWithAnRtStateNoStateHas_IsReportedAsUnknownWithoutTheAdvice`),
+  `PlainUnique_BlockerWithAnRtStateNoStateHas_IsReportedAsUnknownWithoutTheAdvice`,
+  `PlainUnique_BlockerWithADecimal128RtState_IsComparedExactly`),
   `DuplicateKeyMessageParserTests` (`FromWrittenDocument_*`,
   `CopyFor_TheActiveFirstQuery_LeavesTheFallbackQueryWithoutTheActiveCondition`,
   `Parse_UniqueIndexWithCollation_ReturnsNothing`, and `Describe_*` for the sentences about the blocker, which

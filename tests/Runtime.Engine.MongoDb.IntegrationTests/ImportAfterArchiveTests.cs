@@ -626,4 +626,32 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
         Assert.DoesNotContain("Erase", failure.Message);
         Assert.DoesNotContain("E11000", failure.Message);
     }
+
+    [Theory]
+    [InlineData("0", "Active", false)]
+    [InlineData("1", "Archived", true)]
+    [InlineData("1.0", "Archived", true)]
+    [InlineData("1.0000000000000001", "unknown", false)]
+    public async Task PlainUnique_BlockerWithADecimal128RtState_IsComparedExactly(string rtState, string state,
+        bool advice)
+    {
+        var blocker = OctoObjectId.GenerateNewId();
+        var second = OctoObjectId.GenerateNewId();
+
+        var failure = await InKeyedTenantAsync(IndexTypeDto.Unique, async (repository, typeId, tenantId) =>
+        {
+            await ImportAsync(repository, KeyedItemModel(blocker, "ITEM-0001"), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, blocker);
+            // Read as a double, 1.0000000000000001 is 1 and would be reported as Archived.
+            await ImportAfterArchiveRawMongo.SetRawRtStateAsDecimal128Async(fixture, tenantId, blocker, rtState);
+
+            return await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+        });
+
+        Assert.NotNull(failure);
+        Assert.Contains($"The blocking document '{blocker}' is in state {state}.", failure.Message);
+        Assert.Equal(advice, failure.Message.Contains("plain Unique"));
+        Assert.Equal(advice, failure.Message.Contains("Erase"));
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
 }

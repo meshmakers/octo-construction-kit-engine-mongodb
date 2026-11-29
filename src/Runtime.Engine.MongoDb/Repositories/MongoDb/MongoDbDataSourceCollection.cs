@@ -1411,7 +1411,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     {
         // Compared numerically, as the filters do: a missing or null rtState and any numeric 0 are Active (the partial
         // filter of UniqueNotDeleted reads null/0 as active), any numeric 1 (NumberLong(1), 1.0) is Archived, and every
-        // other value (1.5, 2, a string) is unknown.
+        // other value (1.5, 2, NumberDecimal("1.0000000000000001"), a string) is unknown.
         if (!document.TryGetValue(RtStateField, out var value) || value.IsBsonNull)
         {
             return nameof(RtState.Active);
@@ -1420,6 +1420,16 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         if (!value.IsNumeric)
         {
             return UnknownState;
+        }
+
+        // A Decimal128 is compared as it is: as a double, a value next to a state (1.0000000000000001) would round
+        // to that state.
+        if (value.IsDecimal128)
+        {
+            var exact = value.AsDecimal128;
+            return Decimal128.Compare(exact, new Decimal128((int)RtState.Active)) == 0 ? nameof(RtState.Active)
+                : Decimal128.Compare(exact, new Decimal128((int)RtState.Archived)) == 0 ? nameof(RtState.Archived)
+                : UnknownState;
         }
 
         var number = value.ToDouble();

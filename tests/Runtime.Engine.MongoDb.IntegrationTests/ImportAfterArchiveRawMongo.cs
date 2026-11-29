@@ -82,6 +82,20 @@ internal static class ImportAfterArchiveRawMongo
     }
 
     /// <summary>
+    ///     Stores <paramref name="rtState" /> as a Decimal128 in the raw <c>rtState</c> of <paramref name="rtId" />,
+    ///     also a value a double cannot hold (e.g. 1.0000000000000001).
+    /// </summary>
+    internal static async Task SetRawRtStateAsDecimal128Async(ImportTestCkModelFixture fixture, string tenantId,
+        OctoObjectId rtId, string rtState)
+    {
+        var (collection, _) = await OpenKeyedCollectionAsync(fixture, tenantId, rtId);
+        var result = await collection.UpdateOneAsync(new BsonDocument("_id", new ObjectId(rtId.ToString())),
+            new BsonDocument("$set", new BsonDocument("rtState", new BsonDecimal128(Decimal128.Parse(rtState)))),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.MatchedCount);
+    }
+
+    /// <summary>
     ///     Reads the indexes of the keyed collection into the process-wide <see cref="CollectionIndexCache" /> (same
     ///     database and collection name, so the same entry the repository's page hints read), then rebuilds the unique
     ///     CK index under its alternate name (<c>&lt;name&gt;_&lt;hash&gt;</c>) behind the cache's back, as another
