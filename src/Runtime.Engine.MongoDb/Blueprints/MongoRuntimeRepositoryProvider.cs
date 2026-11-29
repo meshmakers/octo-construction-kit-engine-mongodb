@@ -1,8 +1,10 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories.Entities;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -24,6 +26,19 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
     private readonly ISystemContext _systemContext;
     private readonly ILogger<MongoRuntimeRepositoryProvider> _logger;
     private readonly IReadOnlyCollection<IServiceManagedCkModelDescriptor> _serviceManagedDescriptors;
+    private readonly ICatalogService? _catalogService;
+
+    /// <summary>
+    /// The stream-data CK model is installed by EnableStreamData only (AB#7991); it is never installed as a transitive
+    /// dependency (AB#10065).
+    /// </summary>
+    internal const string StreamDataModelName = "System.StreamData";
+
+    /// <summary>
+    /// Upper bound of the transitive dependency walk (AB#10065). Real CK chains are a handful deep; the bound only stops a
+    /// broken catalog from recursing without end.
+    /// </summary>
+    internal const int MaxTransitiveDepth = 16;
 
     /// <summary>
     /// Creates a new instance of <see cref="MongoRuntimeRepositoryProvider"/>
@@ -33,14 +48,20 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
     /// <param name="serviceManagedDescriptors">
     /// Host-registered service-managed CK model descriptors. Empty for hosts that ship none.
     /// </param>
+    /// <param name="catalogService">
+    /// The CK model catalogs, used to resolve and install missing transitive CK model dependencies before a model
+    /// (AB#10065). Without it only the requested model is installed (the behaviour before AB#10065).
+    /// </param>
     public MongoRuntimeRepositoryProvider(
         ISystemContext systemContext,
         ILogger<MongoRuntimeRepositoryProvider> logger,
-        IEnumerable<IServiceManagedCkModelDescriptor> serviceManagedDescriptors)
+        IEnumerable<IServiceManagedCkModelDescriptor> serviceManagedDescriptors,
+        ICatalogService? catalogService = null)
     {
         _systemContext = systemContext;
         _logger = logger;
         _serviceManagedDescriptors = serviceManagedDescriptors.ToList();
+        _catalogService = catalogService;
     }
 
     /// <inheritdoc />
@@ -104,6 +125,23 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
                 $"Tenant '{tenantId}' not found; cannot install CK model '{modelId}'"));
             return;
         }
+
+        await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, modelId, operationResult,
+                new HashSet<string>(StringComparer.Ordinal), 0, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task EnsureCkModelInstalledCoreAsync(
+        ITenantContext tenantContext,
+        string tenantId,
+        CkModelId modelId,
+        OperationResult operationResult,
+        HashSet<string> visited,
+        int depth,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        visited.Add(modelId.Name);
 
         // Service-managed CK models (e.g. System.UI) are owned by an IServiceManagedCkModelDescriptor,
         // NOT by the blueprint's ckModelDependencies floor. The blueprint engine passes the range's
@@ -169,6 +207,18 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
             return;
         }
 
+        // AB#10065: ImportCkModelAsync skips a model whose CK dependencies are missing. A blueprint declares only its
+        // direct dependencies, so a dependency of a dependency (System.Communication for System.Ai) reached a tenant
+        // only when another service installed it - after the commit of a one-call create, too late. Install the
+        // missing ones first, in dependency order. A dependency the tenant already has in any version is left alone.
+        await InstallMissingTransitiveDependenciesAsync(tenantContext, tenantId, modelId, installedModels.Items.ToList(),
+                operationResult, visited, depth, cancellationToken)
+            .ConfigureAwait(false);
+        if (operationResult.HasErrors || operationResult.HasFatalErrors)
+        {
+            return;
+        }
+
         // ImportCkModelAsync is idempotent: it short-circuits when the exact model id is
         // already present (only retries pending migrations), otherwise it fetches the
         // compiled model from a catalog, writes the schema, runs migrations, and unloads
@@ -203,6 +253,152 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
                 (installedRow != null
                     ? $"the tenant has '{installedRow.Id}' in state {installedRow.ModelState}"
                     : "required CK model dependencies may be missing or still importing")));
+        }
+    }
+
+    /// <summary>
+    /// AB#10065: installs the CK model dependencies of <paramref name="modelId" /> the tenant does not have in any
+    /// version, depth first, so every dependency is installed before the model that needs it.
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>A dependency the tenant already has (any version, any state) is never touched: an existing tenant is not
+    /// upgraded behind the blueprint's back, and an out-of-range one still fails the import with its state named.</item>
+    /// <item>The stream-data model is skipped: EnableStreamData owns it (AB#7991).</item>
+    /// <item>The version is the host's service-managed descriptor version when it satisfies the requirement, else the
+    /// highest catalog version inside the requirement whose own installed dependencies satisfy it.</item>
+    /// <item>A model visited in this call is not installed again (cycles, diamonds).</item>
+    /// </list>
+    /// </remarks>
+    private async Task InstallMissingTransitiveDependenciesAsync(
+        ITenantContext tenantContext,
+        string tenantId,
+        CkModelId modelId,
+        IReadOnlyList<CkModel> installedModels,
+        OperationResult operationResult,
+        HashSet<string> visited,
+        int depth,
+        CancellationToken cancellationToken)
+    {
+        if (_catalogService == null)
+        {
+            return;
+        }
+
+        if (depth >= MaxTransitiveDepth)
+        {
+            operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 25,
+                $"CK model '{modelId}' could not be installed for tenant '{tenantId}': its CK model dependencies " +
+                $"are nested deeper than {MaxTransitiveDepth} levels"));
+            return;
+        }
+
+        // A model no catalog offers is reported by the import below (ModelNotFoundInACatalog), as before.
+        var compiledModel = await TryGetFromCatalogAsync(modelId, cancellationToken).ConfigureAwait(false);
+        if (compiledModel == null)
+        {
+            return;
+        }
+
+        foreach (var requirement in compiledModel.GetResolutionRanges())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (visited.Contains(requirement.Name)
+                || string.Equals(requirement.Name, StreamDataModelName, StringComparison.Ordinal)
+                || installedModels.Any(m => string.Equals(m.Id.Name, requirement.Name, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            var target = await SelectTransitiveTargetAsync(requirement, installedModels, cancellationToken)
+                .ConfigureAwait(false);
+            if (target == null)
+            {
+                _logger.LogError(
+                    "CK model {ModelId} needs {Requirement}, which tenant {TenantId} does not have and no catalog offers",
+                    modelId, requirement, tenantId);
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 25,
+                    $"CK model '{modelId}' could not be installed for tenant '{tenantId}': it needs " +
+                    $"'{requirement}', which the tenant does not have and no catalog offers"));
+                return;
+            }
+
+            _logger.LogInformation(
+                "Installing CK model {DependencyId} into tenant {TenantId} first: {ModelId} needs {Requirement}",
+                target, tenantId, modelId, requirement);
+
+            await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, target, operationResult, visited, depth + 1,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (operationResult.HasErrors || operationResult.HasFatalErrors)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<CkModelId?> SelectTransitiveTargetAsync(
+        CkModelIdVersionRange requirement,
+        IReadOnlyList<CkModel> installedModels,
+        CancellationToken cancellationToken)
+    {
+        var range = requirement.ModelVersionRange;
+
+        var descriptor = _serviceManagedDescriptors.FirstOrDefault(d =>
+            string.Equals(d.CkModelId.Name, requirement.Name, StringComparison.Ordinal));
+        if (descriptor != null && range.IsSatisfiedBy(descriptor.CkModelId.Version))
+        {
+            return descriptor.CkModelId;
+        }
+
+        var candidates = (await _catalogService!.ListVersionsAsync(requirement.Name, null, cancellationToken)
+                .ConfigureAwait(false))
+            .Select(item => item.ModelId)
+            .Where(id => string.Equals(id.Name, requirement.Name, StringComparison.Ordinal)
+                         && range.IsSatisfiedBy(id.Version))
+            .OrderByDescending(id => id.Version)
+            .ToList();
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        // Prefer the highest version whose dependencies the tenant either lacks (installed next) or has in a satisfying
+        // version: a version that needs a newer installed model than the tenant runs would only be skipped by the import.
+        foreach (var candidate in candidates)
+        {
+            var compiled = await TryGetFromCatalogAsync(candidate, cancellationToken).ConfigureAwait(false);
+            if (compiled != null && compiled.GetResolutionRanges().All(r => IsSatisfiedOrMissing(r, installedModels)))
+            {
+                return candidate;
+            }
+        }
+
+        return candidates[0];
+    }
+
+    private static bool IsSatisfiedOrMissing(CkModelIdVersionRange requirement, IReadOnlyList<CkModel> installedModels)
+    {
+        var installed = installedModels
+            .Where(m => string.Equals(m.Id.Name, requirement.Name, StringComparison.Ordinal))
+            .ToList();
+        return installed.Count == 0
+               || installed.Any(m => m.ModelState == ModelState.Available
+                                     && requirement.ModelVersionRange.IsSatisfiedBy(m.Id.Version));
+    }
+
+    private async Task<CkCompiledModelRoot?> TryGetFromCatalogAsync(CkModelId modelId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _catalogService!.GetAsync(modelId, new OperationResult(), null, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "CK model {ModelId} could not be read from the catalogs", modelId);
+            return null;
         }
     }
 

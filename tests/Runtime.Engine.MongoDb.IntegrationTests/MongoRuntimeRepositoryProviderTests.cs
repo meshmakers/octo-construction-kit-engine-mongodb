@@ -2,6 +2,7 @@ using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
@@ -407,6 +408,292 @@ public class MongoRuntimeRepositoryProviderTests(SystemFixture fixture)
         A.CallTo(() => tenantContext.ImportCkModelAsync(requestedFloor, A<OperationResult>._))
             .MustNotHaveHappened();
         Assert.False(operationResult.HasErrors);
+    }
+
+    // ---- AB#10065: missing transitive CK model dependencies are installed first ----
+
+    /// <summary>
+    /// The live case of AB#10065: the blueprint declares only A (System.Ai), A needs B (System.Communication), which the
+    /// fresh tenant does not have. B is installed from the catalog first - its highest version inside A's range - then A.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_TransitiveDependencyMissing_InstallsItFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.0.0")
+            .Add("B-1.2.0")
+            .Add("B-2.0.0");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors, string.Join("; ", operationResult.Messages.Select(m => m.MessageText)));
+        Assert.Equal(["B-1.2.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// A chain A -> B -> C where only A is requested: C, then B, then A (dependency order); a diamond (A -> C as well)
+    /// installs C once.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_TransitiveChainAndDiamond_InstallsInDependencyOrderOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)", "C-[1.0,2.0)")
+            .Add("B-1.0.0", "C-[1.0,2.0)")
+            .Add("C-1.0.0");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors, string.Join("; ", operationResult.Messages.Select(m => m.MessageText)));
+        Assert.Equal(["C-1.0.0", "B-1.0.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// A cycle in the catalog (A -> B -> A) does not recurse: A is visited once, B installed before it.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_DependencyCycle_DoesNotRecurse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.0.0", "A-[1.0,2.0)");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.Equal(["B-1.0.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// A service-managed transitive dependency of this host is installed at the descriptor version (AB#4294 rule),
+    /// not at the highest catalog version.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_ServiceManagedTransitiveDependency_UsesDescriptorVersion()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.1.0")
+            .Add("B-1.5.0")
+            .Add("B-1.9.0");
+        var provider = tenant.CreateProvider(catalog.Service,
+            new ServiceManagedCkModelDescriptor(new CkModelId("B-1.5.0")));
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors, string.Join("; ", operationResult.Messages.Select(m => m.MessageText)));
+        Assert.Equal(["B-1.5.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// The highest catalog version of a dependency that needs a newer installed model than the tenant runs is passed
+    /// over for the highest one the tenant can take (the import would only skip the other).
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_HighestVersionNeedsNewerInstalledModel_TakesHighestCompatible()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant("S-2.8.0");
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.0.0", "S-[2.0,3.0)")
+            .Add("B-1.1.0", "S-[2.9,3.0)");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors, string.Join("; ", operationResult.Messages.Select(m => m.MessageText)));
+        Assert.Equal(["B-1.0.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// Existing tenants are unchanged: a dependency the tenant has in a version outside the range is never upgraded or
+    /// replaced by this step; the import of A is left to report it, as before AB#10065.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_DependencyInstalledOutOfRange_IsLeftAlone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant("B-0.9.0");
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.0.0");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.Equal(["A-1.0.0"], tenant.Imports);
+        A.CallTo(() => catalog.Service.ListVersionsAsync("B", A<object?>._, A<CancellationToken?>._))
+            .MustNotHaveHappened();
+    }
+
+    /// <summary>
+    /// A model the tenant already has at a satisfying version needs no catalog read and no import (no double install).
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_ModelAlreadySatisfied_ReadsNoCatalogAndImportsNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant("A-1.2.0");
+        var catalog = new FakeCatalog().Add("A-1.0.0", "B-[1.0,2.0)");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors);
+        Assert.Empty(tenant.Imports);
+        A.CallTo(catalog.Service).MustNotHaveHappened();
+    }
+
+    /// <summary>
+    /// A real failure stays a failure: a dependency no catalog offers fails the apply with an error naming it, and
+    /// nothing is imported.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_TransitiveDependencyInNoCatalog_FailsNamingIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog().Add("A-1.0.0", "Missing-[1.0,2.0)");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.True(operationResult.HasErrors);
+        Assert.Contains(operationResult.Messages,
+            m => m.MessageNumber == 25 && m.MessageText!.Contains("Missing-[1.0,2.0)") && m.MessageText.Contains("A-1.0.0"));
+        Assert.Empty(tenant.Imports);
+    }
+
+    /// <summary>
+    /// The stream-data model is owned by EnableStreamData (AB#7991) and never installed as a transitive dependency.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_StreamDataTransitiveDependency_IsNotInstalled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "System.StreamData-[1.0,2.0)")
+            .Add("System.StreamData-1.30.0");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.Equal(["A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
+    /// A tenant whose models import as the fake catalog says: every import adds the model as Available.
+    /// </summary>
+    private sealed class FakeTenant
+    {
+        public const string Id = "fake-tenant";
+        private readonly List<CkModel> _installed;
+
+        public FakeTenant(params string[] installed)
+        {
+            _installed = installed.Select(i => new CkModel { Id = new CkModelId(i), ModelState = ModelState.Available })
+                .ToList();
+            var session = A.Fake<IOctoSession>();
+            var repository = A.Fake<ITenantRepository>();
+            A.CallTo(() => repository.GetSessionAsync()).Returns(session);
+            A.CallTo(() => repository.GetCkModelsAsync(
+                    A<IOctoSession>._, A<List<CkModelId>?>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+                .ReturnsLazily(() =>
+                {
+                    var resultSet = A.Fake<IResultSet<CkModel>>();
+                    A.CallTo(() => resultSet.Items).Returns(_installed.ToArray());
+                    return Task.FromResult(resultSet);
+                });
+
+            Context = A.Fake<ITenantContext>();
+            A.CallTo(() => Context.GetTenantRepository()).Returns(repository);
+            A.CallTo(() => Context.ImportCkModelAsync(A<CkModelId>._, A<OperationResult>._))
+                .ReturnsLazily((CkModelId id, OperationResult _) =>
+                {
+                    Imports.Add(id.FullName);
+                    _installed.RemoveAll(m => m.Id.Name == id.Name);
+                    _installed.Add(new CkModel { Id = id, ModelState = ModelState.Available });
+                    return Task.CompletedTask;
+                });
+        }
+
+        public ITenantContext Context { get; }
+
+        public List<string> Imports { get; } = [];
+
+        public MongoRuntimeRepositoryProvider CreateProvider(ICatalogService catalogService,
+            params IServiceManagedCkModelDescriptor[] descriptors)
+        {
+            var systemContext = A.Fake<ISystemContext>();
+            A.CallTo(() => systemContext.TryFindTenantContextAsync(Id)).Returns(Context);
+            return new MongoRuntimeRepositoryProvider(systemContext,
+                A.Fake<ILogger<MongoRuntimeRepositoryProvider>>(), descriptors, catalogService);
+        }
+    }
+
+    /// <summary>A catalog of compiled models with range-retaining dependencies.</summary>
+    private sealed class FakeCatalog
+    {
+        private readonly Dictionary<string, CkCompiledModelRoot> _models = new(StringComparer.Ordinal);
+
+        public FakeCatalog()
+        {
+            Service = A.Fake<ICatalogService>();
+            A.CallTo(() => Service.GetAsync(A<CkModelId>._, A<OperationResult>._, A<object?>._, A<CancellationToken?>._))
+                .ReturnsLazily((CkModelId id, OperationResult _, object? _, CancellationToken? _) =>
+                    _models.TryGetValue(id.FullName, out var model)
+                        ? Task.FromResult<CkCompiledModelRoot?>(model)
+                        : throw new InvalidOperationException($"Model {id} not found in catalogs"));
+            A.CallTo(() => Service.ListVersionsAsync(A<string>._, A<object?>._, A<CancellationToken?>._))
+                .ReturnsLazily((string name, object? _, CancellationToken? _) =>
+                    Task.FromResult<IReadOnlyList<CatalogResultItem>>(_models.Values
+                        .Where(m => m.ModelId.Name == name)
+                        .OrderBy(m => m.ModelId.Version)
+                        .Select(m => new CatalogResultItem { CatalogName = "fake", ModelId = m.ModelId })
+                        .ToList()));
+        }
+
+        public ICatalogService Service { get; }
+
+        public FakeCatalog Add(string modelId, params string[] dependencyRanges)
+        {
+            var id = new CkModelId(modelId);
+            _models[id.FullName] = new CkCompiledModelRoot
+            {
+                ModelId = id,
+                DependencyRanges = dependencyRanges.Select(r =>
+                {
+                    var range = new CkModelIdVersionRange(r);
+                    return new CkModelDependencyDto
+                    {
+                        Range = range, Floor = range.ModelVersionRange.MinVersion!.Value.ToString()
+                    };
+                }).ToList()
+            };
+            return this;
+        }
     }
 
     private IRuntimeRepositoryProvider CreateProvider()
