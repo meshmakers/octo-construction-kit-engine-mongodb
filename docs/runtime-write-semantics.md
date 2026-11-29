@@ -90,11 +90,11 @@ Rules:
   - The state is compared numerically: missing, null or any numeric 0 is Active, any numeric 1 (`NumberLong(1)`, `1.0`)
     is Archived, every other value (`1.5`, `2`, a string) is `unknown`.
   - The lookup runs without the transaction session, so it sees only committed documents.
-- What the message says after the violated index and value:
+- What the message says after the violated index and value (`DuplicateKeyBlockerMessage.Describe`):
   - a document found, definition known: `The blocking document 'id' is in state Active|Archived|unknown.`; the
     plain-Unique sentence and the Erase advice follow **only** when the index is classified `Unique` and the found
     document is Archived;
-  - a document found, definition unknown: `A document with this value 'id' is in state ...` (the key-only lookup can
+  - a document found, definition unknown: `Document 'id' has this value and is in state ...` (the key-only lookup can
     meet a document of another type the index does not hold), no advice;
   - none found, index classified `Unique` or `UniqueNotDeleted`, and the key from the written document: `No committed
     document holds this value in the index: the conflicting entity is probably written earlier in the same import or
@@ -108,7 +108,8 @@ Rules:
   blocker of a shared key, a duplicate inside one import, an active document of another type with the same value, an
   archived blocker whose `rtState` is stored as a `NumberLong`, an `rtState` of `1.5`, key values the server's text
   does not read back, a violated index missing from the cached list), `DuplicateKeyMessageParserTests` (key from the
-  written document, one filter copy per query).
+  written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
+  definition).
 
 ## Atomic update of one RecordArray item
 

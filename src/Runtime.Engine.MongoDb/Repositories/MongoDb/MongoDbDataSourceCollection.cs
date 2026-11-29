@@ -1212,8 +1212,9 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     ///     transaction, or a concurrent write not visible yet) only when the index is classified Unique or
     ///     UniqueNotDeleted (an index with a collation counts as foreign) and the key came from the written document;
     ///     otherwise the state is unknown. The plain-Unique advice is given only when the index is classified Unique
-    ///     and the blocker it holds is Archived. Without the definition the found document is named "a document with
-    ///     this value", with its state and no advice.
+    ///     and the blocker it holds is Archived. Without the definition the message says the found document has this
+    ///     value (it is not called the blocking document), with its state and no advice. These sentences are built by
+    ///     <see cref="DuplicateKeyBlockerMessage.Describe" />.
     /// </summary>
     private async Task<Exception> DescribeBulkDuplicateKeyAsync(MongoBulkWriteException<TDocument> exception,
         IReadOnlyList<WriteModel<TDocument>> writes)
@@ -1283,36 +1284,9 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                 }
 
                 description = $"Cannot write {entity}: the value {parsed.DupKey ?? "(unknown)"} violates the unique index " +
-                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'.";
-                if (blockerId != null)
-                {
-                    // Without the index definition the key-only lookup can meet a document the index does not hold
-                    // (another type in the same collection), so it is not called the blocking document.
-                    description += index != null
-                        ? $" The blocking document '{blockerId}' is in state {state}."
-                        : $" A document with this value '{blockerId}' is in state {state}.";
-                    if (indexKind == UniquePartialFilter.Unique && state == nameof(RtState.Archived))
-                    {
-                        description += $" Index '{parsed.IndexName}' is a plain Unique index: it also blocks " +
-                                       "values of archived (deleted) entities. Erase the archived entity " +
-                                       "(delete with strategy Erase) or let the CK type declare the index as " +
-                                       "UniqueNotDeleted.";
-                    }
-                }
-                else if (keyFilter != null && keyIsExact &&
-                         indexKind is UniquePartialFilter.Unique or UniquePartialFilter.UniqueNotDeleted)
-                {
-                    // The index holds the value, but no committed document does: the holder is uncommitted (an
-                    // earlier write of the same import or transaction, or a concurrent write not yet visible under
-                    // read concern majority), or it left the index after the failed write.
-                    description += " No committed document holds this value in the index: the conflicting entity is " +
-                                   "probably written earlier in the same import or transaction, or by a concurrent " +
-                                   "write that is not visible yet.";
-                }
-                else
-                {
-                    description += " The blocking document is in state unknown.";
-                }
+                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'. " +
+                              DuplicateKeyBlockerMessage.Describe(parsed.IndexName, indexKind, blockerId, state,
+                                  keyIsExact);
             }
 
             return OperationFailedException.BulkImportDuplicateKey(description, exception);

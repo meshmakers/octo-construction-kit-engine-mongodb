@@ -121,4 +121,71 @@ public class DuplicateKeyMessageParserTests
         Assert.Equal(before, lookup.ToJson());
         Assert.Equal(before, fallback.ToJson());
     }
+
+    private const string IndexName = "ItemCode_1";
+    private const string BlockerId = "66803ecf4aa85720dda96a97";
+
+    [Theory]
+    [InlineData(nameof(UniquePartialFilter.Unique), "Active")]
+    [InlineData(nameof(UniquePartialFilter.Unique), "unknown")]
+    [InlineData(nameof(UniquePartialFilter.UniqueNotDeleted), "Active")]
+    [InlineData(nameof(UniquePartialFilter.UniqueNotDeleted), "Archived")]
+    [InlineData(nameof(UniquePartialFilter.Foreign), "Archived")]
+    public void Describe_BlockerFoundAndIndexKnown_NamesTheBlockingDocumentWithoutTheAdvice(string kind, string state)
+    {
+        var text = DuplicateKeyBlockerMessage.Describe(IndexName, Enum.Parse<UniquePartialFilter>(kind), BlockerId,
+            state, true);
+
+        Assert.Equal($"The blocking document '{BlockerId}' is in state {state}.", text);
+    }
+
+    [Fact]
+    public void Describe_ArchivedBlockerOfAPlainUniqueIndex_AddsTheAdvice()
+    {
+        var text = DuplicateKeyBlockerMessage.Describe(IndexName, UniquePartialFilter.Unique, BlockerId, "Archived",
+            true);
+
+        Assert.Equal(
+            $"The blocking document '{BlockerId}' is in state Archived. Index '{IndexName}' is a plain Unique " +
+            "index: it also blocks values of archived (deleted) entities. Erase the archived entity (delete with " +
+            "strategy Erase) or let the CK type declare the index as UniqueNotDeleted.", text);
+    }
+
+    [Theory]
+    [InlineData("Active")]
+    [InlineData("Archived")]
+    public void Describe_BlockerFoundAndIndexDefinitionUnknown_SaysTheDocumentHasTheValueWithoutTheAdvice(string state)
+    {
+        var text = DuplicateKeyBlockerMessage.Describe(IndexName, null, BlockerId, state, false);
+
+        Assert.Equal($"Document '{BlockerId}' has this value and is in state {state}.", text);
+    }
+
+    [Theory]
+    [InlineData(nameof(UniquePartialFilter.Unique))]
+    [InlineData(nameof(UniquePartialFilter.UniqueNotDeleted))]
+    public void Describe_NoneFoundWithAnExactKeyOfACkUniqueIndex_PointsAtAnUncommittedWrite(string kind)
+    {
+        var text = DuplicateKeyBlockerMessage.Describe(IndexName, Enum.Parse<UniquePartialFilter>(kind), null, null,
+            true);
+
+        Assert.Equal(
+            "No committed document holds this value in the index: the conflicting entity is probably written " +
+            "earlier in the same import or transaction, or by a concurrent write that is not visible yet.", text);
+    }
+
+    [Theory]
+    [InlineData(nameof(UniquePartialFilter.Unique), false)]
+    [InlineData(nameof(UniquePartialFilter.UniqueNotDeleted), false)]
+    [InlineData(nameof(UniquePartialFilter.Foreign), true)]
+    [InlineData(nameof(UniquePartialFilter.Foreign), false)]
+    [InlineData(null, false)]
+    public void Describe_NoneFoundOtherwise_SaysTheStateIsUnknown(string? kind, bool keyIsExact)
+    {
+        UniquePartialFilter? indexKind = kind == null ? null : Enum.Parse<UniquePartialFilter>(kind);
+
+        var text = DuplicateKeyBlockerMessage.Describe(IndexName, indexKind, null, null, keyIsExact);
+
+        Assert.Equal("The blocking document is in state unknown.", text);
+    }
 }
