@@ -604,6 +604,53 @@ public class MongoRuntimeRepositoryProviderTests(SystemFixture fixture)
     }
 
     /// <summary>
+    /// Review of AB#10065 (finding 1): when the import skips the model because a dependency the tenant has is out of
+    /// range, message 25 names that dependency, its requirement, installed version and state.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_DependencyInstalledOutOfRange_ErrorNamesIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant("B-0.9.0") { RefusesImportOf = "A" };
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.0.0");
+        var provider = tenant.CreateProvider(catalog.Service);
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.True(operationResult.HasErrors);
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 25
+                                                       && m.MessageText!.Contains("B-[1.0,2.0)")
+                                                       && m.MessageText.Contains("B-0.9.0")
+                                                       && m.MessageText.Contains("Available"));
+    }
+
+    /// <summary>
+    /// Review of AB#10065 (finding 3): a service-managed descriptor version outside the requirement does not override
+    /// the catalog version the walk chose.
+    /// </summary>
+    [Fact]
+    public async Task EnsureCkModelInstalledAsync_DescriptorOutsideRequirement_KeepsCatalogVersion()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenant = new FakeTenant();
+        var catalog = new FakeCatalog()
+            .Add("A-1.0.0", "B-[1.0,2.0)")
+            .Add("B-1.4.0")
+            .Add("B-2.3.0");
+        var provider = tenant.CreateProvider(catalog.Service,
+            new ServiceManagedCkModelDescriptor(new CkModelId("B-2.3.0")));
+
+        var operationResult = new OperationResult();
+        await provider.EnsureCkModelInstalledAsync(FakeTenant.Id, new CkModelId("A-1.0.0"), operationResult, ct);
+
+        Assert.False(operationResult.HasErrors, string.Join("; ", operationResult.Messages.Select(m => m.MessageText)));
+        Assert.Equal(["B-1.4.0", "A-1.0.0"], tenant.Imports);
+    }
+
+    /// <summary>
     /// A tenant whose models import as the fake catalog says: every import adds the model as Available.
     /// </summary>
     private sealed class FakeTenant
@@ -633,6 +680,12 @@ public class MongoRuntimeRepositoryProviderTests(SystemFixture fixture)
                 .ReturnsLazily((CkModelId id, OperationResult _) =>
                 {
                     Imports.Add(id.FullName);
+                    if (id.Name == RefusesImportOf)
+                    {
+                        // The real import skips a model whose dependencies are not satisfied.
+                        return Task.CompletedTask;
+                    }
+
                     _installed.RemoveAll(m => m.Id.Name == id.Name);
                     _installed.Add(new CkModel { Id = id, ModelState = ModelState.Available });
                     return Task.CompletedTask;
@@ -640,6 +693,9 @@ public class MongoRuntimeRepositoryProviderTests(SystemFixture fixture)
         }
 
         public ITenantContext Context { get; }
+
+        /// <summary>Name of a model whose import installs nothing (its dependencies are not satisfied).</summary>
+        public string? RefusesImportOf { get; init; }
 
         public List<string> Imports { get; } = [];
 

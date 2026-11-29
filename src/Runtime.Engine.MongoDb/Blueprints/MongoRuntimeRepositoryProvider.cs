@@ -126,15 +126,20 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
             return;
         }
 
-        await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, modelId, operationResult,
+        await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, modelId, null, operationResult,
                 new HashSet<string>(StringComparer.Ordinal), 0, cancellationToken)
             .ConfigureAwait(false);
     }
 
+    /// <param name="requirement">
+    /// AB#10065: for a transitive dependency the range the needing model asks for; the descriptor redirect below then
+    /// applies only when the descriptor version satisfies it. <c>null</c> for a model the blueprint declares.
+    /// </param>
     private async Task EnsureCkModelInstalledCoreAsync(
         ITenantContext tenantContext,
         string tenantId,
         CkModelId modelId,
+        CkModelIdVersionRange? requirement,
         OperationResult operationResult,
         HashSet<string> visited,
         int depth,
@@ -152,7 +157,8 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
         // this never downgrades below what the blueprint asked for.
         var descriptor = _serviceManagedDescriptors.FirstOrDefault(d =>
             string.Equals(d.CkModelId.Name, modelId.Name, StringComparison.Ordinal));
-        if (descriptor != null && descriptor.CkModelId.Version.CompareTo(modelId.Version) >= 0)
+        if (descriptor != null && descriptor.CkModelId.Version.CompareTo(modelId.Version) >= 0
+            && (requirement == null || requirement.ModelVersionRange.IsSatisfiedBy(descriptor.CkModelId.Version)))
         {
             if (descriptor.CkModelId.Version.CompareTo(modelId.Version) != 0)
             {
@@ -247,13 +253,52 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
             // CK v2 F1.0 (G-M1): name the installed row when there is one — e.g. a newer ResolveFailed version the
             // embedded-import guard does not replace — instead of only guessing at missing dependencies.
             var installedRow = installedModels.Items.FirstOrDefault(m => m.Id.Name == modelId.Name);
+            var unmetDependencies = installedRow == null
+                ? await DescribeUnmetInstalledDependenciesAsync(modelId, installedModels.Items.ToList(),
+                    cancellationToken).ConfigureAwait(false)
+                : null;
             operationResult.AddMessage(new OperationMessage(
                 MessageLevel.Error, null, 25,
                 $"CK model '{modelId}' could not be installed for tenant '{tenantId}'; " +
                 (installedRow != null
                     ? $"the tenant has '{installedRow.Id}' in state {installedRow.ModelState}"
-                    : "required CK model dependencies may be missing or still importing")));
+                    : unmetDependencies ?? "required CK model dependencies may be missing or still importing")));
         }
+    }
+
+    /// <summary>
+    /// AB#10065: after a failed import, names the dependencies of <paramref name="modelId" /> the tenant has, but not in
+    /// a version inside the requirement or not Available - the walk leaves those alone, so the import skipped the model.
+    /// <c>null</c> when there is none or the model cannot be read from the catalogs.
+    /// </summary>
+    private async Task<string?> DescribeUnmetInstalledDependenciesAsync(CkModelId modelId,
+        IReadOnlyList<CkModel> installedModels, CancellationToken cancellationToken)
+    {
+        if (_catalogService == null)
+        {
+            return null;
+        }
+
+        var compiledModel = await TryGetFromCatalogAsync(modelId, cancellationToken).ConfigureAwait(false);
+        if (compiledModel == null)
+        {
+            return null;
+        }
+
+        var unmet = new List<string>();
+        foreach (var requirement in compiledModel.GetResolutionRanges())
+        {
+            var installed = installedModels
+                .Where(m => string.Equals(m.Id.Name, requirement.Name, StringComparison.Ordinal))
+                .ToList();
+            if (installed.Count > 0 && !IsSatisfiedOrMissing(requirement, installedModels))
+            {
+                unmet.Add($"it needs '{requirement}', the tenant has " +
+                          string.Join(", ", installed.Select(m => $"'{m.Id}' in state {m.ModelState}")));
+            }
+        }
+
+        return unmet.Count > 0 ? string.Join("; ", unmet) : null;
     }
 
     /// <summary>
@@ -328,8 +373,8 @@ public class MongoRuntimeRepositoryProvider : IRuntimeRepositoryProvider
                 "Installing CK model {DependencyId} into tenant {TenantId} first: {ModelId} needs {Requirement}",
                 target, tenantId, modelId, requirement);
 
-            await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, target, operationResult, visited, depth + 1,
-                    cancellationToken)
+            await EnsureCkModelInstalledCoreAsync(tenantContext, tenantId, target, requirement, operationResult,
+                    visited, depth + 1, cancellationToken)
                 .ConfigureAwait(false);
             if (operationResult.HasErrors || operationResult.HasFatalErrors)
             {

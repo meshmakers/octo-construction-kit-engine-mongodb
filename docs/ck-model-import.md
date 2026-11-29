@@ -411,15 +411,19 @@ every model is installed after the models it needs:
 - It reads the requested model from the catalogs (`ICatalogService`, injected optionally; without it the provider behaves
   as before) and walks `GetResolutionRanges()` (ranges of range-retaining models, exact pins of classic ones).
 - A dependency the tenant already has **in any version and any state** is left alone: an existing tenant is never
-  upgraded or replaced behind the blueprint's back, and an out-of-range or ResolveFailed one still fails the import with
-  its state named.
+  upgraded or replaced behind the blueprint's back. An out-of-range or not Available one makes the import skip the
+  model; message 25 then names each such dependency with its requirement, installed version and state.
 - `System.StreamData` is never installed as a dependency: `EnableStreamData` owns it (AB#7991).
 - The version is the host's `IServiceManagedCkModelDescriptor` version when it satisfies the requirement, else the
   highest catalog version inside the requirement whose own installed dependencies satisfy it (a version that needs a newer
-  installed model than the tenant runs would only be skipped by the import); if none does, the highest one.
+  installed model than the tenant runs would only be skipped by the import); if none does, the highest one. The
+  descriptor redirect of a declared model (below) does not override that choice when the descriptor version lies outside
+  the requirement.
 - A model visited in one call is not installed again (cycles, diamonds); the walk stops after 16 levels with message 25.
-- A dependency no catalog offers fails the apply with message 25 naming the model and the requirement; nothing is
-  imported, and the one-call create rolls the tenant back as before.
+- A dependency no catalog offers fails the apply with message 25 naming the model and the requirement. Dependencies
+  installed before the failure stay on an existing tenant; the one-call create rolls the whole tenant back as before.
+- Known limitation: a model visited once in a call is not checked again against a second, different range of another
+  model that needs it (a diamond with disjoint ranges); that model's import then fails with message 25.
 
 The one-call create needs no extra resolve-time import: the host's service-managed models a blueprint needs arrive
 through this walk at their descriptor version, and a tenant that is still being created cannot have stream data on.
