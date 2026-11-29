@@ -2,16 +2,23 @@
 
 ## Unreleased
 
-- AB#10070 Fix: a bulk import rejected by a `UniqueNotDeleted` index while an archived and an active entity share the
-  business key now names the active document as the blocker, in state Active. The lookup of the blocking document in
-  `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` had no state filter and could return the archived one, so
-  the message wrongly said the blocker was Archived, called the index plain Unique and advised erasing the archived
-  entity, which removes history and does not free the key. `FindBlockerAsync` now looks for an active document first
-  (`rtState` missing, null or 0, as the partial filter of the index reads it) and takes any document only when no active
-  one holds the key; an Archived blocker, and with it the plain-Unique advice, therefore only appears for a plain
-  `Unique` index. Message text only: no change to indexes, write behaviour or public contracts. Test:
-  `ImportAfterArchiveTests.UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice`.
-  Docs: `docs/runtime-write-semantics.md`, "Re-importing an archived entity".
+- AB#10070 Fix: the message of a bulk import rejected by a unique CK index now names a document the violated index
+  really holds. The lookup in `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` used the key alone and took
+  the first match, so with an archived and an active entity on one `UniqueNotDeleted` key it could name the archived
+  one, call the index plain Unique and advise erasing it, which removes history and does not free the key. The violated
+  index is now read by name from the cached `listIndexes` (`CollectionIndexCache`) and classified by its partial filter
+  (`TiebreakIndexShape.ClassifyUniquePartialFilter`); the lookup adds that partial filter to the key, so it meets only
+  documents of the indexed types (for `UniqueNotDeleted` only active ones) and can use the index, and otherwise prefers
+  an active document. The plain-Unique sentence and the Erase advice appear only for an index classified `Unique` whose
+  found blocker is Archived. When no committed document holds the value of a `Unique` or `UniqueNotDeleted` index, the
+  message says the conflicting entity is probably written earlier in the same import or transaction. When the index
+  definition is not available (not listable, or not in the cached list) the key alone is used and the message gives the
+  state without advice. The state is read from any numeric `rtState`. Message text only: no change to indexes, write
+  behaviour or public contracts. Tests: `ImportAfterArchiveTests`
+  (`UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice`,
+  `UniqueNotDeleted_TwoNewEntitiesOfOneImportShareTheKey_MessagePointsAtTheSameImport`,
+  `PlainUnique_ActiveEntityOfAnotherTypeSharesTheValue_MessageNamesTheArchivedBlockerWithTheAdvice`). Docs:
+  `docs/runtime-write-semantics.md`, "Re-importing an archived entity".
 
 - AB#9933 Fix: an archive restored from a dump that names its columns (a Hidden column or a leftover of a removed
   computed column, AB#9932) no longer holds NULL in `rtcreationdatetime` / `rtchangeddatetime`, and reading such rows no

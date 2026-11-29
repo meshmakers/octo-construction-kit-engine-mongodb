@@ -1203,8 +1203,12 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     /// <summary>
     ///     AB#7018: turns the raw E11000 of a bulk write into a message an operator can act on: the entity that
     ///     was written, the violated index, and the state (Active / Archived) of the document that blocks it.
-    ///     The lookup runs without the transaction session: the failed write has aborted the transaction, and the
-    ///     blocking document was committed before.
+    ///     The lookup runs without the transaction session: the failed write has aborted the transaction, so only a
+    ///     committed blocking document can be found; an uncommitted one (written earlier in the same import or
+    ///     transaction) is reported as such when the index definition is known. The plain-Unique advice is given
+    ///     only when the cached index definition (<see cref="CollectionIndexCache" />) classifies the index as Unique
+    ///     and the blocker it holds is Archived; without the definition the message names the state and gives no
+    ///     advice.
     /// </summary>
     private async Task<Exception> DescribeBulkDuplicateKeyAsync(MongoBulkWriteException<TDocument> exception,
         IReadOnlyList<WriteModel<TDocument>> writes)
@@ -1229,24 +1233,58 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             }
             else
             {
+                // Only documents the violated index holds can block it: the key filter is narrowed by the index's
+                // partial filter (types, and for UniqueNotDeleted the active state), which also lets the lookup use
+                // the index. Without the index definition the key filter alone is used and the kind stays unknown.
+                var index = parsed.IndexName != null
+                    ? await FindIndexDefinitionAsync(parsed.IndexName).ConfigureAwait(false)
+                    : null;
+                var partialFilter =
+                    index != null && index.TryGetValue(PartialFilterExpressionField, out var partialValue)
+                        ? partialValue as BsonDocument
+                        : null;
+                UniquePartialFilter? indexKind =
+                    index != null ? TiebreakIndexShape.ClassifyUniquePartialFilter(partialFilter) : null;
+
                 string? state = null;
                 string? blockerId = null;
                 var keyFilter = DuplicateKeyMessageParser.BuildKeyFilter<TDocument>(parsed.DupKey);
                 if (keyFilter != null)
                 {
-                    var blocker = await FindBlockerAsync(keyFilter).ConfigureAwait(false);
+                    var lookupFilter = partialFilter != null
+                        ? Builders<TDocument>.Filter.And(keyFilter,
+                            new BsonDocumentFilterDefinition<TDocument>(partialFilter))
+                        : keyFilter;
+                    var blocker = await FindBlockerAsync(lookupFilter,
+                        preferActive: indexKind != UniquePartialFilter.UniqueNotDeleted).ConfigureAwait(false);
                     state = blocker.State;
                     blockerId = blocker.Id;
                 }
 
                 description = $"Cannot write {entity}: the value {parsed.DupKey ?? "(unknown)"} violates the unique index " +
-                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'. The blocking document" +
-                              $"{(blockerId != null ? $" '{blockerId}'" : "")} is in state {state ?? "unknown"}.";
-                if (state == nameof(RtState.Archived))
+                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'.";
+                if (blockerId != null)
                 {
-                    description += $" Index '{parsed.IndexName}' is a plain Unique index: it also blocks values of " +
-                                   "archived (deleted) entities. Erase the archived entity (delete with strategy Erase) " +
-                                   "or let the CK type declare the index as UniqueNotDeleted.";
+                    description += $" The blocking document '{blockerId}' is in state {state}.";
+                    if (indexKind == UniquePartialFilter.Unique && state == nameof(RtState.Archived))
+                    {
+                        description += $" Index '{parsed.IndexName}' is a plain Unique index: it also blocks " +
+                                       "values of archived (deleted) entities. Erase the archived entity " +
+                                       "(delete with strategy Erase) or let the CK type declare the index as " +
+                                       "UniqueNotDeleted.";
+                    }
+                }
+                else if (keyFilter != null &&
+                         indexKind is UniquePartialFilter.Unique or UniquePartialFilter.UniqueNotDeleted)
+                {
+                    // The index holds the value, but no committed document does: the holder is uncommitted (an
+                    // earlier write of the same import or transaction), or it left the index after the failed write.
+                    description += " No committed document holds this value in the index: the conflicting entity is " +
+                                   "probably written earlier in the same import or transaction.";
+                }
+                else
+                {
+                    description += " The blocking document is in state unknown.";
                 }
             }
 
@@ -1281,16 +1319,18 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     }
 
     /// <summary>
-    ///     Finds the document that holds the duplicate key. An active document comes first: an archived and an
-    ///     active document can share the key (a UniqueNotDeleted index only holds the active one), and only the
-    ///     active one blocks such an index. Any document is taken only when no active one holds the key, which
-    ///     (short of the active one being archived between the failed write and this lookup) only a plain Unique
-    ///     index can cause, so the plain-Unique advice for an Archived blocker stays right.
+    ///     Finds a committed document that matches <paramref name="filter" />. With <paramref name="preferActive" /> an
+    ///     active document (<see cref="ActiveStateFilter" />) comes first and any matching document is taken only when
+    ///     no active one matches; this is the tie-break when the filter does not already select active documents only
+    ///     (a plain Unique index, or an index whose definition could not be read).
     /// </summary>
-    private async Task<(string? Id, string? State)> FindBlockerAsync(FilterDefinition<TDocument> filter)
+    private async Task<(string? Id, string? State)> FindBlockerAsync(FilterDefinition<TDocument> filter,
+        bool preferActive)
     {
-        var found = await FindFirstWithStateAsync(Builders<TDocument>.Filter.And(filter, ActiveStateFilter()))
-                        .ConfigureAwait(false)
+        var found = (preferActive
+                        ? await FindFirstWithStateAsync(Builders<TDocument>.Filter.And(filter, ActiveStateFilter()))
+                            .ConfigureAwait(false)
+                        : null)
                     ?? await FindFirstWithStateAsync(filter).ConfigureAwait(false);
         return found == null
             ? (null, null)
@@ -1304,10 +1344,25 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             .FirstOrDefaultAsync().ConfigureAwait(false);
     }
 
+    private const string PartialFilterExpressionField = "partialFilterExpression";
+
+    /// <summary>
+    ///     The definition of the index named <paramref name="indexName" /> as <c>listIndexes</c> returns it, from
+    ///     <see cref="CollectionIndexCache" />; null when the indexes cannot be listed or the cached list (up to
+    ///     <see cref="CollectionIndexCache.Ttl" /> old) has no index of that name.
+    /// </summary>
+    private async Task<BsonDocument?> FindIndexDefinitionAsync(string indexName)
+    {
+        var indexes = await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false);
+        return indexes?.FirstOrDefault(i =>
+            i.TryGetValue("name", out var name) && name.IsString && name.AsString == indexName);
+    }
+
     private static string DescribeState(BsonDocument document)
     {
-        // A missing rtState is an active document (the partial filter of UniqueNotDeleted reads null/0 as active).
-        var state = document.TryGetValue(RtStateField, out var value) && value.IsInt32 ? value.AsInt32 : 0;
+        // A missing or null rtState is an active document (the partial filter of UniqueNotDeleted reads null/0 as
+        // active); any numeric type counts, as it does for the filters (NumberLong(1) and 1.0 are Archived too).
+        var state = document.TryGetValue(RtStateField, out var value) && value.IsNumeric ? value.ToInt32() : 0;
         return state == (int)RtState.Archived ? nameof(RtState.Archived) : nameof(RtState.Active);
     }
 

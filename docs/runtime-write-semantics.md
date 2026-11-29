@@ -66,14 +66,28 @@ Rules:
   the CK type declare the index as UniqueNotDeleted.` (`MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync`;
   the key text is parsed from the server message by `DuplicateKeyMessageParser`, the lookup runs outside the aborted
   transaction and falls back to the raw message if it fails).
-- The blocking document is looked up active first (`rtState` missing, null or 0, as the partial filter of
-  `UniqueNotDeleted` reads it); any document with the key is taken only when no active one holds it
-  (`MongoDbDataSourceCollection.FindBlockerAsync`). An archived and an active document can share a `UniqueNotDeleted`
-  key, and only the active one blocks. So a `UniqueNotDeleted` violation names the active document in state Active and
-  carries no erase advice; an Archived blocker with the plain-Unique sentence only appears for a plain `Unique` index.
+- How the blocking document is found (`DescribeBulkDuplicateKeyAsync`, `FindBlockerAsync`):
+  - The violated index is read by name from the cached `listIndexes` (`CollectionIndexCache`, up to its TTL old) and
+    classified by its partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted`
+    or foreign). The lookup uses the key **and** that partial filter, so it only meets documents the index holds (the
+    indexed types; for `UniqueNotDeleted` only active ones), and the index can serve it. Without a partial filter
+    (index not in the cached list, indexes not listable, or an index without one) the key alone is used.
+  - Unless the index is `UniqueNotDeleted`, an active document (`rtState` missing, null or 0) is preferred; any
+    matching document is taken only when no active one matches.
+  - The state is read from any numeric `rtState` (`NumberLong(1)` or `1.0` is Archived); missing or null is Active.
+  - The lookup runs without the transaction session, so it sees only committed documents.
+- What the message says after the violated index and value:
+  - a document found: `The blocking document 'id' is in state Active|Archived.`; the plain-Unique sentence and the
+    Erase advice follow **only** when the index is classified `Unique` and the found document is Archived;
+  - none found, index classified `Unique` or `UniqueNotDeleted`: `No committed document holds this value in the index:
+    the conflicting entity is probably written earlier in the same import or transaction.` (also the text when the
+    holder was archived or erased between the failed write and the lookup), no advice;
+  - none found and the index kind unknown (or no key text): `The blocking document is in state unknown.`, no advice;
+  - a found document with the index kind unknown or foreign: the state, no advice about the index kind.
 - A seed item that an operator deleted (archived) comes back with the next Upsert / blueprint update and with an
   InsertOnly import of the same rtId. Whether that is wanted is an open product question, tracked there.
-- Tests: `ImportAfterArchiveTests` (rtId, Upsert, Erase, to-one and N:M edges, `Unique` vs `UniqueNotDeleted`),
+- Tests: `ImportAfterArchiveTests` (rtId, Upsert, Erase, to-one and N:M edges, `Unique` vs `UniqueNotDeleted`, the
+  blocker of a shared key, a duplicate inside one import, an active document of another type with the same value),
   `DuplicateKeyMessageParserTests`.
 
 ## Atomic update of one RecordArray item
