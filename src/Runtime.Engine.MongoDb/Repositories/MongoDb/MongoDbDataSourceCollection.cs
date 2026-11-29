@@ -1203,12 +1203,16 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     /// <summary>
     ///     AB#7018: turns the raw E11000 of a bulk write into a message an operator can act on: the entity that
     ///     was written, the violated index, and the state (Active / Archived) of the document that blocks it.
-    ///     The lookup runs without the transaction session: the failed write has aborted the transaction, so only a
-    ///     committed blocking document can be found; an uncommitted one (written earlier in the same import or
-    ///     transaction) is reported as such when the index definition is known. The plain-Unique advice is given
-    ///     only when the cached index definition (<see cref="CollectionIndexCache" />) classifies the index as Unique
-    ///     and the blocker it holds is Archived; without the definition the message names the state and gives no
-    ///     advice.
+    ///     The key values come from the written document at the fields of the violated index's key, and only from the
+    ///     key text of the server when there is no written document or no index definition, or the key cannot be read
+    ///     from the document (<see cref="DuplicateKeyBlockerFilter.FromWrittenDocument{TDocument}" />). The lookup
+    ///     runs without the transaction session: the failed write has aborted the transaction, so only a committed
+    ///     blocking document can be found. When none is found, the message says the holder is probably uncommitted
+    ///     (same import or transaction, or a concurrent write not visible yet) only when the index is classified
+    ///     Unique or UniqueNotDeleted and the key is exact (from the written document, or a key text that reads back
+    ///     unchanged); otherwise the state is unknown. The plain-Unique advice is given only when the index definition
+    ///     (<see cref="CollectionIndexCache" />) classifies the index as Unique and the blocker it holds is Archived;
+    ///     without the definition the message names the state and gives no advice.
     /// </summary>
     private async Task<Exception> DescribeBulkDuplicateKeyAsync(MongoBulkWriteException<TDocument> exception,
         IReadOnlyList<WriteModel<TDocument>> writes)
@@ -1236,6 +1240,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                 // Only documents the violated index holds can block it: the key filter is narrowed by the index's
                 // partial filter (types, and for UniqueNotDeleted the active state), which also lets the lookup use
                 // the index. Without the index definition the key filter alone is used and the kind stays unknown.
+                // The index definition comes from the process-wide cache and is only read, never changed.
                 var index = parsed.IndexName != null
                     ? await FindIndexDefinitionAsync(parsed.IndexName).ConfigureAwait(false)
                     : null;
@@ -1246,14 +1251,26 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                 UniquePartialFilter? indexKind =
                     index != null ? TiebreakIndexShape.ClassifyUniquePartialFilter(partialFilter) : null;
 
+                // The key values come from the written document at the fields of the index key: the key text of the
+                // server shortens long strings and prints backslashes raw, so it does not always read back to the
+                // stored value. The text is the fallback without a written document or index definition, or when the
+                // key cannot be read from the document.
+                var keyFromWrittenDocument = written != null && index != null &&
+                                             index.TryGetValue(IndexKeyField, out var indexKey) &&
+                                             indexKey is BsonDocument indexKeyDocument
+                    ? KeyFilterFromWrittenDocument(written, indexKeyDocument)
+                    : null;
+                var keyFilter = keyFromWrittenDocument ??
+                                DuplicateKeyMessageParser.BuildKeyFilter<TDocument>(parsed.DupKey);
+                var keyIsExact = keyFromWrittenDocument != null ||
+                                 DuplicateKeyMessageParser.KeyTextRoundTrips(parsed.DupKey);
+
                 string? state = null;
                 string? blockerId = null;
-                var keyFilter = DuplicateKeyMessageParser.BuildKeyFilter<TDocument>(parsed.DupKey);
                 if (keyFilter != null)
                 {
                     var lookupFilter = partialFilter != null
-                        ? Builders<TDocument>.Filter.And(keyFilter,
-                            new BsonDocumentFilterDefinition<TDocument>(partialFilter))
+                        ? DuplicateKeyBlockerFilter.WithPartialFilter(keyFilter, partialFilter)
                         : keyFilter;
                     var blocker = await FindBlockerAsync(lookupFilter,
                         preferActive: indexKind != UniquePartialFilter.UniqueNotDeleted).ConfigureAwait(false);
@@ -1274,13 +1291,15 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                                        "UniqueNotDeleted.";
                     }
                 }
-                else if (keyFilter != null &&
+                else if (keyFilter != null && keyIsExact &&
                          indexKind is UniquePartialFilter.Unique or UniquePartialFilter.UniqueNotDeleted)
                 {
                     // The index holds the value, but no committed document does: the holder is uncommitted (an
-                    // earlier write of the same import or transaction), or it left the index after the failed write.
+                    // earlier write of the same import or transaction, or a concurrent write not yet visible under
+                    // read concern majority), or it left the index after the failed write.
                     description += " No committed document holds this value in the index: the conflicting entity is " +
-                                   "probably written earlier in the same import or transaction.";
+                                   "probably written earlier in the same import or transaction, or by a concurrent " +
+                                   "write that is not visible yet.";
                 }
                 else
                 {
@@ -1345,17 +1364,60 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     }
 
     private const string PartialFilterExpressionField = "partialFilterExpression";
+    private const string IndexKeyField = "key";
 
     /// <summary>
     ///     The definition of the index named <paramref name="indexName" /> as <c>listIndexes</c> returns it, from
-    ///     <see cref="CollectionIndexCache" />; null when the indexes cannot be listed or the cached list (up to
-    ///     <see cref="CollectionIndexCache.Ttl" /> old) has no index of that name.
+    ///     <see cref="CollectionIndexCache" />. The duplicate key proves that the index exists, so a cached list
+    ///     without it (up to <see cref="CollectionIndexCache.Ttl" /> old: another process or replica built or renamed
+    ///     it) is dropped and read once more. Null when the indexes cannot be listed or the fresh list has no index of
+    ///     that name either. The returned document belongs to the cache: read it, never change it.
     /// </summary>
     private async Task<BsonDocument?> FindIndexDefinitionAsync(string indexName)
     {
-        var indexes = await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false);
+        var index = FindIndexByName(await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false),
+            indexName);
+        if (index != null)
+        {
+            return index;
+        }
+
+        CollectionIndexCache.Invalidate(_documentCollection);
+        return FindIndexByName(await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false),
+            indexName);
+    }
+
+    private static BsonDocument? FindIndexByName(IReadOnlyList<BsonDocument>? indexes, string indexName)
+    {
         return indexes?.FirstOrDefault(i =>
             i.TryGetValue("name", out var name) && name.IsString && name.AsString == indexName);
+    }
+
+    /// <summary>
+    ///     The key filter of the violated index with the values of the written document, serialized with the
+    ///     collection's document serializer as the write stored it
+    ///     (<see cref="DuplicateKeyBlockerFilter.FromWrittenDocument{TDocument}" />); null when that is not possible
+    ///     (the caller falls back to the key text of the server).
+    /// </summary>
+    private FilterDefinition<TDocument>? KeyFilterFromWrittenDocument(TDocument written, BsonDocument indexKey)
+    {
+        BsonDocument serialized;
+        try
+        {
+            serialized = new BsonDocument();
+            using (var writer = new global::MongoDB.Bson.IO.BsonDocumentWriter(serialized))
+            {
+                _documentCollection.DocumentSerializer.Serialize(
+                    global::MongoDB.Bson.Serialization.BsonSerializationContext.CreateRoot(writer), default, written);
+            }
+        }
+        catch (Exception serializationFailure) when (serializationFailure is not OperationCanceledException)
+        {
+            _logger.LogDebug(serializationFailure, "Could not serialize the written document of a duplicate key");
+            return null;
+        }
+
+        return DuplicateKeyBlockerFilter.FromWrittenDocument<TDocument>(serialized, indexKey);
     }
 
     private static string DescribeState(BsonDocument document)

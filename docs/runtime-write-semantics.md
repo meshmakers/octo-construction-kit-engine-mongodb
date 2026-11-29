@@ -66,12 +66,22 @@ Rules:
   the CK type declare the index as UniqueNotDeleted.` (`MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync`;
   the key text is parsed from the server message by `DuplicateKeyMessageParser`, the lookup runs outside the aborted
   transaction and falls back to the raw message if it fails).
-- How the blocking document is found (`DescribeBulkDuplicateKeyAsync`, `FindBlockerAsync`):
-  - The violated index is read by name from the cached `listIndexes` (`CollectionIndexCache`, up to its TTL old) and
-    classified by its partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted`
-    or foreign). The lookup uses the key **and** that partial filter, so it only meets documents the index holds (the
-    indexed types; for `UniqueNotDeleted` only active ones), and the index can serve it. Without a partial filter
-    (index not in the cached list, indexes not listable, or an index without one) the key alone is used.
+- How the blocking document is found (`DescribeBulkDuplicateKeyAsync`, `FindBlockerAsync`,
+  `DuplicateKeyBlockerFilter`):
+  - The violated index is read by name from the cached `listIndexes` (`CollectionIndexCache`). The duplicate key
+    proves the index exists, so a cached list without that name (up to the TTL old: another process or replica built
+    or renamed it, e.g. `<Type>_<n>_<hash>`) is invalidated and read once more. The definition is classified by its
+    partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted` or foreign) and is
+    only read: the lookup combines a copy of the partial filter, never the cached document.
+  - The key values come from the written document (the insert or replace of the failed write), serialized with the
+    collection's document serializer, at the fields of the index's `key`; a field the document lacks is null, as the
+    unique index treats it. The key text of the server (`DuplicateKeyMessageParser`) is used only when there is no
+    written document or no index definition, or the key cannot be read from the document (a key field that is not
+    ascending or descending, an array on the path, a serialization failure). That text shortens strings over 160 bytes
+    (150 characters and `...`) and prints backslashes raw, so it does not always read back to the stored value.
+  - The lookup uses the key **and** the partial filter, so it only meets documents the index holds (the indexed types;
+    for `UniqueNotDeleted` only active ones), and the index can serve it. Without a partial filter (index not listed
+    even after the second read, indexes not listable, or an index without one) the key alone is used.
   - Unless the index is `UniqueNotDeleted`, an active document (`rtState` missing, null or 0) is preferred; any
     matching document is taken only when no active one matches.
   - The state is read from any numeric `rtState` (`NumberLong(1)` or `1.0` is Archived); missing or null is Active.
@@ -79,16 +89,21 @@ Rules:
 - What the message says after the violated index and value:
   - a document found: `The blocking document 'id' is in state Active|Archived.`; the plain-Unique sentence and the
     Erase advice follow **only** when the index is classified `Unique` and the found document is Archived;
-  - none found, index classified `Unique` or `UniqueNotDeleted`: `No committed document holds this value in the index:
-    the conflicting entity is probably written earlier in the same import or transaction.` (also the text when the
-    holder was archived or erased between the failed write and the lookup), no advice;
-  - none found and the index kind unknown (or no key text): `The blocking document is in state unknown.`, no advice;
+  - none found, index classified `Unique` or `UniqueNotDeleted`, and the key exact (from the written document, or a
+    key text without `..."` and without a backslash): `No committed document holds this value in the index: the
+    conflicting entity is probably written earlier in the same import or transaction, or by a concurrent write that is
+    not visible yet.` (also the text when the holder was erased, or archived under a `UniqueNotDeleted` index, between
+    the failed write and the lookup), no advice;
+  - none found otherwise (index kind unknown or foreign, no key, or a key text that does not read back):
+    `The blocking document is in state unknown.`, no advice;
   - a found document with the index kind unknown or foreign: the state, no advice about the index kind.
 - A seed item that an operator deleted (archived) comes back with the next Upsert / blueprint update and with an
   InsertOnly import of the same rtId. Whether that is wanted is an open product question, tracked there.
 - Tests: `ImportAfterArchiveTests` (rtId, Upsert, Erase, to-one and N:M edges, `Unique` vs `UniqueNotDeleted`, the
-  blocker of a shared key, a duplicate inside one import, an active document of another type with the same value),
-  `DuplicateKeyMessageParserTests`.
+  blocker of a shared key, a duplicate inside one import, an active document of another type with the same value, an
+  archived blocker whose `rtState` is stored as a `NumberLong`, key values the server's text does not read back, a
+  violated index missing from the cached list), `DuplicateKeyMessageParserTests` (key text read-back, key from the
+  written document, the cached partial filter left unchanged).
 
 ## Atomic update of one RecordArray item
 

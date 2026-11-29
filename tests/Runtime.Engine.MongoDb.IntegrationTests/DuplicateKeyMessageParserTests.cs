@@ -64,4 +64,73 @@ public class DuplicateKeyMessageParserTests
     {
         Assert.Null(DuplicateKeyMessageParser.BuildKeyFilter<RtEntity>(dupKey));
     }
+
+    [Theory]
+    [InlineData("{ attributes.ItemCode: \"ITEM-0001\" }", true)]
+    [InlineData("{ attributes.ItemCode: \"AAAAAAAAAA...\" }", false)]
+    [InlineData(@"{ attributes.ItemCode: ""C:\temp\new"" }", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    public void KeyTextRoundTrips_OnlyForTextThatReadsBackToTheStoredValue(string? dupKey, bool expected)
+    {
+        Assert.Equal(expected, DuplicateKeyMessageParser.KeyTextRoundTrips(dupKey));
+    }
+
+    private static BsonDocument Render(FilterDefinition<BsonDocument> filter) =>
+        filter.Render(new RenderArgs<BsonDocument>(
+            BsonSerializer.SerializerRegistry.GetSerializer<BsonDocument>(), BsonSerializer.SerializerRegistry));
+
+    [Fact]
+    public void FromWrittenDocument_TakesTheValuesAtTheIndexKey_AndNullForAMissingField()
+    {
+        var written = new BsonDocument
+        {
+            { "ckTypeId", "Model/Type" },
+            { "attributes", new BsonDocument { { "path", @"C:\temp\new" }, { "long", new string('A', 200) } } }
+        };
+        var indexKey = new BsonDocument
+        {
+            { "attributes.path", 1 }, { "attributes.long", 1 }, { "attributes.missing", -1 }
+        };
+
+        var filter = DuplicateKeyBlockerFilter.FromWrittenDocument<BsonDocument>(written, indexKey);
+
+        Assert.NotNull(filter);
+        var rendered = Render(filter);
+        Assert.Equal(@"C:\temp\new", rendered["attributes.path"].AsString);
+        Assert.Equal(new string('A', 200), rendered["attributes.long"].AsString);
+        Assert.True(rendered["attributes.missing"].IsBsonNull);
+    }
+
+    [Theory]
+    [InlineData("{ }")]
+    [InlineData("{ \"attributes.path\": \"text\" }")]
+    [InlineData("{ \"attributes.tags\": 1 }")]
+    public void FromWrittenDocument_NoEqualityKey_ReturnsNull(string indexKey)
+    {
+        var written = new BsonDocument("attributes",
+            new BsonDocument { { "path", "x" }, { "tags", new BsonArray { "a", "b" } } });
+
+        Assert.Null(DuplicateKeyBlockerFilter.FromWrittenDocument<BsonDocument>(written,
+            BsonDocument.Parse(indexKey)));
+    }
+
+    [Fact]
+    public void WithPartialFilter_CombinedWithAnotherStateCondition_LeavesTheCachedPartialFilterUnchanged()
+    {
+        // A partial filter with an rtState condition of another operator: the driver can merge a further rtState
+        // condition into that sub-document when it renders the combined filter.
+        var cachedPartialFilter = BsonDocument.Parse(
+            "{ \"ckTypeId\": { \"$in\": [\"Model/Type\"] }, \"rtState\": { \"$ne\": 1 } }");
+        var before = cachedPartialFilter.ToJson();
+        var keyFilter = Builders<BsonDocument>.Filter.Eq("attributes.code", "ITEM-0001");
+
+        var lookup = Builders<BsonDocument>.Filter.And(
+            DuplicateKeyBlockerFilter.WithPartialFilter(keyFilter, cachedPartialFilter),
+            Builders<BsonDocument>.Filter.In("rtState", new int?[] { null, 0 }));
+        var rendered = Render(lookup);
+
+        Assert.Equal(before, cachedPartialFilter.ToJson());
+        Assert.Contains("attributes.code", rendered.ToJson());
+    }
 }

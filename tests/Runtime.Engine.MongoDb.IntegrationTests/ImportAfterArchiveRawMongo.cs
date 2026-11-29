@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
 using Microsoft.Extensions.Options;
 
@@ -50,6 +51,56 @@ internal static class ImportAfterArchiveRawMongo
         copy["rtState"] = 0;
         await collection.InsertOneAsync(copy, cancellationToken: TestContext.Current.CancellationToken);
         return new OctoObjectId(id.ToString());
+    }
+
+    /// <summary>
+    ///     Stores <paramref name="rtState" /> as a 64-bit number (<c>NumberLong</c>) in the raw <c>rtState</c> of
+    ///     <paramref name="rtId" />, as a restore or an external tool can leave it behind.
+    /// </summary>
+    internal static async Task SetRawRtStateAsNumberLongAsync(ImportTestCkModelFixture fixture, string tenantId,
+        OctoObjectId rtId, long rtState)
+    {
+        var (collection, _) = await OpenKeyedCollectionAsync(fixture, tenantId, rtId);
+        var result = await collection.UpdateOneAsync(new BsonDocument("_id", new ObjectId(rtId.ToString())),
+            new BsonDocument("$set", new BsonDocument("rtState", new BsonInt64(rtState))),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.MatchedCount);
+    }
+
+    /// <summary>
+    ///     Reads the indexes of the keyed collection into the process-wide <see cref="CollectionIndexCache" /> (same
+    ///     database and collection name, so the same entry the repository reads), then rebuilds the unique CK index
+    ///     under its alternate name (<c>&lt;name&gt;_&lt;hash&gt;</c>) behind the cache's back, as another process
+    ///     or replica would. The cached list then lacks the index the next duplicate key names. Returns the new name.
+    /// </summary>
+    internal static async Task<string> CacheIndexesThenRenameUniqueIndexAsync(ImportTestCkModelFixture fixture,
+        string tenantId, OctoObjectId rtIdInCollection)
+    {
+        var (collection, _) = await OpenKeyedCollectionAsync(fixture, tenantId, rtIdInCollection);
+        var cached = await CollectionIndexCache.GetAsync(collection, TestContext.Current.CancellationToken);
+        Assert.NotNull(cached);
+
+        using var indexCursor = await collection.Indexes.ListAsync(TestContext.Current.CancellationToken);
+        var uniqueIndex = (await indexCursor.ToListAsync(TestContext.Current.CancellationToken))
+            .Single(i => i.TryGetValue("unique", out var unique) && unique.ToBoolean() &&
+                         i.Contains("partialFilterExpression"));
+        var oldName = uniqueIndex["name"].AsString;
+        var newName = oldName + "_abc123";
+
+        await collection.Indexes.DropOneAsync(oldName, TestContext.Current.CancellationToken);
+        await collection.Indexes.CreateOneAsync(new CreateIndexModel<BsonDocument>(
+                uniqueIndex["key"].AsBsonDocument,
+                new CreateIndexOptions<BsonDocument>
+                {
+                    Name = newName, Unique = true,
+                    PartialFilterExpression = new BsonDocumentFilterDefinition<BsonDocument>(
+                        uniqueIndex["partialFilterExpression"].AsBsonDocument)
+                }),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Contains(cached, i => i["name"].AsString == oldName);
+        Assert.DoesNotContain(cached, i => i["name"].AsString == newName);
+        return newName;
     }
 
     private static async Task<(IMongoCollection<BsonDocument> Collection, string KeyPath)> OpenKeyedCollectionAsync(

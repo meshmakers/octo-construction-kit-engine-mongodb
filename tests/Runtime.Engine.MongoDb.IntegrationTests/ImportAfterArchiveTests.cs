@@ -507,4 +507,101 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
         Assert.DoesNotContain(otherType.ToString(), failure.Message);
         Assert.DoesNotContain("E11000", failure.Message);
     }
+
+    [Fact]
+    public async Task PlainUnique_ArchivedBlockerWithNumberLongState_IsReportedAsArchivedWithTheAdvice()
+    {
+        var archived = OctoObjectId.GenerateNewId();
+        var second = OctoObjectId.GenerateNewId();
+
+        var failure = await InKeyedTenantAsync(IndexTypeDto.Unique, async (repository, typeId, tenantId) =>
+        {
+            await ImportAsync(repository, KeyedItemModel(archived, "ITEM-0001"), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, archived);
+            // Archived stored as a 64-bit number: the filters read it as archived, so must the state text.
+            await ImportAfterArchiveRawMongo.SetRawRtStateAsNumberLongAsync(fixture, tenantId, archived,
+                (long)RtState.Archived);
+
+            return await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+        });
+
+        Assert.NotNull(failure);
+        Assert.Contains($"The blocking document '{archived}' is in state Archived.", failure.Message);
+        Assert.Contains("plain Unique", failure.Message);
+        Assert.Contains("Erase", failure.Message);
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
+
+    // Archives an item with the key value under a plain Unique index and imports another item with the same value.
+    private async Task<(OctoObjectId Archived, Exception? Failure)> ReimportPlainUniqueKeyAfterArchiveAsync(
+        string code)
+    {
+        var archived = OctoObjectId.GenerateNewId();
+        var second = OctoObjectId.GenerateNewId();
+        var failure = await InKeyedTenantAsync(IndexTypeDto.Unique, async (repository, typeId, _) =>
+        {
+            await ImportAsync(repository, KeyedItemModel(archived, code), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, archived);
+
+            return await TryImportAsync(repository, KeyedItemModel(second, code));
+        });
+        return (archived, failure);
+    }
+
+    [Fact]
+    public async Task PlainUnique_KeyValueOverTheServersTextLimit_NamesTheArchivedBlockerWithTheAdvice()
+    {
+        // The server prints a string over 160 bytes as its first 150 characters and "...": that text never reads
+        // back to the stored value.
+        var (archived, failure) = await ReimportPlainUniqueKeyAfterArchiveAsync(new string('A', 200));
+
+        Assert.NotNull(failure);
+        Assert.Contains($"The blocking document '{archived}' is in state Archived.", failure.Message);
+        Assert.Contains("plain Unique", failure.Message);
+        Assert.Contains("Erase", failure.Message);
+        Assert.DoesNotContain("same import", failure.Message);
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
+
+    [Fact]
+    public async Task PlainUnique_KeyValueWithBackslashes_NamesTheArchivedBlockerWithTheAdvice()
+    {
+        // The server prints backslashes raw: read as JSON, "\t" and "\n" of this value become TAB and LF.
+        var (archived, failure) = await ReimportPlainUniqueKeyAfterArchiveAsync(@"C:\temp\new");
+
+        Assert.NotNull(failure);
+        Assert.Contains($"The blocking document '{archived}' is in state Archived.", failure.Message);
+        Assert.Contains("plain Unique", failure.Message);
+        Assert.Contains("Erase", failure.Message);
+        Assert.DoesNotContain("same import", failure.Message);
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
+
+    [Fact]
+    public async Task PlainUnique_ViolatedIndexMissingFromTheCachedIndexList_IsReadAgainAndNamesTheArchivedBlocker()
+    {
+        var archived = OctoObjectId.GenerateNewId();
+        var second = OctoObjectId.GenerateNewId();
+        var renamedIndex = string.Empty;
+
+        var failure = await InKeyedTenantAsync(IndexTypeDto.Unique, async (repository, typeId, tenantId) =>
+        {
+            await ImportAsync(repository, KeyedItemModel(archived, "ITEM-0001"), ImportStrategy.Insert);
+            await DeleteAsync(repository, typeId, archived);
+            // An active document of another type with the value: a lookup without the index's type filter meets it.
+            await ImportAfterArchiveRawMongo.InsertActiveCopyOfOtherTypeAsync(fixture, tenantId, archived,
+                $"{KeyModelName}/OtherKeyedItem");
+            renamedIndex =
+                await ImportAfterArchiveRawMongo.CacheIndexesThenRenameUniqueIndexAsync(fixture, tenantId, archived);
+
+            return await TryImportAsync(repository, KeyedItemModel(second, "ITEM-0001"));
+        });
+
+        Assert.NotNull(failure);
+        Assert.Contains($"'{renamedIndex}'", failure.Message);
+        Assert.Contains($"The blocking document '{archived}' is in state Archived.", failure.Message);
+        Assert.Contains("plain Unique", failure.Message);
+        Assert.Contains("Erase", failure.Message);
+        Assert.DoesNotContain("E11000", failure.Message);
+    }
 }
