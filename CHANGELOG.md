@@ -6,28 +6,31 @@
   really holds. The lookup in `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` used the key alone and took
   the first match, so with an archived and an active entity on one `UniqueNotDeleted` key it could name the archived
   one, call the index plain Unique and advise erasing it, which removes history and does not free the key. The violated
-  index is now read by name from the cached `listIndexes` (`CollectionIndexCache`; a cached list without that name is
-  invalidated and read once more) and classified by its partial filter
-  (`TiebreakIndexShape.ClassifyUniquePartialFilter`). The key values are taken from the written document, serialized
-  with the collection's document serializer, at the fields of the index key (a missing field is null); the key text of
-  the server, which shortens long strings and prints backslashes raw, is only the fallback. The lookup adds a copy of
-  the partial filter to the key (the cached definition is never changed), so it meets only documents of the indexed
-  types (for `UniqueNotDeleted` only active ones) and can use the index, and otherwise prefers an active document. The
-  plain-Unique sentence and the Erase advice appear only for an index classified `Unique` whose found blocker is
-  Archived. When no committed document holds the value of a `Unique` or `UniqueNotDeleted` index and the key is exact,
-  the message says the conflicting entity is probably written earlier in the same import or transaction, or by a
-  concurrent write that is not visible yet; otherwise the state is unknown. When the index definition is not available
-  the key alone is used and the message gives the state without advice. The state is read from any numeric `rtState`.
-  Message text only: no change to indexes, write behaviour or public contracts. Tests: `ImportAfterArchiveTests`
+  index is now read by name from a fresh `listIndexes` (not from `CollectionIndexCache`, whose list can be out of date)
+  and classified by its partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`; an index with a collation
+  counts as foreign). The key values are taken from the written document, serialized with the collection's document
+  serializer, at the fields of the index key (a missing field is null); the key text of the server, which shortens long
+  strings, prints backslashes and quotes raw and doubles with limited precision, is only the fallback of the lookup. The
+  lookup adds the partial filter to the key, so it meets only documents of the indexed types (for `UniqueNotDeleted`
+  only active ones) and can use the index, and otherwise prefers an active document; each of its queries gets its own
+  copy of the rendered filter. The plain-Unique sentence and the Erase advice appear only for an index classified
+  `Unique` whose found blocker is Archived. When no committed document holds the value of a `Unique` or
+  `UniqueNotDeleted` index and the key came from the written document, the message says the conflicting entity is
+  probably written earlier in the same import or transaction, or by a concurrent write that is not visible yet;
+  otherwise the state is unknown. When the index definition is not available the key alone is used and the message
+  names "a document with this value" with its state and no advice. The state is compared numerically: missing, null or
+  0 is Active, 1 is Archived, any other value is unknown. Message text only: no change to indexes, write behaviour or
+  public contracts. Tests: `ImportAfterArchiveTests`
   (`UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice`,
   `UniqueNotDeleted_TwoNewEntitiesOfOneImportShareTheKey_MessagePointsAtTheSameImport`,
   `PlainUnique_ActiveEntityOfAnotherTypeSharesTheValue_MessageNamesTheArchivedBlockerWithTheAdvice`,
   `PlainUnique_ArchivedBlockerWithNumberLongState_IsReportedAsArchivedWithTheAdvice`,
   `PlainUnique_KeyValueOverTheServersTextLimit_NamesTheArchivedBlockerWithTheAdvice`,
   `PlainUnique_KeyValueWithBackslashes_NamesTheArchivedBlockerWithTheAdvice`,
-  `PlainUnique_ViolatedIndexMissingFromTheCachedIndexList_IsReadAgainAndNamesTheArchivedBlocker`),
-  `DuplicateKeyMessageParserTests` (`KeyTextRoundTrips_*`, `FromWrittenDocument_*`,
-  `WithPartialFilter_CombinedWithAnotherStateCondition_LeavesTheCachedPartialFilterUnchanged`). Docs:
+  `PlainUnique_ViolatedIndexMissingFromTheCachedIndexList_IsReadFreshAndNamesTheArchivedBlocker`,
+  `PlainUnique_BlockerWithAnRtStateNoStateHas_IsReportedAsUnknownWithoutTheAdvice`),
+  `DuplicateKeyMessageParserTests` (`FromWrittenDocument_*`,
+  `CopyFor_TheActiveFirstQuery_LeavesTheFallbackQueryWithoutTheActiveCondition`). Docs:
   `docs/runtime-write-semantics.md`, "Re-importing an archived entity".
 
 - AB#9933 Fix: an archive restored from a dump that names its columns (a Hidden column or a leftover of a removed

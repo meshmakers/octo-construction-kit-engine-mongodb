@@ -39,15 +39,13 @@ internal static class DuplicateKeyBlockerFilter
     }
 
     /// <summary>
-    ///     <paramref name="keyFilter" /> narrowed by the partial filter of the violated index. The partial filter is
-    ///     copied first: it comes from the process-wide <see cref="CollectionIndexCache" />, and the driver can merge
-    ///     a further condition on the same field into the document of a filter it combines.
+    ///     A filter over a copy of <paramref name="renderedFilter" />, for one query. The driver can merge a further
+    ///     condition on the same field (the active state of the first lookup) into the document of a filter it
+    ///     combines, so every query gets its own copy and the rendered filter itself is never changed.
     /// </summary>
-    internal static FilterDefinition<TDocument> WithPartialFilter<TDocument>(FilterDefinition<TDocument> keyFilter,
-        BsonDocument partialFilter)
+    internal static FilterDefinition<TDocument> CopyFor<TDocument>(BsonDocument renderedFilter)
     {
-        return Builders<TDocument>.Filter.And(keyFilter,
-            new BsonDocumentFilterDefinition<TDocument>(partialFilter.DeepClone().AsBsonDocument));
+        return new BsonDocumentFilterDefinition<TDocument>(renderedFilter.DeepClone().AsBsonDocument);
     }
 
     private static bool TryGetValue(BsonDocument document, string path, out BsonValue value)

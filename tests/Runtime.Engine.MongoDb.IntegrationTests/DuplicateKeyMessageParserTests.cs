@@ -65,17 +65,6 @@ public class DuplicateKeyMessageParserTests
         Assert.Null(DuplicateKeyMessageParser.BuildKeyFilter<RtEntity>(dupKey));
     }
 
-    [Theory]
-    [InlineData("{ attributes.ItemCode: \"ITEM-0001\" }", true)]
-    [InlineData("{ attributes.ItemCode: \"AAAAAAAAAA...\" }", false)]
-    [InlineData(@"{ attributes.ItemCode: ""C:\temp\new"" }", false)]
-    [InlineData(null, false)]
-    [InlineData("", false)]
-    public void KeyTextRoundTrips_OnlyForTextThatReadsBackToTheStoredValue(string? dupKey, bool expected)
-    {
-        Assert.Equal(expected, DuplicateKeyMessageParser.KeyTextRoundTrips(dupKey));
-    }
-
     private static BsonDocument Render(FilterDefinition<BsonDocument> filter) =>
         filter.Render(new RenderArgs<BsonDocument>(
             BsonSerializer.SerializerRegistry.GetSerializer<BsonDocument>(), BsonSerializer.SerializerRegistry));
@@ -116,21 +105,20 @@ public class DuplicateKeyMessageParserTests
     }
 
     [Fact]
-    public void WithPartialFilter_CombinedWithAnotherStateCondition_LeavesTheCachedPartialFilterUnchanged()
+    public void CopyFor_TheActiveFirstQuery_LeavesTheFallbackQueryWithoutTheActiveCondition()
     {
-        // A partial filter with an rtState condition of another operator: the driver can merge a further rtState
-        // condition into that sub-document when it renders the combined filter.
-        var cachedPartialFilter = BsonDocument.Parse(
-            "{ \"ckTypeId\": { \"$in\": [\"Model/Type\"] }, \"rtState\": { \"$ne\": 1 } }");
-        var before = cachedPartialFilter.ToJson();
-        var keyFilter = Builders<BsonDocument>.Filter.Eq("attributes.code", "ITEM-0001");
+        // A lookup filter with an rtState condition of another operator: the driver can merge the active condition
+        // of the first query into that sub-document when it renders the combined filter.
+        var lookup = BsonDocument.Parse(
+            "{ \"attributes.code\": \"ITEM-0001\", \"ckTypeId\": { \"$in\": [\"Model/Type\"] }, " +
+            "\"rtState\": { \"$ne\": 1 } }");
+        var before = lookup.ToJson();
 
-        var lookup = Builders<BsonDocument>.Filter.And(
-            DuplicateKeyBlockerFilter.WithPartialFilter(keyFilter, cachedPartialFilter),
-            Builders<BsonDocument>.Filter.In("rtState", new int?[] { null, 0 }));
-        var rendered = Render(lookup);
+        Render(Builders<BsonDocument>.Filter.And(DuplicateKeyBlockerFilter.CopyFor<BsonDocument>(lookup),
+            Builders<BsonDocument>.Filter.In("rtState", new int?[] { null, 0 })));
+        var fallback = Render(DuplicateKeyBlockerFilter.CopyFor<BsonDocument>(lookup));
 
-        Assert.Equal(before, cachedPartialFilter.ToJson());
-        Assert.Contains("attributes.code", rendered.ToJson());
+        Assert.Equal(before, lookup.ToJson());
+        Assert.Equal(before, fallback.ToJson());
     }
 }

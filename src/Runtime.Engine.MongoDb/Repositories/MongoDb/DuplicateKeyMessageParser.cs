@@ -54,16 +54,4 @@ internal static partial class DuplicateKeyMessageParser
         return Builders<TDocument>.Filter.And(
             key.Select(e => Builders<TDocument>.Filter.Eq<BsonValue>(e.Name, e.Value)));
     }
-
-    /// <summary>
-    ///     Whether <see cref="BuildKeyFilter{TDocument}" /> gives back the stored values of the key text. It does not
-    ///     when the server shortened a long string (it prints the first characters and <c>..."</c>) or printed a
-    ///     backslash raw (the JSON reading turns <c>\t</c> into a TAB), so a lookup with such a key can miss the
-    ///     document that holds the value.
-    /// </summary>
-    internal static bool KeyTextRoundTrips(string? dupKey)
-    {
-        return !string.IsNullOrEmpty(dupKey) && !dupKey.Contains("...\"", StringComparison.Ordinal) &&
-               !dupKey.Contains('\\');
-    }
 }

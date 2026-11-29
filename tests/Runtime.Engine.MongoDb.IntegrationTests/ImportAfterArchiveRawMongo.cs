@@ -68,10 +68,25 @@ internal static class ImportAfterArchiveRawMongo
     }
 
     /// <summary>
+    ///     Stores <paramref name="rtState" /> as a double in the raw <c>rtState</c> of <paramref name="rtId" />, also a
+    ///     value no <c>RtState</c> has (e.g. 1.5).
+    /// </summary>
+    internal static async Task SetRawRtStateAsDoubleAsync(ImportTestCkModelFixture fixture, string tenantId,
+        OctoObjectId rtId, double rtState)
+    {
+        var (collection, _) = await OpenKeyedCollectionAsync(fixture, tenantId, rtId);
+        var result = await collection.UpdateOneAsync(new BsonDocument("_id", new ObjectId(rtId.ToString())),
+            new BsonDocument("$set", new BsonDocument("rtState", new BsonDouble(rtState))),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.MatchedCount);
+    }
+
+    /// <summary>
     ///     Reads the indexes of the keyed collection into the process-wide <see cref="CollectionIndexCache" /> (same
-    ///     database and collection name, so the same entry the repository reads), then rebuilds the unique CK index
-    ///     under its alternate name (<c>&lt;name&gt;_&lt;hash&gt;</c>) behind the cache's back, as another process
-    ///     or replica would. The cached list then lacks the index the next duplicate key names. Returns the new name.
+    ///     database and collection name, so the same entry the repository's page hints read), then rebuilds the unique
+    ///     CK index under its alternate name (<c>&lt;name&gt;_&lt;hash&gt;</c>) behind the cache's back, as another
+    ///     process or replica would. The cached list then lacks the index the next duplicate key names, so only a
+    ///     fresh read of the indexes finds it. Returns the new name.
     /// </summary>
     internal static async Task<string> CacheIndexesThenRenameUniqueIndexAsync(ImportTestCkModelFixture fixture,
         string tenantId, OctoObjectId rtIdInCollection)
