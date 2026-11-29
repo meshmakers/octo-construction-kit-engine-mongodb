@@ -1370,13 +1370,20 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     ///     The definition of the index named <paramref name="indexName" /> as <c>listIndexes</c> returns it, from
     ///     <see cref="CollectionIndexCache" />. The duplicate key proves that the index exists, so a cached list
     ///     without it (up to <see cref="CollectionIndexCache.Ttl" /> old: another process or replica built or renamed
-    ///     it) is dropped and read once more. Null when the indexes cannot be listed or the fresh list has no index of
-    ///     that name either. The returned document belongs to the cache: read it, never change it.
+    ///     it) is dropped and read once more. A list that could not be read at all is not retried here: the cache
+    ///     remembers that failure for <see cref="CollectionIndexCache.FailureTtl" />, which the query hints rely on.
+    ///     Null when the indexes cannot be listed or the fresh list has no index of that name either. The returned
+    ///     document belongs to the cache: read it, never change it.
     /// </summary>
     private async Task<BsonDocument?> FindIndexDefinitionAsync(string indexName)
     {
-        var index = FindIndexByName(await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false),
-            indexName);
+        var indexes = await CollectionIndexCache.GetAsync(_documentCollection).ConfigureAwait(false);
+        if (indexes == null)
+        {
+            return null;
+        }
+
+        var index = FindIndexByName(indexes, indexName);
         if (index != null)
         {
             return index;

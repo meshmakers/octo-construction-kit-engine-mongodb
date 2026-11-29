@@ -70,7 +70,8 @@ Rules:
   `DuplicateKeyBlockerFilter`):
   - The violated index is read by name from the cached `listIndexes` (`CollectionIndexCache`). The duplicate key
     proves the index exists, so a cached list without that name (up to the TTL old: another process or replica built
-    or renamed it, e.g. `<Type>_<n>_<hash>`) is invalidated and read once more. The definition is classified by its
+    or renamed it, e.g. `<Type>_<n>_<hash>`) is invalidated and read once more; a list that could not be read at all
+    is not retried (the cache keeps that failure for its short failure TTL). The definition is classified by its
     partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`: `Unique`, `UniqueNotDeleted` or foreign) and is
     only read: the lookup combines a copy of the partial filter, never the cached document.
   - The key values come from the written document (the insert or replace of the failed write), serialized with the
