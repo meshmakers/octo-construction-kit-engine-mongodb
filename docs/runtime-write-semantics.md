@@ -139,12 +139,16 @@ sure no copy is written again.
   are still active), logs the surplus count per role and in total (ids and counts, no attribute values) and then builds
   the index. `dryRun: true` only counts. Idempotent: a second run removes nothing and reports the index as present. The
   result (`RtAssociationDeduplicationResult`) holds the counts per role and the index state. It runs only when an
-  operator calls it for a tenant; no deployment and no index update deletes data.
+  operator calls it for a tenant. No index update deletes data; the one deletion outside it is the removal of
+  old-version twins in a CK model migration (below).
 - **Bulk import** (`BulkImportAsync`): a stored active association is skipped with both strategies - `InsertOnly`
   inserted every edge before and so stored copies - and an import that names an association twice writes it once. Only
   active copies count as stored, like the index: the archived edges of an archived entity do not block the edges of its
   re-import (they were skipped by `Upsert` before).
-- An index under this name with another definition (key, `unique`, partial filter) is rebuilt with a warning.
+- An index under this name with another definition (key, `unique`, partial filter) is rebuilt with a warning. Known
+  limit: it is dropped before the new one is built (MongoDB cannot rename an index); if a writer stores a second copy in
+  between, the build fails and the tenant has no unique index until the deduplication or the next index update. Only an
+  index made by hand under this name reaches this path.
 - **CK model migrations**: association ids are stored with their model version. Before a migration rewrites the ck type
   or role ids of associations (`UpdateAssociationCkTypeIdsForMigrationAsync`, `UpdateAssociationRoleIdsForMigrationAsync`)
   it deletes each active old-version copy whose association is already stored under the new id, and logs the number per
