@@ -90,6 +90,29 @@
   reads its counters once per batch to tell. The range rules refuse a `Release` without `StateAttribute` or
   `ReleasedValues` when the range is configured, and a `StateAttribute` that the document type does not have when a
   document is numbered. Tests: `AutoIncrementReleaseTests`.
+- AB#9824 New: runtime read guard - unbounded runtime-entity reads become visible, no behaviour change. A host that
+  calls `AddRuntimeReadGuard()` (the mesh adapter; not the asset repository, whose API has its own guard, so nothing is
+  counted twice) gets one warning (event 41001 `RuntimeReadGuard.UnboundedRead`, "Unbounded runtime-entity read") per
+  pipeline execution and node and one count of `octo.engine.runtime_read.unbounded` (labels tenant, ck_type,
+  node_type, mode; meter `Meshmakers.Octo.MongoDb`; a new series is exported as 0 first, so the first hit is countable)
+  for every read by type, by id above the limit, by type with navigation, of association targets, indirect association
+  targets and deep graphs without `take` or with a `take` above `RuntimeReadGuard:MaxTake` (default 1000,
+  `int.MaxValue` included). The caller (pipeline, data flow, node type and path) comes from `RuntimeReadScope`
+  (octo-construction-kit-engine); reads outside a pipeline are reported with caller `unknown`, at most once per tenant,
+  CK type and hour. `RuntimeReadGuard:Mode` is `Off` or `Warn` (default); an invalid value is logged once (event 41002)
+  and the guard runs as `Warn`. Reads, results, paging and errors are unchanged in every mode.
+  `ISystemContext.InvalidateTenantResolveImportGuards` (lease end on a pooled adapter, tenant update/delete) also drops
+  the guard's unknown-caller throttle of the tenant, its only tenant-keyed state. A `take` of `int.MaxValue` is
+  always unbounded, whatever `MaxTake` is, unless a key list of at most `MaxTake` ids bounds it (reads by id). The
+  registry reads (`GetAllTenantsAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, the tenant lookups) and
+  the tenant configuration reads run suppressed (`RuntimeReadScope.Suppress()`), so a cross-tenant node - also one
+  whose cross-tenant guard reads the registry first - is reported for its own read. The stream-data archive and
+  rollup archive enumerations (series resolution of a downsampling query, stream-data hosted services) and the
+  recompute-job reads of the computed-column backfill drain run suppressed too, so a `GetQueryById@1` node is not
+  reported for the engine's `RollupArchive` read and the drain gives no hourly `unknown` warning. An empty target id list
+  (association and indirect association targets) adds no id filter and so counts as no key list, not as a bound of 0. The throttle table of the `unknown` caller (at most 10,000 tenant and CK type pairs) drops only expired
+  pairs when full; while it stays full a new pair is not reported, so active pairs do not warn again. A logger that
+  throws while the guard reports its own failure no longer escapes into the read. Docs: `docs/runtime-read-guard.md`.
 
 - AB#10065 Fix: a blueprint whose CK model needs a model the blueprint does not declare (System.Ai needs
   System.Communication, as in `System.Ai.Starter`) failed in the one-call create (`CreateChildTenantAsync` with a
