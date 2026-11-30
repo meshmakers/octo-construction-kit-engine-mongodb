@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories.Entities;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Entities;
@@ -38,6 +39,15 @@ public interface ICkMongoDbRepositoryDataSource
     /// </summary>
     Task UpgradeTiebreakIndexesAsync(IOctoSession session, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This data source does not support the tiebreak index upgrade.");
+
+    /// <summary>
+    ///     Removes the surplus copies of every association (origin, role, target) stored more than once - the oldest
+    ///     document is kept - and builds the unique association index. <paramref name="dryRun" /> only counts.
+    ///     Idempotent.
+    /// </summary>
+    Task<RtAssociationDeduplicationResult> DeduplicateRtAssociationsAsync(bool dryRun,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This data source does not support the association deduplication.");
 
     Task<IOctoSession> CreateSessionAsync();
 

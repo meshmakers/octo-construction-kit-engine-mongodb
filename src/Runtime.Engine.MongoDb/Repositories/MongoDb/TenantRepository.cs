@@ -15,6 +15,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Secrets;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.PreDocumentModifications;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Serialization;
@@ -43,7 +44,8 @@ internal class TenantRepository(
     IDataPermissionResolver? dataPermissionResolver = null,
     IAuditEventSink? auditEventSink = null,
     ILogger? logger = null,
-    RuntimeQueryTimeLimitSettings? runtimeQueryTimeLimit = null)
+    RuntimeQueryTimeLimitSettings? runtimeQueryTimeLimit = null,
+    RuntimeReadGuard? runtimeReadGuard = null)
     : RuntimeRepositoryBase(tenantId, ckCacheService, mongoDbRepositoryDataSource, bulkRtMutation,
         dataPermissionResolver, auditEventSink, logger), ITenantRepository,
         ISecureSessionFactory, ISyncWriterSessionFactory
@@ -61,6 +63,59 @@ internal class TenantRepository(
     ///     Null in production; set by tests (AB#8897) to prove which limit reached the MongoDB options.
     /// </summary>
     internal Action<string, TimeSpan?>? RuntimeQueryMaxTimeObserver { get; set; }
+
+    /// <summary>
+    ///     The host's runtime read guard (AB#9824), or null when the host did not opt in (<c>AddRuntimeReadGuard</c>):
+    ///     unbounded reads are then neither logged nor counted. Settable for tests. The guard only observes; it never
+    ///     changes a read.
+    /// </summary>
+    internal RuntimeReadGuard? ReadGuard { get; set; } = runtimeReadGuard;
+
+    /// <summary>Reports a single-origin read to the <see cref="ReadGuard" /> (AB#9824) and returns its result unchanged.</summary>
+    private IResultSet<TDocument> ObserveRead<TDocument>(IResultSet<TDocument> result, string readKind,
+        RtCkId<CkTypeId> ckTypeId, int? take, int? keyCount)
+    {
+        var guard = ReadGuard;
+        if (guard != null && guard.IsCandidate(take, keyCount))
+        {
+            guard.Observe(TenantId, readKind, ckTypeId.ToString(), take, keyCount, CountItems(result.Items));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    ///     The key count a read hands to the runtime read guard: the number of ids only when the list has entries.
+    ///     <c>AddIdFilter</c> ignores an empty list, so a read with an empty key list is not limited by it (AB#9824).
+    /// </summary>
+    internal static int? KeyCount<TId>(IReadOnlyCollection<TId>? ids) => ids is { Count: > 0 } ? ids.Count : null;
+
+    /// <summary>
+    ///     Reports a multiple-origin read (entities summed over the origins) to the <see cref="ReadGuard" /> (AB#9824)
+    ///     and returns its result unchanged.
+    /// </summary>
+    private IMultipleOriginResultSet<TDocument> ObserveMultipleOriginRead<TDocument>(
+        IMultipleOriginResultSet<TDocument> result, string readKind, string ckTypeId, int? take, int? keyCount)
+    {
+        var guard = ReadGuard;
+        if (guard != null && guard.IsCandidate(take, keyCount))
+        {
+            long? returned = 0;
+            foreach (var resultSet in result.Values)
+            {
+                var count = CountItems(resultSet.Items);
+                returned = count == null || returned == null ? null : returned + count;
+            }
+
+            guard.Observe(TenantId, readKind, ckTypeId, take, keyCount, returned);
+        }
+
+        return result;
+    }
+
+    /// <summary>The number of items without enumerating them (a lazy sequence is never run twice), or null.</summary>
+    private static long? CountItems<TDocument>(IEnumerable<TDocument> items) =>
+        items.TryGetNonEnumeratedCount(out var count) ? count : null;
 
     /// <summary>
     ///     The time limiter of a runtime query on <paramref name="ckTypeId" /> (AB#8897), or null when neither the host
@@ -772,9 +827,11 @@ internal class TenantRepository(
         }
 
         // Inbound / Outbound follow a single directed lookup (unchanged behaviour).
+        var associationCkTypeId = targetCkTypeIdList.Count > 0 ? targetCkTypeIdList[0].ToString() : "unknown";
         if (graphDirection != GraphDirections.Any)
         {
-            return await RunAsync(graphDirection);
+            return ObserveMultipleOriginRead(await RunAsync(graphDirection), RuntimeReadKinds.AssociationTargets,
+                associationCkTypeId, take, KeyCount(targetRtIds));
         }
 
         // Any = Inbound | Outbound. Associations are stored directed (originRtId -> targetRtId), so a
@@ -785,7 +842,8 @@ internal class TenantRepository(
         // is reachable on both ends of the same role.
         var inboundResult = await RunAsync(GraphDirections.Inbound);
         var outboundResult = await RunAsync(GraphDirections.Outbound);
-        return MergeAssociationResultSets(inboundResult, outboundResult);
+        return ObserveMultipleOriginRead(MergeAssociationResultSets(inboundResult, outboundResult),
+            RuntimeReadKinds.AssociationTargets, associationCkTypeId, take, KeyCount(targetRtIds));
     }
 
     private static IMultipleOriginResultSet<TTargetEntity> MergeAssociationResultSets<TTargetEntity>(
@@ -893,7 +951,8 @@ internal class TenantRepository(
         hierarchicalRtQuery.SetSecurityPreFilter(
             DataSecurityFilterRenderer.Build<TTargetEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
-        return await hierarchicalRtQuery.ExecuteQuery(session, skip, take);
+        return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
+            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(rtIds));
     }
 
     public async Task<IMultipleOriginResultSet<RtEntity>> GetIndirectRtAssociationTargetsAsync(IOctoSession session,
@@ -924,7 +983,8 @@ internal class TenantRepository(
         hierarchicalRtQuery.SetSecurityPreFilter(
             DataSecurityFilterRenderer.Build<RtEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
-        return await hierarchicalRtQuery.ExecuteQuery(session, skip, take);
+        return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
+            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(targetRtIds));
     }
 
     public async Task<IResultSet<RtDeepGraphQueryResult>> GetRtDeepGraphAsync(IOctoSession session,
@@ -952,11 +1012,13 @@ internal class TenantRepository(
 
         if (!enforce)
         {
-            return await hierarchicalDeepRtGraphQuery.ExecuteQuery(session, skip, take);
+            return ObserveRead(await hierarchicalDeepRtGraphQuery.ExecuteQuery(session, skip, take),
+                RuntimeReadKinds.DeepGraph, originCkTypeId, take, null);
         }
 
         var unpaged = await hierarchicalDeepRtGraphQuery.ExecuteQuery(session);
-        return await PruneDeepGraphAsync(session, securityFilter!, unpaged.Items, skip, take);
+        return ObserveRead(await PruneDeepGraphAsync(session, securityFilter!, unpaged.Items, skip, take),
+            RuntimeReadKinds.DeepGraph, originCkTypeId, take, null);
     }
 
     public async Task<IResultSet<RtDeepGraphQueryResult>> GetRtDeepGraphAsync(IOctoSession session,
@@ -980,12 +1042,14 @@ internal class TenantRepository(
 
         if (securityFilter is not { HasEnforcement: true })
         {
-            return await directedQuery.ExecuteQuery(session, skip, take);
+            return ObserveRead(await directedQuery.ExecuteQuery(session, skip, take), RuntimeReadKinds.DeepGraph,
+                originCkTypeId, take, null);
         }
 
         // AB#6734: prune first, page afterwards (see the parameterless overload).
         var unpaged = await directedQuery.ExecuteQuery(session);
-        return await PruneDeepGraphAsync(session, securityFilter, unpaged.Items, skip, take);
+        return ObserveRead(await PruneDeepGraphAsync(session, securityFilter, unpaged.Items, skip, take),
+            RuntimeReadKinds.DeepGraph, originCkTypeId, take, null);
     }
 
     /// <summary>
@@ -1090,7 +1154,8 @@ internal class TenantRepository(
         int? take = null)
     {
         var query = await CreateRtEntitiesByTypeQueryAsync<TEntity>(session, ckTypeId, queryOptions);
-        return await query.ExecuteQuery(session, skip, take);
+        return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ByType, ckTypeId, take,
+            null);
     }
 
     /// <inheritdoc />
@@ -1101,7 +1166,8 @@ internal class TenantRepository(
         ArgumentNullException.ThrowIfNull(queryOptions);
 
         var query = await CreateRtEntitiesByTypeQueryAsync<RtEntity>(session, ckTypeId, queryOptions);
-        return await query.ExecuteQuery(session, skip, take, includeTotalCount);
+        return ObserveRead(await query.ExecuteQuery(session, skip, take, includeTotalCount), RuntimeReadKinds.ByType,
+            ckTypeId, take, null);
     }
 
     /// <inheritdoc />
@@ -1203,7 +1269,8 @@ internal class TenantRepository(
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
-        return await query.ExecuteQuery(session, skip, take);
+        return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ById, ckTypeId, take,
+            rtIds.Count);
     }
 
     /// <inheritdoc />
@@ -1297,10 +1364,12 @@ internal class TenantRepository(
                 .Take(take ?? int.MaxValue)
                 .ToList();
 
-            return await query.ExecuteEnrichmentForIds(session, pageIds, cached.Value.TotalCount);
+            return ObserveRead(await query.ExecuteEnrichmentForIds(session, pageIds, cached.Value.TotalCount),
+                RuntimeReadKinds.GraphByType, ckTypeId, take, null);
         }
 
-        return await query.ExecuteQuery(session, skip, take, includeTotalCount);
+        return ObserveRead(await query.ExecuteQuery(session, skip, take, includeTotalCount),
+            RuntimeReadKinds.GraphByType, ckTypeId, take, null);
     }
 
     public override async Task<IResultSet<RtEntityGraphItem>> GetRtEntitiesGraphByIdAsync(IOctoSession session,
@@ -1332,7 +1401,8 @@ internal class TenantRepository(
         query.AddNavigationProperties(roleIdDirectionPairs);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
-        return await query.ExecuteQuery(session, skip, take);
+        return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.GraphById, ckTypeId, take,
+            rtIds.Count);
     }
 
     #endregion Data query
@@ -1588,6 +1658,16 @@ internal class TenantRepository(
         }
     }
 
+    /// <inheritdoc />
+    public async Task<NumberRangeGapReport?> GetNumberRangeGapReportAsync(IOctoSession session, string numberRange,
+        int? fiscalYear, CancellationToken cancellationToken = default)
+    {
+        var ckCacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
+        var query = new NumberRangeGapReportQuery(TenantId, ckCacheService, mongoDbRepositoryDataSource,
+            typeGraph => CreateSecurityFilterAsync(session, typeGraph));
+        return await query.RunAsync(session, numberRange, fiscalYear, cancellationToken).ConfigureAwait(false);
+    }
+
     #endregion Advanced functionality
 
     #region Migration support (CkCache-free)
@@ -1734,12 +1814,19 @@ internal class TenantRepository(
         var associations = mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations;
         int totalUpdated = 0;
 
+        // The rewrite must not store an association twice: an active copy that already carries the new id would
+        // collide on the unique association index, so the old-version copy of it goes first (logged).
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "originCkTypeId", oldValue, newValue)
+            .ConfigureAwait(false);
+
         // Count matches before updating so the returned count reflects actually targeted rows
         var originFilter = Builders<RtAssociation>.Filter.Eq("originCkTypeId", oldValue);
         var originCount = await associations.GetTotalCountAsync(session, originFilter).ConfigureAwait(false);
         var originUpdate = Builders<RtAssociation>.Update.Set("originCkTypeId", newValue);
         await associations.UpdateManyAsync(session, originFilter, originUpdate).ConfigureAwait(false);
 
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "targetCkTypeId", oldValue, newValue)
+            .ConfigureAwait(false);
         var targetFilter = Builders<RtAssociation>.Filter.Eq("targetCkTypeId", oldValue);
         var targetCount = await associations.GetTotalCountAsync(session, targetFilter).ConfigureAwait(false);
         var targetUpdate = Builders<RtAssociation>.Update.Set("targetCkTypeId", newValue);
@@ -1764,12 +1851,78 @@ internal class TenantRepository(
 
         // Count before updating so the returned count reflects actually targeted rows, matching
         // UpdateAssociationCkTypeIdsForMigrationAsync above.
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "associationRoleId", oldValue, newValue)
+            .ConfigureAwait(false);
         var roleFilter = Builders<RtAssociation>.Filter.Eq("associationRoleId", oldValue);
         var roleCount = await associations.GetTotalCountAsync(session, roleFilter).ConfigureAwait(false);
         var roleUpdate = Builders<RtAssociation>.Update.Set("associationRoleId", newValue);
         await associations.UpdateManyAsync(session, roleFilter, roleUpdate).ConfigureAwait(false);
 
         return (int)roleCount;
+    }
+
+    /// <summary>
+    ///     Before a migration rewrites <paramref name="field" /> of the associations from <paramref name="oldValue" /> to
+    ///     <paramref name="newValue" />: deletes every active association document with the old value whose twin - the
+    ///     same association with the new value in that field and the same values in the other key fields - is already
+    ///     stored and active. After the rewrite the two would be one association stored twice, which the unique
+    ///     association index refuses (the migration would fail) and which would keep a revoked edge alive. The twin
+    ///     with the new id is kept. Logs the number per tenant and field; ids and counts only.
+    /// </summary>
+    private async Task RemoveActiveCopiesStoredUnderNewIdAsync(IOctoSession session, string field, string oldValue,
+        string newValue)
+    {
+        // Both values are normalized (SemanticVersionedFullName, so "Model/Role-1" and "Model/Role" are equal). A rewrite
+        // to the same id changes nothing; without this guard both queries below would select the same documents and
+        // every active association with that id would be deleted.
+        if (string.Equals(oldValue, newValue, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string[] keyFields = ["originRtId", "originCkTypeId", "associationRoleId", "targetRtId", "targetCkTypeId"];
+        var otherFields = keyFields.Where(k => k != field).ToArray();
+        var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
+        var mongoCollection = mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations.GetMongoCollection();
+        var collection = mongoCollection.Database.GetCollection<BsonDocument>(
+            mongoCollection.CollectionNamespace.CollectionName);
+        var active = new BsonDocument("rtState", new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 }));
+        var projection = Builders<BsonDocument>.Projection.Include("_id");
+        projection = otherFields.Aggregate(projection, (current, name) => current.Include(name));
+
+        string KeyOf(BsonDocument document) =>
+            string.Join("|", otherFields.Select(name => document.GetValue(name, BsonNull.Value).ToString()));
+
+        var withNewValue = await collection
+            .Find(sessionHandle, new BsonDocument { { field, newValue } }.AddRange(active))
+            .Project(projection).ToListAsync().ConfigureAwait(false);
+        if (withNewValue.Count == 0)
+        {
+            return;
+        }
+
+        var newKeys = withNewValue.Select(KeyOf).ToHashSet(StringComparer.Ordinal);
+        var withOldValue = await collection
+            .Find(sessionHandle, new BsonDocument { { field, oldValue } }.AddRange(active))
+            .Project(projection).ToListAsync().ConfigureAwait(false);
+        var surplus = withOldValue.Where(d => newKeys.Contains(KeyOf(d))).Select(d => d["_id"]).ToList();
+        if (surplus.Count == 0)
+        {
+            return;
+        }
+
+        long removed = 0;
+        foreach (var chunk in surplus.Chunk(1000))
+        {
+            var result = await collection.DeleteManyAsync(sessionHandle,
+                Builders<BsonDocument>.Filter.In("_id", chunk)).ConfigureAwait(false);
+            removed += result.DeletedCount;
+        }
+
+        _importLookupLogger?.LogWarning(
+            "CK migration of tenant '{TenantId}': {RemovedCount} association(s) were also stored with the new " +
+            "{Field} '{NewValue}'; their copies with '{OldValue}' were removed so the rewrite stores each association once",
+            TenantId, removed, field, newValue, oldValue);
     }
 
     /// <inheritdoc />

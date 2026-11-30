@@ -187,6 +187,144 @@ public sealed partial class AutoIncrementNumberFormat
         return sb.ToString();
     }
 
+    /// <summary>
+    ///     Reads numbers of this format back into their counter value, for the numbers of one fiscal year
+    ///     (<paramref name="fiscalYear" />, needed only when the format shows it). The reader accepts exactly the texts
+    ///     <see cref="Format" /> writes: a text is read only when formatting the value it carries gives the same text
+    ///     again, so a number written with other padding, another year or another prefix is not read. A format that
+    ///     shows the counter more than once carries the same value in every place: the pattern reads it once and
+    ///     requires it again (zero-padded or not) wherever the counter appears.
+    /// </summary>
+    public AutoIncrementNumberReader CreateReader(int? fiscalYear)
+    {
+        var prefix = new StringBuilder();
+        var pattern = new StringBuilder("^");
+        StringBuilder? anyYearPattern = null;
+        if (_parts != null)
+        {
+            // The numbers of every fiscal year: the years as digits, so a number of another fiscal year can be told
+            // from a malformed one when the year stands after the counter (the prefix does not hold the year then).
+            anyYearPattern = UsesFiscalYear && fiscalYear != null ? new StringBuilder("^") : null;
+            var beforeCounter = true;
+            var year4Seen = false;
+            var year2Seen = false;
+            foreach (var part in _parts)
+            {
+                switch (part.Kind)
+                {
+                    case PartKind.Counter:
+                        // The pattern of every fiscal year repeats the counter as the reader does, so the year is
+                        // located between the counters (in {counter}{yyyy}{counter}, 20271202620271 is of 2026).
+                        pattern.Append(beforeCounter ? FirstCounterPattern : RepeatedCounterPattern);
+                        anyYearPattern?.Append(beforeCounter ? FirstCounterPattern : RepeatedCounterPattern);
+                        beforeCounter = false;
+                        continue;
+                    case PartKind.Year4:
+                        anyYearPattern?.Append(year4Seen ? @"\k<y4>" : "(?<y4>[0-9]{4})");
+                        year4Seen = true;
+                        break;
+                    case PartKind.Year2:
+                        anyYearPattern?.Append(year2Seen ? @"\k<y2>" : "(?<y2>[0-9]{2})");
+                        year2Seen = true;
+                        break;
+                }
+
+                var text = part.Kind switch
+                {
+                    PartKind.Year4 => RequireFiscalYear(fiscalYear).ToString("D4", CultureInfo.InvariantCulture),
+                    PartKind.Year2 => (RequireFiscalYear(fiscalYear) % 100).ToString("D2", CultureInfo.InvariantCulture),
+                    _ => part.Text!
+                };
+                if (part.Kind == PartKind.Literal)
+                {
+                    anyYearPattern?.Append(Regex.Escape(text));
+                }
+
+                if (beforeCounter)
+                {
+                    prefix.Append(text);
+                }
+
+                pattern.Append(Regex.Escape(text));
+            }
+        }
+        else if (_legacyFormat != null)
+        {
+            AppendLegacyPattern(_legacyFormat, prefix, pattern);
+        }
+        else
+        {
+            pattern.Append(FirstCounterPattern);
+        }
+
+        pattern.Append('$');
+        anyYearPattern?.Append('$');
+        return new AutoIncrementNumberReader(this, fiscalYear, prefix.ToString(),
+            new Regex(pattern.ToString(), RegexOptions.CultureInvariant),
+            anyYearPattern == null ? null : new Regex(anyYearPattern.ToString(), RegexOptions.CultureInvariant));
+    }
+
+    /// <summary>
+    ///     The counter where it appears first: optional zero padding, then the value (group <c>c</c>). The padding is
+    ///     checked by the reader's round trip, not here.
+    /// </summary>
+    private const string FirstCounterPattern = "0*(?<c>[1-9][0-9]*|0)";
+
+    /// <summary>The counter where it appears again: the same value, zero-padded or not.</summary>
+    private const string RepeatedCounterPattern = @"0*\k<c>";
+
+    /// <summary>
+    ///     A legacy <c>string.Format</c> format: escaped braces are literal text, every placeholder (only <c>{0}</c>
+    ///     and <c>{0:...}</c> pass <see cref="TryParse" />) is the counter. A specifier that writes something other
+    ///     than digits (e.g. <c>N0</c> with a group separator) is not read; the round trip of the reader refuses it, and
+    ///     the gap report refuses such a format before it reads (<see cref="AutoIncrementNumberReader.ReadsBack" />).
+    /// </summary>
+    private static void AppendLegacyPattern(string format, StringBuilder prefix, StringBuilder pattern)
+    {
+        var beforeCounter = true;
+        var literal = new StringBuilder();
+        for (var i = 0; i < format.Length; i++)
+        {
+            var c = format[i];
+            if ((c == '{' || c == '}') && i + 1 < format.Length && format[i + 1] == c)
+            {
+                literal.Append(c);
+                i++;
+                continue;
+            }
+
+            if (c == '{')
+            {
+                var end = format.IndexOf('}', i);
+                FlushLiteral();
+                pattern.Append(beforeCounter ? FirstCounterPattern : RepeatedCounterPattern);
+                beforeCounter = false;
+                i = end < 0 ? format.Length : end;
+                continue;
+            }
+
+            literal.Append(c);
+        }
+
+        FlushLiteral();
+
+        void FlushLiteral()
+        {
+            if (literal.Length == 0)
+            {
+                return;
+            }
+
+            if (beforeCounter)
+            {
+                prefix.Append(literal);
+            }
+
+            pattern.Append(Regex.Escape(literal.ToString()));
+            literal.Clear();
+        }
+    }
+
     private static int RequireFiscalYear(int? fiscalYear) =>
         fiscalYear ?? throw new InvalidOperationException(
             "The number format shows the fiscal year, but the range has no fiscal-year period.");

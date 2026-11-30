@@ -1101,11 +1101,15 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         BulkOperationOptions options)
     {
         var listWrites = new List<WriteModel<TDocument>>();
+        documents = documents as IReadOnlyCollection<TDocument> ?? documents.ToList();
         try
         {
             List<RtAssociation> existingAssociations = new();
+            // An association is written once: a stored one is skipped with either strategy (InsertOnly too - it
+            // inserted every edge before and so stored copies), and an import that names it twice writes it once.
+            var writtenAssociations = new HashSet<(OctoObjectId Origin, OctoObjectId Target, string? Role)>();
 
-            if (options.InsertStrategy == BulkInsertStrategies.Upsert)
+            if (documents.OfType<RtAssociation>().Any())
             {
                 // For associations, we do not have an id, so we need to check if the association already exists
                 // because if the filter doesn't contain the id field, the upsert will not call the IdGenerator
@@ -1116,12 +1120,17 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                     Builders<TDocument>.Filter.And(
                         Builders<TDocument>.Filter.BuildAssociationFilter(association))).ToList();
 
-                if (filterConditions.Any())
+                // Only active copies count as stored, like the unique association index: the archived edges of
+                // an archived entity must not block the edges of its re-import. The lookup runs in bounded chunks:
+                // one $or clause per incoming association in a single query would exceed MongoDB's 16 MiB command
+                // limit on a large import and fail it before any write.
+                foreach (var chunk in filterConditions.Chunk(AssociationLookupChunkSize))
                 {
-                    var combinedFilter = Builders<TDocument>.Filter.Or(filterConditions);
-                    existingAssociations = (await _documentCollection
+                    var combinedFilter = Builders<TDocument>.Filter.And(
+                        Builders<TDocument>.Filter.Or(chunk), ActiveStateFilter());
+                    existingAssociations.AddRange((await _documentCollection
                             .Find(((IOctoSessionInternal)session).SessionHandle, combinedFilter).ToListAsync())
-                        .OfType<RtAssociation>().ToList();
+                        .OfType<RtAssociation>());
                 }
             }
 
@@ -1143,6 +1152,13 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                                     ArchivedStateFilter()),
                                 v) { IsUpsert = true });
                         }
+                        else if (v is RtAssociation insertAssociation)
+                        {
+                            if (IsNewAssociation(insertAssociation, existingAssociations, writtenAssociations))
+                            {
+                                listWrites.Add(new InsertOneModel<TDocument>(v));
+                            }
+                        }
                         else
                         {
                             listWrites.Add(new InsertOneModel<TDocument>(v));
@@ -1152,13 +1168,8 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                     case BulkInsertStrategies.Upsert:
                         if (v is RtAssociation association)
                         {
-                            var existing = existingAssociations.FirstOrDefault(a =>
-                                a.OriginRtId == association.OriginRtId &&
-                                a.TargetRtId == association.TargetRtId &&
-                                a.AssociationRoleId == association.AssociationRoleId);
-
                             // Only insert if not existing otherwise just skip because the association already exists
-                            if (existing == null)
+                            if (IsNewAssociation(association, existingAssociations, writtenAssociations))
                             {
                                 listWrites.Add(new InsertOneModel<TDocument>(v));
                             }
@@ -1198,7 +1209,25 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         }
     }
 
+    /// <summary>Incoming associations per existence lookup of a bulk import (one $or clause each, bounded command size).</summary>
+    internal const int AssociationLookupChunkSize = 1000;
+
     private const string RtStateField = "rtState";
+
+    /// <summary>
+    ///     Whether <paramref name="association" /> is neither stored (<paramref name="existingAssociations" />) nor
+    ///     written earlier in the same bulk import; remembers it as written.
+    /// </summary>
+    private static bool IsNewAssociation(RtAssociation association, List<RtAssociation> existingAssociations,
+        HashSet<(OctoObjectId Origin, OctoObjectId Target, string? Role)> writtenAssociations)
+    {
+        var stored = existingAssociations.Any(a =>
+            a.OriginRtId == association.OriginRtId &&
+            a.TargetRtId == association.TargetRtId &&
+            a.AssociationRoleId == association.AssociationRoleId);
+        return !stored && writtenAssociations.Add((association.OriginRtId, association.TargetRtId,
+            association.AssociationRoleId?.ToString()));
+    }
 
     /// <summary>
     ///     Turns the raw E11000 of a bulk write into a message an operator can act on: the entity that was written,

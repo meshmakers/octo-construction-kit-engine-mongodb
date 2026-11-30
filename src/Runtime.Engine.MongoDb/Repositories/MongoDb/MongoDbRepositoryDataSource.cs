@@ -5,6 +5,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories.Entities;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -2398,6 +2399,19 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                 uniqueIndexNumber++);
         }
 
+        // The unique association index is not one of the definitions above: it is kept, and built only in a tenant
+        // without duplicate associations (the deduplication is an explicit operation, never part of an index update).
+        foreach (var uniqueIndex in existingIndexes
+                     .Where(i => string.Equals(i.Name, RtAssociationUniqueIndex.IndexName,
+                         StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            existingIndexes.Remove(uniqueIndex);
+        }
+
+        lockLostToken.ThrowIfCancellationRequested();
+        await RtAssociationUniqueIndex.EnsureAsync(collection.GetMongoCollection(), TenantId, _logger, lockLostToken);
+        CollectionIndexCache.Invalidate(collection.GetMongoCollection());
+
         // We cleanup old indexes that are not defined anymore
         foreach (var repositoryIndex in existingIndexes)
         {
@@ -2406,6 +2420,17 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                 repositoryIndex.Name);
             await collection.DropIndexAsync(repositoryIndex.Name);
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<RtAssociationDeduplicationResult> DeduplicateRtAssociationsAsync(bool dryRun,
+        CancellationToken cancellationToken = default)
+    {
+        var collection = RtMongoDbDataSourceAssociations.GetMongoCollection();
+        var result = await RtAssociationUniqueIndex.DeduplicateAsync(collection, TenantId, dryRun, _logger,
+            cancellationToken);
+        CollectionIndexCache.Invalidate(collection);
+        return result;
     }
 
     private async Task<InstalledModelReferenceBinder> CreateReferenceBinderAsync(IOctoSession session,

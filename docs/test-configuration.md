@@ -157,7 +157,7 @@ to hide a stall. Details: `tests/Runtime.Engine.MongoDb.IntegrationTests/README.
 **Container CPU limits and bounded parallelism.** Every Testcontainer also has a CPU limit (Docker `NanoCpus`:
 mongod 4 CPUs, every CrateDB container 2 CPUs; measured peaks 1.9 and 2.4 CPUs without a limit) and the CrateDB heap is set
 explicitly for all three CrateDB fixtures (1 GB, the stress container 512 MB), all in `Fixtures/TestContainerLimits.cs`
-(`Resources(memory, cpus)`, pinned by `TestContainerLimitsValueTests`, `TestContainerLimitsTests` and `CrateTestContainerLimitsTests`). `xunit.runner.json`
+(`Resources(memory, cpus)`, pinned by `TestContainerLimitsValueTests` and `TestContainerLimitsTests`). `xunit.runner.json`
 sets `maxParallelThreads: 8` (the xUnit default is the number of logical CPUs: 22 collections started at once on a developer
 laptop; the CI agents already ran 8). Sum of the limits: 18 GiB / 8 CPUs for the CI suite, 21 GiB / 10 CPUs with the stress
 container; a local Windows run needs a Docker Desktop VM of at least 20 GiB and 12 CPUs (`.wslconfig`). The two CrateDB tests
@@ -174,13 +174,15 @@ separate pipeline `octo-construction-kit-engine-mongodb-Performance` (`azure-pip
 `main` + manual, pool `meshmakers-ci-agents`, a breach turns the run red and files/updates a Bug tagged `perf-budget-breach`
 under the Core Sustain Feature via `pipelines/report-perf-breach.ps1`). It is not a gate: no trigger, no branch policy, no
 pipeline resource, publishes nothing. Main CI runs 62273/62285/62304 (2026-10-30) failed on agent load alone, which blocked the
-cascade. Correctness timeouts with a wide margin (`RepositoryDistributedLockServiceTests` 5 s / 3 s,
-`StagingCopyIntegrationTests` 30 s, the orchestrator tick waits, `TenantUpgradeGuardTests` 2 s for 100 in-memory models) stay in
+cascade. Correctness timeouts with a wide margin (`StagingCopyIntegrationTests` 30 s, the orchestrator tick waits, `TenantUpgradeGuardTests` 2 s for 100 in-memory models) stay in
 the CI. Local run, triage and the classification rule: `tests/Runtime.Engine.MongoDb.IntegrationTests/README.md`.
 
 **Stress tests are not in the CI either.** Trait `[Trait("Category", "Stress")]`: the
-`StreamDataWriteLoss/*UnderMemoryPressureIntegrationTests` with their own small-heap CrateDB (`CrateMemoryPressureFixture`).
-They took a local full run from ~13 to more than 22 minutes (decision Reimar 2026-11-09: stress tests do not belong in the
+`StreamDataWriteLoss/*UnderMemoryPressureIntegrationTests` with their own small-heap CrateDB (`CrateMemoryPressureFixture`),
+and the three `RepositoryDistributedLockServiceTests` that wait on real contention with wall-clock bounds (concurrent
+acquire within 5 s of the release, heartbeat loss, cancellation while polling within 3 s): the service waits with
+`Task.Delay` and has no `TimeProvider`, so they cannot run on fake time. The other lock tests (owner-token fencing, TTL
+index, holder info, stale-lock reclaim, waiter markers) stay in the CI. The memory-pressure tests took a local full run from ~13 to more than 22 minutes (decision Reimar 2026-11-09: stress tests do not belong in the
 integration suite). The CI filter is `Category!=Performance&Category!=Stress`; the pipeline
 `octo-construction-kit-engine-mongodb-Performance` runs `Category=Performance|Category=Stress`. Locally:
 `dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Stress"`.

@@ -8,6 +8,134 @@
   inbound navigation, owner-list writes refused for owner-scoped writers, relink without the maintenance handler stays
   stale, the handler on a system session recomputes the list); test CK model: `Test/CaseFile`, `Test/TherapistAccount`,
   role `Test/TreatedBy`.
+- AB#10148 Fix (security): an association is stored once. Unique index `RtAssociation_uniqueActiveEdge_1` on
+  (originRtId, originCkTypeId, associationRoleId, targetRtId, targetCkTypeId) of the active association documents
+  (partial filter `{rtState: {$in: [null, 0]}}`, like `UniqueNotDeleted`; archived copies are not indexed), so concurrent
+  writers and imports can no longer store a second copy that would keep a revoked role or permission effective. The
+  full index update builds it only in a tenant without duplicates; otherwise it logs a warning with tenant and counts and
+  deletes nothing. New explicit, idempotent `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)`: keeps
+  the oldest copy, logs surplus counts per role, then builds the index (default interface method, other implementations
+  throw `NotSupportedException`). `BulkImportAsync` skips stored associations with `InsertOnly` too and writes an
+  association named twice in one import once; only active copies count as stored, so the archived edges of an
+  archived entity no longer block the edges of its re-import (also with Upsert). A CK model migration that rewrites
+  association role or ck type ids first removes the old-version copy of an association already stored under the new
+  id (logged per tenant and field), so it cannot fail on the index; a rewrite to the same normalized id deletes
+  nothing. The import's existence lookup runs in chunks of 1000 (16 MiB command limit), and the index update counts
+  duplicates without loading document ids. Needs the engine fix of the same work item (a delete removes every copy).
+  No CK model change; data changes only through the explicit deduplication and, in a CK model migration, the removal
+  of old-version twins of an edge already stored under the new id. Tests: `AssociationDuplicateTests`,
+  `AssociationUniqueIndexTests`; docs: `docs/runtime-write-semantics.md`.
+- AB#9763 Fix: the gap report (second review of #292) reads a number whose `{yyyy}` and `{yy}` show two different
+  years as irregular instead of skipping it as one of another fiscal year; locates the year between a repeated
+  counter (`{counter}{yyyy}{counter}`); reads the documents of the duplicate values in batches of at most 10,000 per
+  `$in`, so many duplicates stay below the BSON document limit; and lists each document of a duplicate value once, so
+  one document with the same number in two attributes is no duplicate. Two updates of one batch with one id in two
+  collection roots are numbered each from its own range (before, the second took the first one's number). Tests:
+  `AutoIncrementNumberReaderTests`, `NumberRangeGapReportTests`, `AutoIncrementReleaseTests`.
+- AB#9763 Fix: the gap report (review of #292) skips a number of another fiscal year when the year stands after the
+  counter (`RE-{counter:D5}-{yyyy}`) instead of listing it as irregular; reads every String number of a range without
+  periods, so a malformed one without the prefix is irregular; reads a format that shows the counter twice; refuses a
+  legacy format whose specifier writes more than digits (`{0:N0}`) instead of reporting false gaps; lists at most 1000
+  missing intervals (`NumberRangeGapReportLimits.MaxMissing`, new `NumberRangeGapReport.MissingTruncated`); and lists
+  no duplicate whose second read finds fewer than two documents. A release in a tenant without the
+  `System/DocumentAuditEntry` type is refused instead of written without its audit entry. Tests:
+  `AutoIncrementNumberReaderTests`, `NumberRangeGapReportTests`. Docs: `docs/number-range-gap-report.md`,
+  `docs/test-configuration.md` (the distributed lock tests with wall-clock bounds are `Stress`).
+- AB#9758 Fix: `AutoIncrementModifier` judges a partial update by the type of the stored entity (design note D13): an
+  update that names a sibling type of the stored document's collection and releases a stored draft numbers it from the
+  draft's range, and one that supplies its number is refused (message 174); before, the modifier skipped such an update
+  and the draft was released without a number or with one of the caller's choice. A replace that names another type
+  than the stored one neither carries the stored number over nor counts it as the stored one. Reads only in a collection
+  that holds more than one type and a numbered one. Two updates of one batch that release one document under two types of its collection give it one number. Tests: `AutoIncrementReleaseTests.AnUpdateNamingASiblingType_*`, `TwoUpdatesOfOneDocumentUnderTwoTypes_GiveItOneNumber`, `AReplaceNamingAnotherTypeOfTheCollection_DoesNotTakeOverTheStoredNumber`, `AnUpdateNamingANumberedTypeForAStoredSibling_TakesNoNumber`.
+
+- AB#9759 Fix: a second `AddMongoDbRuntimeRepository()` (a host or test fixture that registers the runtime repository
+  twice) adds no second pre-document modification: `AutoIncrementRangeValidator`, `AutoIncrementModifier` and
+  `DisplayNameModifier` are registered with `TryAddEnumerable`. With two number modifiers the second took the number
+  the first handed out for a caller-supplied one and refused the release (message 174). Tests:
+  `AutoIncrementModifierRegistrationTests`.
+- AB#9759 Fix: on a number range with a release configuration the number is never supplied by the caller (design note
+  D13). `AutoIncrementModifier` refuses an insert, replace or partial update through `BulkRtMutation` whose number
+  attribute carries a value other than the stored number (`ReleasedDocumentLockedException`, code
+  `RELEASED_DOCUMENT_LOCKED`, message 174); before, a caller could release a draft with a number of its choice, without
+  advancing the counter and without a `Release` audit entry. Repeating the stored number passes; the bulk import keeps
+  the number from its file (D10); a range without release configuration keeps a supplied value as before. Tests:
+  `AutoIncrementReleaseTests.ACallerSuppliedNumber_IsRefused_OnInsertReleaseUpdateAndDraftUpdate`.
+- AB#9763 New: `ITenantRepository.GetNumberRangeGapReportAsync(session, numberRange, fiscalYear)` - the gap report of a
+  number range per fiscal year: the counter values from `StartValue` (or 1) to the fiscal year's current value (of the
+  range without periods) that no released document carries (as intervals), the values more than one document carries
+  with every document id, and numbers outside the interval or without the range's format. Read-only, in the caller's
+  session with the caller's data-permission read filter (a hidden document counts as missing); one aggregation per
+  numbered type through the index on the number attribute the document model declares (anchored prefix of the fiscal
+  year; explain plan in the tests), drafts are not read. `AutoIncrementNumberFormat.CreateReader` reads a number back
+  into its counter value. Interface change: `ITenantRepository` gains the method. Docs:
+  `docs/number-range-gap-report.md`. Tests: `NumberRangeGapReportTests`, `AutoIncrementNumberReaderTests`.
+- AB#9762 New: `AutoIncrementModifier` writes a `Release` entry of the document audit trail (`System/DocumentAuditEntry`)
+  for every number a document gets on release - document, the caller's subject, the UTC time of the numbering, the
+  number as written, the fiscal year and the counter value - in the session of the write, so an aborted transaction
+  leaves no entry; a range without release configuration writes none. A new document gets its `RtId` there when it has
+  none. Tests against a real MongoDB: the `Release` entry (also on insert in a released state), none after an aborted
+  release, the two `Storno` entries of a released storno, no caller (also no system session) creates, changes or
+  deletes an entry (message 173), an RT import of a new entry is refused, and `Denied` entries carry no `Source`.
+  Tests: `ReleasedDocumentLockIntegrationTests`.
+- AB#9761 Test: storno rules against a real MongoDB. A credit note that cancels a released invoice (`System/Cancels`)
+  is numbered from its own range when it is released, the invoice stays byte for byte the same and finds it through
+  `CancelledBy`; a storno of a draft (169), a second released storno - new, or a second draft released later - (170)
+  and a storno without a configured storno type (172) are refused. The test model of `AutoIncrementReleaseTests`
+  gains the storno type `CreditNote`. Tests: `ReleasedDocumentLockIntegrationTests`.
+- AB#8676 Test: the distributed lock tests with real contention and wall-clock bounds (`ConcurrentAcquire`, heartbeat
+  loss, cancellation while polling) are `Category=Stress` and `LoadSensitive`, out of the normal run.
+
+- AB#9759 Test: D11 against a real MongoDB - once a range with `Release` has handed out a number, removing `Release`,
+  changing `StateAttribute` or `StornoCkTypeId`, removing a released value, adding a changeable attribute and deleting
+  the range are refused with message 168 and a Denied entry, the range unchanged; before the first number every change
+  is written; changes that lock more are written; an `importrt` Upsert of the range keeps the tenant's configuration and
+  counter (TenantOwned). The container limit checks of CrateDB and mongod are removed (AB#8676).
+
+- AB#9759 Test: the lock of released documents (engine `ReleasedDocumentLock`) against a real MongoDB. Every write path
+  of the tenant repository (`ApplyChanges`, update/replace/delete by id and by filter, archive, insert with a stored id)
+  and the RT import (`ImportTextAsync` Upsert and Insert, `ImportModelAsync` as used by the blueprint seed and re-apply)
+  is refused on a released document with message 168, the raw BSON document stays the same, and a `Denied` audit entry
+  is written although the refused transaction is aborted; drafts are written as before; an import of the stored content
+  is a no-op; an import of a new released document keeps the number of the file and leaves the counter; a tenant dump
+  restored with mongorestore and attached brings documents, counter and audit entries back, and the next released
+  document gets the next number. `AutoIncrementReleaseTests` (re-update of a released document) now changes only an
+  attribute the range keeps changeable. Tests: `ReleasedDocumentLockIntegrationTests`.
+
+- AB#9758 New: a number range with a release configuration (`System/AutoIncrement.Release`, System 2.9.0) numbers a
+  document only when it reaches a released state. `AutoIncrementModifier` gives a document of such a range its number
+  in the write that puts its `StateAttribute` to one of the `ReleasedValues`: an insert directly in that state, a
+  replace, or a partial update (the modifier now also implements the engine hook `IPreDocumentUpdateModification`,
+  registered by `AddMongoDbRuntimeRepository`; the number goes out with the update statement). A draft is written without
+  a number and the counter is not touched, so deleting a draft leaves no gap; a document that already has a number keeps
+  it and does not advance the counter. The fiscal year of a fiscal-year range is that of the release time in the range's
+  `ReferenceTimeZone`. A range without release configuration numbers on insert exactly as before (one allocation
+  statement, which now matches only ranges without `Release`); a partial update of a document of an auto-increment type
+  reads its counters once per batch to tell. The range rules refuse a `Release` without `StateAttribute` or
+  `ReleasedValues` when the range is configured, and a `StateAttribute` that the document type does not have when a
+  document is numbered. Tests: `AutoIncrementReleaseTests`.
+- AB#9824 New: runtime read guard - unbounded runtime-entity reads become visible, no behaviour change. A host that
+  calls `AddRuntimeReadGuard()` (the mesh adapter; not the asset repository, whose API has its own guard, so nothing is
+  counted twice) gets one warning (event 41001 `RuntimeReadGuard.UnboundedRead`, "Unbounded runtime-entity read") per
+  pipeline execution and node and one count of `octo.engine.runtime_read.unbounded` (labels tenant, ck_type,
+  node_type, mode; meter `Meshmakers.Octo.MongoDb`; a new series is exported as 0 first, so the first hit is countable)
+  for every read by type, by id above the limit, by type with navigation, of association targets, indirect association
+  targets and deep graphs without `take` or with a `take` above `RuntimeReadGuard:MaxTake` (default 1000,
+  `int.MaxValue` included). The caller (pipeline, data flow, node type and path) comes from `RuntimeReadScope`
+  (octo-construction-kit-engine); reads outside a pipeline are reported with caller `unknown`, at most once per tenant,
+  CK type and hour. `RuntimeReadGuard:Mode` is `Off` or `Warn` (default); an invalid value is logged once (event 41002)
+  and the guard runs as `Warn`. Reads, results, paging and errors are unchanged in every mode.
+  `ISystemContext.InvalidateTenantResolveImportGuards` (lease end on a pooled adapter, tenant update/delete) also drops
+  the guard's unknown-caller throttle of the tenant, its only tenant-keyed state. A `take` of `int.MaxValue` is
+  always unbounded, whatever `MaxTake` is, unless a key list of at most `MaxTake` ids bounds it (reads by id). The
+  registry reads (`GetAllTenantsAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, the tenant lookups) and
+  the tenant configuration reads run suppressed (`RuntimeReadScope.Suppress()`), so a cross-tenant node - also one
+  whose cross-tenant guard reads the registry first - is reported for its own read. The stream-data archive and
+  rollup archive enumerations (series resolution of a downsampling query, stream-data hosted services) and the
+  recompute-job reads of the computed-column backfill drain run suppressed too, so a `GetQueryById@1` node is not
+  reported for the engine's `RollupArchive` read and the drain gives no hourly `unknown` warning. An empty target id list
+  (association and indirect association targets) adds no id filter and so counts as no key list, not as a bound of 0. The throttle table of the `unknown` caller (at most 10,000 tenant and CK type pairs) drops only expired
+  pairs when full; while it stays full a new pair is not reported, so active pairs do not warn again. A logger that
+  throws while the guard reports its own failure no longer escapes into the read. Docs: `docs/runtime-read-guard.md`.
 
 - AB#10065 Fix: a blueprint whose CK model needs a model the blueprint does not declare (System.Ai needs
   System.Communication, as in `System.Ai.Starter`) failed in the one-call create (`CreateChildTenantAsync` with a
