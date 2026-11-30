@@ -86,7 +86,10 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
         var onlyT3 = await InsertCaseFileAsync(repository, "OnlyT3", T3.SubjectId!);
 
-        var database = ImportAfterArchiveRawMongo.TenantDatabase(fixture, repository.TenantId);
+        // The exact database name of the system tenant (the helper lower-cases tenant ids).
+        var systemContext = fixture.GetSystemContext();
+        var database = ImportAfterArchiveRawMongo.TenantDatabase(fixture, systemContext.DatabaseName).Client
+            .GetDatabase(systemContext.DatabaseName);
         var sharedId = new ObjectId(shared.ToString());
         IMongoCollection<BsonDocument>? collection = null;
         using (var names = await database.ListCollectionNamesAsync(cancellationToken: TestContext.Current.CancellationToken))
