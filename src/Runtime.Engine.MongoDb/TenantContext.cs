@@ -2326,9 +2326,8 @@ public class TenantContext : ITenantContext
             .FieldEquals(nameof(RtTenant.ParentTenantId), TenantId)
             .FieldEquals(nameof(RtTenant.ParentTenantId), null);
 
-        var result =
-            await tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions, skip,
-                take);
+        var result = await ReadRegistryAsync(() =>
+            tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions, skip, take));
         return new ResultSet<OctoTenant>(
             result.Items.Select(d => new OctoTenant(d.TenantId, d.DatabaseName, d.ParentTenantId)),
             result.TotalCount, null, null);
@@ -2349,8 +2348,8 @@ public class TenantContext : ITenantContext
         // null-or-equals disjunction has to include the legacy records.
         var tenantRepository = GetTenantRepositoryAsAdmin();
 
-        var result =
-            await tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, RtEntityQueryOptions.Create());
+        var result = await ReadRegistryAsync(() =>
+            tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, RtEntityQueryOptions.Create()));
         var directChildren = result.Items
             .Where(d => d.ParentTenantId == null ||
                         string.Equals(d.ParentTenantId, TenantId, StringComparison.OrdinalIgnoreCase))
@@ -2754,6 +2753,9 @@ public class TenantContext : ITenantContext
         ClearTenantResolveImportGuards(tenantId);
         // AB#8796: the next resolve re-checks the marker; a detached or deleted tenant stops degrading health.
         _serviceProvider.GetRequiredService<TenantOwnershipConflictTracker>().Clear(tenantId.NormalizeString());
+        // AB#9824: the runtime read guard's unknown-caller throttle is keyed by tenant; a pooled adapter drops it with
+        // the lease, so no tenant state of the guard outlives the lease (null when the host did not opt in).
+        _serviceProvider.GetService<RuntimeReadGuard>()?.ForgetTenant(tenantId);
     }
 
     /// <inheritdoc cref="ISystemContext.InvalidateTenantRepositoryClientsAsync" />
@@ -3429,8 +3431,8 @@ public class TenantContext : ITenantContext
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenantConfiguration.RtWellKnownName), FieldFilterOperator.Equals, key);
 
-        var resultSet =
-            await tenantRepository.GetRtEntitiesByTypeAsync<RtTenantConfiguration>(adminSession, queryOptions);
+        var resultSet = await ReadRegistryAsync(() =>
+            tenantRepository.GetRtEntitiesByTypeAsync<RtTenantConfiguration>(adminSession, queryOptions));
         var configuration = resultSet.Items.FirstOrDefault();
         if (configuration == null)
         {
@@ -3953,7 +3955,8 @@ public class TenantContext : ITenantContext
             _serviceProvider.GetService<IDataPermissionResolver>(),
             GetRepositoryAuditEventSink(),
             _loggerFactory.CreateLogger<TenantRepository>(),
-            _serviceProvider.GetService<RuntimeQueryTimeLimitSettings>());
+            _serviceProvider.GetService<RuntimeQueryTimeLimitSettings>(),
+            _serviceProvider.GetService<RuntimeReadGuard>());
         return tenantRepository;
     }
 
@@ -3968,7 +3971,8 @@ public class TenantContext : ITenantContext
             _serviceProvider.GetService<IDataPermissionResolver>(),
             GetRepositoryAuditEventSink(),
             _loggerFactory.CreateLogger<TenantRepository>(),
-            _serviceProvider.GetService<RuntimeQueryTimeLimitSettings>());
+            _serviceProvider.GetService<RuntimeQueryTimeLimitSettings>(),
+            _serviceProvider.GetService<RuntimeReadGuard>());
         return tenantRepository;
     }
 
@@ -4009,9 +4013,24 @@ public class TenantContext : ITenantContext
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, tenantId.NormalizeString());
 
-        var resultSet = await tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions);
+        var resultSet = await ReadRegistryAsync(() =>
+            tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
         return FirstAndWarnOnDuplicates(resultSet, $"tenant id '{tenantId.NormalizeString()}'",
             $"the registry of tenant '{TenantId}'");
+    }
+
+    /// <summary>
+    ///     Runs an engine-internal registry or configuration lookup (filtered by an id, no take) outside the runtime
+    ///     read guard's attribution: such a lookup runs inside a node when a node reads another tenant, and must not
+    ///     be reported as that node's unbounded read nor use up its one report per execution (AB#9824). Only these
+    ///     lookups are suppressed, never a node's own read.
+    /// </summary>
+    private protected static async Task<TResult> ReadRegistryAsync<TResult>(Func<Task<TResult>> lookup)
+    {
+        using (RuntimeReadScope.Suppress())
+        {
+            return await lookup().ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -4035,7 +4054,8 @@ public class TenantContext : ITenantContext
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, tenantId.NormalizeString());
 
-        var resultSet = await systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions);
+        var resultSet = await ReadRegistryAsync(() =>
+            systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
         return FirstAndWarnOnDuplicates(resultSet, $"tenant id '{tenantId.NormalizeString()}'",
             "the system tenant registry");
     }
@@ -4052,7 +4072,8 @@ public class TenantContext : ITenantContext
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenant.DatabaseName), FieldFilterOperator.Equals, normalizedDatabaseName);
 
-        var resultSet = await systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions);
+        var resultSet = await ReadRegistryAsync(() =>
+            systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
         return FirstAndWarnOnDuplicates(resultSet, $"database name '{normalizedDatabaseName}'",
             "the system tenant registry");
     }
@@ -4100,8 +4121,8 @@ public class TenantContext : ITenantContext
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenantConfiguration.RtWellKnownName), FieldFilterOperator.Equals, key);
 
-        var resultSet =
-            await tenantRepository.GetRtEntitiesByTypeAsync<RtTenantConfiguration>(systemSession, queryOptions);
+        var resultSet = await ReadRegistryAsync(() =>
+            tenantRepository.GetRtEntitiesByTypeAsync<RtTenantConfiguration>(systemSession, queryOptions));
         var configuration = resultSet.Items.FirstOrDefault();
         if (configuration == null || configuration.ConfigurationValue == null)
         {
