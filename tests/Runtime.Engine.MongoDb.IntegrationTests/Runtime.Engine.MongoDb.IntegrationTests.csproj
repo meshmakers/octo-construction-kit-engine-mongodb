@@ -93,6 +93,7 @@
         <ProjectReference Include="..\TestCkModel\TestCkModel.csproj" />
         <ProjectReference Include="..\TestCkModelV2\TestCkModelV2.csproj" />
         <ProjectReference Include="..\TestCkModelKitchenSink\TestCkModelKitchenSink.csproj" />
+        <ProjectReference Include="..\TestCkModelOwnerSet\TestCkModelOwnerSet.csproj" />
     </ItemGroup>
 
 </Project>

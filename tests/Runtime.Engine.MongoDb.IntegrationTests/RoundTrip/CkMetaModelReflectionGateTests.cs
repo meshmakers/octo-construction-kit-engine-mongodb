@@ -42,7 +42,8 @@ public class CkMetaModelReflectionGateTests(CkModelImportMigrationFixture fixtur
         "System.StreamData",
         "Test-1.0.0",
         "Test-2.0.0",
-        "KitchenSink-1.0.0"
+        "KitchenSink-1.0.0",
+        "TestOwnerSet-1.0.0"
     ];
 
     [Theory]

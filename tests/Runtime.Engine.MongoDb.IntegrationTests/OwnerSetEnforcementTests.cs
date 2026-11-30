@@ -14,7 +14,8 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
-///     AB#9436 against real MongoDB: Test/CaseFile declares the StringArray OwnerUserIds as its owner attribute, so a
+///     AB#9436 against real MongoDB: TestOwnerSet/CaseFile (own test model, so the shared Test model keeps its
+///     minEngineVersion) declares the StringArray OwnerUserIds as its owner attribute, so a
 ///     case file is owned by every subject in the list. The read filter (one equality on the array field, which MongoDB
 ///     matches when any element equals the subject) serves queries by type, by id, counts and navigation, which every read
 ///     path (GraphQL, exports on a caller-scoped session) goes through; the write guard keeps an owner-scoped writer from
@@ -27,9 +28,9 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     private const string OwnedRole = "TestTherapist";
     private const string FullRole = "TestFrontDesk";
 
-    private static readonly RtCkId<CkTypeId> CaseFileType = new("Test/CaseFile");
-    private static readonly RtCkId<CkTypeId> TherapistType = new("Test/TherapistAccount");
-    private static readonly RtCkId<CkAssociationRoleId> TreatedByRole = new("Test/TreatedBy");
+    private static readonly RtCkId<CkTypeId> CaseFileType = new("TestOwnerSet/CaseFile");
+    private static readonly RtCkId<CkTypeId> TherapistType = new("TestOwnerSet/TherapistAccount");
+    private static readonly RtCkId<CkAssociationRoleId> TreatedByRole = new("TestOwnerSet/TreatedBy");
 
     private static readonly RtSecurityContext T1 = RtSecurityContext.ForUser("therapist-1", [OwnedRole]);
     private static readonly RtSecurityContext T2 = RtSecurityContext.ForUser("therapist-2", [OwnedRole]);
@@ -282,6 +283,9 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     {
         fixture.Resolver.Table = RtDataPolicyTable.Empty;
         await fixture.ClearCollectionAsync();
+        var operationResult = new OperationResult();
+        await fixture.GetSystemContext().ImportCkModelAsync(new CkModelId("TestOwnerSet"), operationResult);
+        Assert.False(operationResult.HasErrors);
         return fixture.GetSystemContext().GetTenantRepository();
     }
 

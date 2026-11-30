@@ -1,0 +1,8 @@
+"$schema": "https://schemas.meshmakers.cloud/construction-kit-meta.schema.json"
+# AB#9436: owned-only data permissions with a multi-valued owner attribute (owner set). Kept out of the shared Test
+# model on purpose: a StringArray owner raises the model's minEngineVersion, and the shared model's round-trip and
+# compatibility tests compare it with the main engine. Used by OwnerSetEnforcementTests only.
+modelId: "TestOwnerSet-1.0.0"
+description: "AB#9436 owner-set test model"
+dependencies:
+  - System-[2.5,3.0)

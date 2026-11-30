@@ -3,3 +3,6 @@ attributes:
   - id: OwnerUserIds
     description: Subject ids of the users who own a case file (AB#9436 multi-valued owner attribute).
     valueType: StringArray
+  - id: TherapistUserId
+    description: Subject id of the user account of a therapist (AB#9436 test model).
+    valueType: String

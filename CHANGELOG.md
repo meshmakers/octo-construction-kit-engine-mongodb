@@ -5,9 +5,11 @@
 - AB#9436 New: owned-only reads on a type with a StringArray owner attribute (an owner set) match when the caller is in
   the list: the renderer's equality on the owner field matches any array element and the implicit owner index becomes a
   multikey index, so no query shape changes. Integration tests `OwnerSetEnforcementTests` (reads by type, id and count,
-  inbound navigation, owner-list writes refused for owner-scoped writers, relink without the maintenance handler stays
-  stale, the handler on a system session recomputes the list); test CK model: `Test/CaseFile`, `Test/TherapistAccount`,
-  role `Test/TreatedBy`.
+  the owner index and the array equality on the stored field, inbound navigation, the export path - deep graph and
+  by-id load on a caller-scoped session -, owner-list writes refused for owner-scoped writers, relink without the
+  maintenance handler stays stale, the handler on a system session recomputes the list); own test CK model
+  `TestOwnerSet-1.0.0` (`tests/TestCkModelOwnerSet`: `CaseFile`, `TherapistAccount`, role `TreatedBy`), so the shared
+  Test model keeps its `minEngineVersion` and golden files; it joins the reflection round-trip gate.
 - AB#10148 Fix (security): an association is stored once. Unique index `RtAssociation_uniqueActiveEdge_1` on
   (originRtId, originCkTypeId, associationRoleId, targetRtId, targetCkTypeId) of the active association documents
   (partial filter `{rtState: {$in: [null, 0]}}`, like `UniqueNotDeleted`; archived copies are not indexed), so concurrent

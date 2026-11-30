@@ -9,7 +9,7 @@ types:
   isAbstract: false
   ownerAttributePath: OwnerUserIds
   attributes:
-  - id: ${this}/Name
+  - id: ${System}/Name
     name: Name
   - id: ${this}/OwnerUserIds
     name: OwnerUserIds
@@ -22,8 +22,8 @@ types:
   isFinal: false
   isAbstract: false
   attributes:
-  - id: ${this}/Name
+  - id: ${System}/Name
     name: Name
-  - id: ${this}/AssigneeId
+  - id: ${this}/TherapistUserId
     name: UserId
     isOptional: true
