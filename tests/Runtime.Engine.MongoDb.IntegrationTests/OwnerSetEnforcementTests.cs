@@ -1,11 +1,13 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 using MongoDB.Bson;
@@ -266,21 +268,22 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     [Fact]
     public async Task Writes_ANonOwner_CannotUpdateDeleteOrClearTheOwnerSet_AndNothingChanges()
     {
-        // T3 holds the same owner-scoped role but is not in [T1, T2]: every write on the shared record is refused,
-        // either as not found (the owned-only read hides it, AB#7126) or with 10106, and the stored record is intact.
+        // T3 holds the same owner-scoped role but is not in [T1, T2]: every write on the shared record is refused as
+        // not found (the owned-only read hides it, AB#7126, before any owner-value check), never with 10106, which would
+        // tell T3 that the record exists. The stored record is intact.
         var repository = await ResetAsync();
         var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
 
         fixture.Resolver.Table = Policies();
         try
         {
-            await AssertRefusedAsync(() => ApplyAsync(repository, T3, Update(shared, ("Name", "renamed by T3"))));
-            await AssertRefusedAsync(() => ApplyAsync(repository, T3,
+            await AssertNotFoundAsync(() => ApplyAsync(repository, T3, Update(shared, ("Name", "renamed by T3"))));
+            await AssertNotFoundAsync(() => ApplyAsync(repository, T3,
                 EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(CaseFileType, shared))));
-            await AssertRefusedAsync(() =>
+            await AssertNotFoundAsync(() =>
                 ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", new List<string>()))));
-            await AssertRefusedAsync(() => ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", null))));
-            await AssertRefusedAsync(() =>
+            await AssertNotFoundAsync(() => ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", null))));
+            await AssertNotFoundAsync(() =>
                 ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", Owners(T3)))));
         }
         finally
@@ -299,6 +302,106 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
             Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T1));
             Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T2));
             Assert.Empty(await VisibleAsync(repository, T3));
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    // ---- Abuse cases 3, 4 through the links: the owner set is derived from TreatedBy, so a link is an owner change ----
+
+    [Fact]
+    public async Task Links_ANonOwnerCannotLinkItselfToTheSharedCaseFile_OnAnyPath_AndTheHandlerKeepsTheOwnerSet()
+    {
+        var repository = await ResetAsync();
+        var therapist1 = await InsertTherapistAsync(repository, T1.SubjectId!);
+        var therapist2 = await InsertTherapistAsync(repository, T2.SubjectId!);
+        var therapist3 = await InsertTherapistAsync(repository, T3.SubjectId!);
+        var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
+        await LinkAsync(repository, null, shared, therapist1);
+        await LinkAsync(repository, null, shared, therapist2);
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            // Generic association write, origin = the case file (the declared direction): an association change is a
+            // write of its origin, and the owned-only read hides the case file from T3, so the link is refused as not
+            // found, never with a code that reveals the record.
+            await AssertNotFoundAsync(() => LinkAsync(repository, T3, shared, therapist3));
+
+            // The same edge named from the therapist's side (origin = T3's own account, which no policy protects): the
+            // role is declared outbound on CaseFile only, so the engine refuses the inverted edge before it is stored.
+            var inverted = await Record.ExceptionAsync(() => InvertedLinkAsync(repository, T3, therapist3, shared));
+            // The graph rule engine answers 11 (inbound TreatedBy not allowed on CaseFile from TherapistAccount) and
+            // 12 (outbound TreatedBy not allowed on TherapistAccount): a model check, not a data-permission one, so it
+            // names no record of other owners.
+            var invertedRefusal = Assert.IsAssignableFrom<RuntimeRepositoryException>(inverted);
+            Assert.Equal(["11", "12"], invertedRefusal.OperationResult.Messages
+                .Select(m => m.MessageNumber.ToString()).Distinct().Order(StringComparer.Ordinal));
+
+            // Import path (ImportRt on the caller's roles, ImportDataPolicyEnforcer): the file lists the edge under its
+            // origin, so an upsert of the case file carrying the link is a write of the stored case file of other
+            // owners. The whole bulk is refused with 4973 before anything is written.
+            var import = await Assert.ThrowsAsync<ExchangeException>(() => ImportAsCallerAsync(T3,
+                CaseFileWithLinkYaml(shared, "Shared", therapist3)));
+            Assert.Equal(4973, import.MessageNumber);
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+
+        // Nothing was stored: the links, the name and the owner set are as before.
+        Assert.Equal(new HashSet<OctoObjectId> { therapist1, therapist2 }, await TreatedByTargetsAsync(repository, shared));
+        Assert.Empty(await TreatsOriginsAsync(repository, therapist3));
+        Assert.Equal("Shared", (await StoredAsync(repository, shared)).GetAttributeValueOrDefault("Name"));
+
+        // The maintenance handler derives the same owner set from the unchanged links: T3 never lands in it.
+        await MaintainOwnerSetAsync(repository, shared);
+        Assert.Equal(Owners(T1, T2), StoredOwners(await StoredAsync(repository, shared)));
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            Assert.Empty(await VisibleAsync(repository, T3));
+            Assert.Null(await ByIdAsync(repository, T3, shared));
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    [Fact]
+    public async Task Links_AnOwnerMayLinkAForeignTherapist_TheHandlerThenAddsIt_KnownLimitationAndTheAppsDuty()
+    {
+        // What the engine does today (documented in docs/ck-meta-model-persistence.md): the TreatedBy edge is a write of
+        // its origin, the case file, which T1 owns, and the target account carries no policy. So an owner may link any
+        // therapist account, and a handler that derives the owner set from every link then adds that therapist. The
+        // engine does not judge the target of a link; an app that must not let co-owners add owners keeps the link
+        // behind its own CK method (or a full-scope role), and its handler derives owners only from links the caller
+        // was allowed to create.
+        var repository = await ResetAsync();
+        var therapist1 = await InsertTherapistAsync(repository, T1.SubjectId!);
+        var therapist3 = await InsertTherapistAsync(repository, T3.SubjectId!);
+        var caseFile = await InsertCaseFileAsync(repository, "Owned by T1", T1.SubjectId!);
+        await LinkAsync(repository, null, caseFile, therapist1);
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            // Accepted for the owner; the owner set itself is unchanged until the handler runs (stale, fail closed).
+            await LinkAsync(repository, T1, caseFile, therapist3);
+            Assert.Equal(new HashSet<OctoObjectId> { therapist1, therapist3 },
+                await TreatedByTargetsAsync(repository, caseFile));
+            Assert.Equal(Owners(T1), StoredOwners(await StoredAsync(repository, caseFile)));
+            Assert.Empty(await VisibleAsync(repository, T3));
+
+            // A handler that derives from every link adds T3.
+            await MaintainOwnerSetAsync(repository, caseFile);
+            Assert.Equal(Owners(T1, T3), StoredOwners(await StoredAsync(repository, caseFile)));
+            Assert.Equal(new HashSet<OctoObjectId> { caseFile }, await VisibleAsync(repository, T3));
         }
         finally
         {
@@ -419,6 +522,76 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         Assert.False(operationResult.HasErrors);
     }
 
+    /// <summary>A TreatedBy edge named from the therapist's side (origin = the account, target = the case file).</summary>
+    private static async Task InvertedLinkAsync(ITenantRepository repository, RtSecurityContext caller,
+        OctoObjectId therapistId, OctoObjectId caseFileId)
+    {
+        using var session = await repository.GetSessionAsync(caller);
+        session.StartTransaction();
+        var operationResult = new OperationResult();
+        await repository.ApplyChangesAsync(session, new List<IEntityUpdateInfo<RtEntity>>(),
+        [
+            AssociationUpdateInfo.CreateInsert(new RtEntityId(TherapistType, therapistId),
+                new RtEntityId(CaseFileType, caseFileId), TreatedByRole)
+        ], operationResult);
+        await session.CommitTransactionAsync();
+        // A refusal reported only in the result counts as refused too; the caller asserts an exception.
+        if (operationResult.HasErrors || operationResult.HasFatalErrors)
+        {
+            throw new InvalidOperationException("Inverted TreatedBy edge refused: " +
+                                                string.Join(",", operationResult.Messages.Select(m => m.MessageNumber)));
+        }
+    }
+
+    /// <summary>Targets of the stored outbound TreatedBy edges of a case file (system session).</summary>
+    private static async Task<HashSet<OctoObjectId>> TreatedByTargetsAsync(ITenantRepository repository,
+        OctoObjectId caseFileId) =>
+        await AssociationEndsAsync(repository, new RtEntityId(CaseFileType, caseFileId), GraphDirections.Outbound);
+
+    /// <summary>Origins of the stored inbound TreatedBy edges of a therapist account (system session).</summary>
+    private static async Task<HashSet<OctoObjectId>> TreatsOriginsAsync(ITenantRepository repository,
+        OctoObjectId therapistId) =>
+        await AssociationEndsAsync(repository, new RtEntityId(TherapistType, therapistId), GraphDirections.Inbound);
+
+    private static async Task<HashSet<OctoObjectId>> AssociationEndsAsync(ITenantRepository repository,
+        RtEntityId entity, GraphDirections direction)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var links = await repository.GetRtAssociationsAsync(session, [entity],
+            RtAssociationExtendedQueryOptions.Create(direction, 0, 100));
+        await session.CommitTransactionAsync();
+        return links.Values.SelectMany(v => v.Items).Where(a => a.AssociationRoleId == TreatedByRole)
+            .Select(a => direction == GraphDirections.Outbound ? a.TargetRtId : a.OriginRtId).ToHashSet();
+    }
+
+    /// <summary>An RT import file (YAML, as ImportRt reads it) with one case file and a TreatedBy edge.</summary>
+    private static string CaseFileWithLinkYaml(OctoObjectId caseFileId, string name, OctoObjectId therapistId) =>
+        $"$schema: {RtModelRootTcDto.RtSchemaUri}\n" +
+        "dependencies:\n  - TestOwnerSet-1.0.0\n" +
+        $"entities:\n  - rtId: {caseFileId}\n    ckTypeId: TestOwnerSet/CaseFile\n" +
+        $"    attributes:\n      - id: System/Name\n        value: {name}\n" +
+        $"    associations:\n      - roleId: TestOwnerSet/TreatedBy\n        targetRtId: {therapistId}\n" +
+        $"        targetCkTypeId: TestOwnerSet/TherapistAccount\n";
+
+    /// <summary>A user-initiated import with the caller's subject and roles (the import's data-policy path).</summary>
+    private async Task ImportAsCallerAsync(RtSecurityContext caller, string yaml)
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"ab9436-{Guid.NewGuid():N}.yaml");
+        await File.WriteAllTextAsync(file, yaml, TestContext.Current.CancellationToken);
+        try
+        {
+            await fixture.GetService<IImportRtModelCommand>().ImportAsCallerAsync(
+                fixture.GetSystemContext().GetTenantRepository(), file, ExchangeMimeTypes.MimeTypeYaml,
+                ImportStrategy.Upsert,
+                RtImportCallerContext.UserInitiated(caller.SubjectId, RtPrincipalKind.Interactive, [OwnedRole]));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     private static EntityUpdateInfo<RtEntity> Update(OctoObjectId rtId, params (string Name, object? Value)[] values)
     {
         var payload = new RtEntity(CaseFileType, rtId);
@@ -497,19 +670,14 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     }
 
     /// <summary>
-    ///     A refused write: not found (hidden equals missing) or a repository refusal carrying 10106.
+    ///     A write refused as not found: hidden equals missing (AB#7126), so the refusal does not reveal that the record
+    ///     exists (no 4973, no 10106).
     /// </summary>
-    private static async Task AssertRefusedAsync(Func<Task> write)
+    private static async Task AssertNotFoundAsync(Func<Task> write)
     {
         var exception = await Record.ExceptionAsync(write);
         Assert.NotNull(exception);
-        if (exception is EntityNotFoundException)
-        {
-            return;
-        }
-
-        var repositoryException = Assert.IsAssignableFrom<RuntimeRepositoryException>(exception);
-        Assert.Contains(repositoryException.OperationResult.Messages, m => m.MessageNumber.ToString() == "10106");
+        Assert.IsAssignableFrom<EntityNotFoundException>(exception);
     }
 
     private static async Task<HashSet<OctoObjectId>> VisibleAsync(ITenantRepository repository,

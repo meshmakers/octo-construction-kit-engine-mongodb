@@ -6,7 +6,10 @@
   the list: the renderer's equality on the owner field matches any array element and the implicit owner index becomes a
   multikey index, so no query shape changes. Integration tests `OwnerSetEnforcementTests` (reads by type, id and count,
   the owner index and the array equality on the stored field, inbound navigation, the export path - deep graph and
-  by-id load on a caller-scoped session -, owner-list writes refused for owner-scoped writers, relink without the
+  by-id load on a caller-scoped session -, owner-list writes refused for owner-scoped writers, a non-owner's writes and
+  TreatedBy links to the record refused as not found (generic write; inverted edge 11/12; import 4973) with the owner
+  set unchanged after the handler, an owner's link to a foreign account accepted (known limitation, the app's duty,
+  `docs/ck-meta-model-persistence.md`), relink without the
   maintenance handler stays stale, the handler on a system session recomputes the list); own test CK model
   `TestOwnerSet-1.0.0` (`tests/TestCkModelOwnerSet`: `CaseFile`, `TherapistAccount`, role `TreatedBy`), so the shared
   Test model keeps its `minEngineVersion` and golden files; it joins the reflection round-trip gate.

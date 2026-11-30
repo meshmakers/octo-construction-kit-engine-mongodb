@@ -37,6 +37,23 @@ Consumers in this layer:
   derived types) is pinned by `DataPermissionEnforcementTests.OwnerAttribute_ReplacesCreatedByForOwnedOnly`
   using `Test/Ticket` (`ownerAttributePath: AssigneeId`), `Test/EscalationTicket` and the
   record-path case `Test/ReviewTask` (`ownerAttributePath: Owner.UserId`).
+- **Owner sets derived from links** (`TestOwnerSet`: `CaseFile` --`TreatedBy`--> `TherapistAccount`). The engine never
+  derives the list; a maintenance handler (CK method, system session) writes it from the stored links. A link is
+  therefore an owner change one step later, and the write funnel judges it as a write of its **origin** (the case file):
+  - A subject that is not in the list cannot add a link to the record: the generic association write is refused as
+    **not found** (the owned-only read hides the origin, AB#7126; never 4973 or 10106, which would reveal the record),
+    the inverted edge from the subject's own account is refused by the graph rule engine (messages 11/12: the role is
+    declared outbound on `CaseFile` only), and an `ImportRt` upsert of the record with the link is refused with 4973.
+    Nothing is stored, and the handler derives the same owners afterwards.
+  - **Known limitation, the app's duty:** a subject in the list (an owner) may link any account it can name, because
+    the target carries no data-permission check. A handler that derives owners from every link then adds that account
+    to the list. The engine does not judge link targets, and the policy table has no grant per association role (an
+    owner's Write grant on the record covers its links), so the policy alone cannot refuse that link. An app in which
+    owners must not add owners derives the list only from links the caller was allowed to create for that purpose:
+    for example from assignment data that only its own assignment method writes on a system session, or by
+    accepting links only from a full-scope role. Otherwise it accepts that an owner may add owners. Owner sets change
+    only through a full-scope grant or a system-session CK method that reads server-side data (AB#9436, decision A).
+  Pinned by `OwnerSetEnforcementTests.Links_*`.
 
 
 ### CkAttribute.isRuntimeState Round-Trip
