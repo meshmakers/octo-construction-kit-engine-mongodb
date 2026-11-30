@@ -1,0 +1,6 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: TestChainOrphanBp-1.0.0
+description: AB#10065 - declares only ChainOrphan, whose CK model needs a model no catalog offers
+ckModelDependencies:
+  - System-[2.0,3.0)
+  - ChainOrphan-[1.0,2.0)

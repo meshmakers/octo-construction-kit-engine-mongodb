@@ -91,6 +91,61 @@
   `ReleasedValues` when the range is configured, and a `StateAttribute` that the document type does not have when a
   document is numbered. Tests: `AutoIncrementReleaseTests`.
 
+- AB#10065 Fix: a blueprint whose CK model needs a model the blueprint does not declare (System.Ai needs
+  System.Communication, as in `System.Ai.Starter`) failed in the one-call create (`CreateChildTenantAsync` with a
+  `BlueprintId`, POST tenants with `blueprintId`) with "CK model ... could not be installed; required CK model dependencies
+  may be missing" and the tenant was rolled back. `MongoRuntimeRepositoryProvider.EnsureCkModelInstalledAsync` now installs
+  the missing transitive dependencies from the catalogs first, depth first (service-managed ones at the host's descriptor
+  version, others at the highest catalog version inside the range the tenant can take). A dependency the tenant already
+  has in any version is never touched, `System.StreamData` is never installed this way (AB#7991), a dependency no catalog
+  offers fails the apply naming it. The provider takes `ICatalogService` as an optional constructor parameter (DI fills
+  it); without it nothing changes. Tests: `MongoRuntimeRepositoryProviderTests`, `TransitiveCkDependencyIntegrationTests`.
+  Docs: `docs/ck-model-import.md`, "Transitive CK model dependencies on blueprint apply".
+- AB#10070 Fix: the message of a bulk import rejected by a unique CK index now names a document the violated index
+  really holds. The lookup in `MongoDbDataSourceCollection.DescribeBulkDuplicateKeyAsync` used the key alone and took
+  the first match, so with an archived and an active entity on one `UniqueNotDeleted` key it could name the archived
+  one, call the index plain Unique and advise erasing it, which removes history and does not free the key. The violated
+  index is now read by name from a fresh `listIndexes` (not from `CollectionIndexCache`, whose list can be out of date)
+  and classified by its partial filter (`TiebreakIndexShape.ClassifyUniquePartialFilter`). The key values are taken
+  from the written document, serialized with the collection's document serializer, at the fields of the index key (a
+  missing field is null); the key text of the server, which shortens long strings, prints backslashes and quotes raw
+  and doubles with limited precision, is only the fallback of the lookup. The
+  lookup adds the partial filter to the key, so it meets only documents of the indexed types (for `UniqueNotDeleted`
+  only active ones) and can use the index, and otherwise prefers an active document; each of its queries gets its own
+  copy of the rendered filter. The plain-Unique sentence and the Erase advice appear only for an index classified
+  `Unique` whose found blocker is Archived. When no committed document holds the value of a `Unique` or
+  `UniqueNotDeleted` index and the key came from the written document, the message says the conflicting entity is
+  probably written earlier in the same import or transaction, or by a concurrent write that is not visible yet;
+  otherwise the state is unknown. When the index definition is not available the key alone is used and the message
+  says only which document has this value and its state, no advice. The state is compared numerically: missing, null or
+  0 is Active, 1 is Archived, any other value is unknown (a Decimal128 is compared exactly, not through a double). The
+  lookup sees committed documents only, so the state is the
+  last committed one. A unique index with a collation, which the engine never builds, is not diagnosed: the parser does
+  not read the server's message for it, as before. Message text only: no change to indexes, write behaviour or
+  public contracts. Tests: `ImportAfterArchiveTests`
+  (`UniqueNotDeleted_ActiveAndArchivedShareTheKey_MessageNamesTheActiveBlockerWithoutEraseAdvice`,
+  `UniqueNotDeleted_TwoNewEntitiesOfOneImportShareTheKey_MessagePointsAtTheSameImport`,
+  `PlainUnique_ActiveEntityOfAnotherTypeSharesTheValue_MessageNamesTheArchivedBlockerWithTheAdvice`,
+  `PlainUnique_ArchivedBlockerWithNumberLongState_IsReportedAsArchivedWithTheAdvice`,
+  `PlainUnique_KeyValueOverTheServersTextLimit_NamesTheArchivedBlockerWithTheAdvice`,
+  `PlainUnique_KeyValueWithBackslashes_NamesTheArchivedBlockerWithTheAdvice`,
+  `PlainUnique_ViolatedIndexMissingFromTheCachedIndexList_IsReadFreshAndNamesTheArchivedBlocker`,
+  `PlainUnique_BlockerWithAnRtStateNoStateHas_IsReportedAsUnknownWithoutTheAdvice`,
+  `PlainUnique_BlockerWithADecimal128RtState_IsComparedExactly`),
+  `DuplicateKeyMessageParserTests` (`FromWrittenDocument_*`,
+  `CopyFor_TheActiveFirstQuery_LeavesTheFallbackQueryWithoutTheActiveCondition`,
+  `Parse_UniqueIndexWithCollation_ReturnsNothing`, and `Describe_*` for the sentences about the blocker, which
+  `DuplicateKeyBlockerMessage.Describe` builds). Docs:
+  `docs/runtime-write-semantics.md`, "Re-importing an archived entity".
+
+- AB#9933 Fix: an archive restored from a dump that names its columns (a Hidden column or a leftover of a removed
+  computed column, AB#9932) no longer holds NULL in `rtcreationdatetime` / `rtchangeddatetime`, and reading such rows no
+  longer fails. After a load into an empty table, `StagingCopyRunner` sets every NULL of a column with a DEFAULT to that
+  default (read from the table's `information_schema`, nullable columns), like a whole-row dump gives it, with one UPDATE
+  per data slice; a fill statement that fails is a WARN, never a failed load; a load into a table with rows leaves them
+  alone. `CrateDatabaseClient` reads a NULL timestamp as the property default instead of throwing
+  `InvalidCastException` (archives restored before this fix). Tests: `ArchiveComputedColumnLeftoverBackupIntegrationTests`
+  (real CrateDB), `CrateDatabaseClientRowMappingTests`. Docs: `docs/streamdata-write-path.md`.
 - AB#10017 Fix: a tenant restore that replaces an existing tenant (`dropExistingTenant: true`) no longer leaves the tenant
   dropped when the System-model check or the raise of a genuine older model fails at run time (migration error, catalog
   gone between the checks). The whole dump is restored into a staging database (`<prefix>restorestage_<id>`), checked

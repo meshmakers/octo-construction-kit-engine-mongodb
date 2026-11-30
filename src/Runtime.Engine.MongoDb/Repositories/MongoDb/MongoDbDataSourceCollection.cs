@@ -1201,10 +1201,20 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     private const string RtStateField = "rtState";
 
     /// <summary>
-    ///     AB#7018: turns the raw E11000 of a bulk write into a message an operator can act on: the entity that
-    ///     was written, the violated index, and the state (Active / Archived) of the document that blocks it.
-    ///     The lookup runs without the transaction session: the failed write has aborted the transaction, and the
-    ///     blocking document was committed before.
+    ///     Turns the raw E11000 of a bulk write into a message an operator can act on: the entity that was written,
+    ///     the violated index, and the state (Active / Archived) of the document that blocks it.
+    ///     The index definition is read fresh (<see cref="FindIndexDefinitionAsync" />). The key values come from the
+    ///     written document at the fields of the violated index's key, and only from the key text of the server when
+    ///     there is no written document or no index definition, or the key cannot be read from the document
+    ///     (<see cref="DuplicateKeyBlockerFilter.FromWrittenDocument{TDocument}" />). The lookup runs without the
+    ///     transaction session: the failed write has aborted the transaction, so only a committed blocking document
+    ///     can be found, and its state is the last committed one. When none is found, the message says the holder is
+    ///     probably uncommitted (same import or transaction, or a concurrent write not visible yet) only when the
+    ///     index is classified Unique or UniqueNotDeleted and the key came from the written document; otherwise the
+    ///     state is unknown. The plain-Unique advice is given only when the index is classified Unique and the blocker
+    ///     it holds is Archived. Without the definition the message says the found document has this value (it is not
+    ///     called the blocking document), with its state and no advice. These sentences are built by
+    ///     <see cref="DuplicateKeyBlockerMessage.Describe" />.
     /// </summary>
     private async Task<Exception> DescribeBulkDuplicateKeyAsync(MongoBulkWriteException<TDocument> exception,
         IReadOnlyList<WriteModel<TDocument>> writes)
@@ -1229,25 +1239,54 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             }
             else
             {
+                // Only documents the violated index holds can block it: the key filter is narrowed by the index's
+                // partial filter (types, and for UniqueNotDeleted the active state), which also lets the lookup use
+                // the index. Without the index definition the key filter alone is used and the kind stays unknown.
+                // A unique index with a collation does not get here: the server writes the collation between the
+                // index name and the key, a form DuplicateKeyMessageParser does not read, so no index is named.
+                var index = parsed.IndexName != null
+                    ? await FindIndexDefinitionAsync(parsed.IndexName).ConfigureAwait(false)
+                    : null;
+                var partialFilter =
+                    index != null && index.TryGetValue(PartialFilterExpressionField, out var partialValue)
+                        ? partialValue as BsonDocument
+                        : null;
+                UniquePartialFilter? indexKind = index == null
+                    ? null
+                    : TiebreakIndexShape.ClassifyUniquePartialFilter(partialFilter);
+
+                // The key values come from the written document at the fields of the index key: the key text of the
+                // server shortens long strings, prints backslashes and quotes raw and doubles with limited precision,
+                // so it does not always read back to the stored value. The text is the fallback for the lookup without
+                // a written document or index definition, or when the key cannot be read from the document; only a
+                // key from the written document is exact.
+                var keyFromWrittenDocument = written != null && index != null &&
+                                             index.TryGetValue(IndexKeyField, out var indexKey) &&
+                                             indexKey is BsonDocument indexKeyDocument
+                    ? KeyFilterFromWrittenDocument(written, indexKeyDocument)
+                    : null;
+                var keyFilter = keyFromWrittenDocument ??
+                                DuplicateKeyMessageParser.BuildKeyFilter<TDocument>(parsed.DupKey);
+                var keyIsExact = keyFromWrittenDocument != null;
+
                 string? state = null;
                 string? blockerId = null;
-                var keyFilter = DuplicateKeyMessageParser.BuildKeyFilter<TDocument>(parsed.DupKey);
                 if (keyFilter != null)
                 {
-                    var blocker = await FindBlockerAsync(keyFilter).ConfigureAwait(false);
+                    var lookupFilter = partialFilter != null
+                        ? Builders<TDocument>.Filter.And(keyFilter,
+                            new BsonDocumentFilterDefinition<TDocument>(partialFilter))
+                        : keyFilter;
+                    var blocker = await FindBlockerAsync(lookupFilter,
+                        preferActive: indexKind != UniquePartialFilter.UniqueNotDeleted).ConfigureAwait(false);
                     state = blocker.State;
                     blockerId = blocker.Id;
                 }
 
                 description = $"Cannot write {entity}: the value {parsed.DupKey ?? "(unknown)"} violates the unique index " +
-                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'. The blocking document" +
-                              $"{(blockerId != null ? $" '{blockerId}'" : "")} is in state {state ?? "unknown"}.";
-                if (state == nameof(RtState.Archived))
-                {
-                    description += $" Index '{parsed.IndexName}' is a plain Unique index: it also blocks values of " +
-                                   "archived (deleted) entities. Erase the archived entity (delete with strategy Erase) " +
-                                   "or let the CK type declare the index as UniqueNotDeleted.";
-                }
+                              $"'{parsed.IndexName ?? "(unknown)"}' of collection '{CollectionName}'. " +
+                              DuplicateKeyBlockerMessage.Describe(parsed.IndexName, indexKind, blockerId, state,
+                                  keyIsExact);
             }
 
             return OperationFailedException.BulkImportDuplicateKey(description, exception);
@@ -1280,26 +1319,134 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         return found == null ? null : DescribeState(found);
     }
 
-    private async Task<(string? Id, string? State)> FindBlockerAsync(FilterDefinition<TDocument> filter)
+    /// <summary>
+    ///     Finds a committed document that matches <paramref name="filter" />. With <paramref name="preferActive" /> an
+    ///     active document (<see cref="ActiveStateFilter" />) comes first and any matching document is taken only when
+    ///     no active one matches; this is the tie-break when the filter does not already select active documents only
+    ///     (a plain Unique index, or an index whose definition could not be read). The filter is rendered once and
+    ///     every query gets its own copy: the driver can merge the active condition into a document of a filter it
+    ///     combines, which must not reach the fallback query.
+    /// </summary>
+    private async Task<(string? Id, string? State)> FindBlockerAsync(FilterDefinition<TDocument> filter,
+        bool preferActive)
     {
-        var found = await _documentCollection.Find(filter)
-            .Project<BsonDocument>(Builders<TDocument>.Projection.Include(RtStateField))
-            .FirstOrDefaultAsync().ConfigureAwait(false);
+        var rendered = filter.Render(new RenderArgs<TDocument>(_documentCollection.DocumentSerializer,
+            _documentCollection.Settings.SerializerRegistry));
+        var found = (preferActive
+                        ? await FindFirstWithStateAsync(Builders<TDocument>.Filter.And(
+                                DuplicateKeyBlockerFilter.CopyFor<TDocument>(rendered), ActiveStateFilter()))
+                            .ConfigureAwait(false)
+                        : null)
+                    ?? await FindFirstWithStateAsync(DuplicateKeyBlockerFilter.CopyFor<TDocument>(rendered))
+                        .ConfigureAwait(false);
         return found == null
             ? (null, null)
             : (found.TryGetValue("_id", out var id) ? id.ToString() : null, DescribeState(found));
     }
 
+    private async Task<BsonDocument?> FindFirstWithStateAsync(FilterDefinition<TDocument> filter)
+    {
+        return await _documentCollection.Find(filter)
+            .Project<BsonDocument>(Builders<TDocument>.Projection.Include(RtStateField))
+            .FirstOrDefaultAsync().ConfigureAwait(false);
+    }
+
+    private const string PartialFilterExpressionField = "partialFilterExpression";
+    private const string IndexKeyField = "key";
+
+    /// <summary>
+    ///     The definition of the index named <paramref name="indexName" /> from a fresh <c>listIndexes</c>. This rare
+    ///     error path does not use <see cref="CollectionIndexCache" />: a cached list can be up to its TTL old and lack
+    ///     the index, or hold an older definition under the same name (dropped and rebuilt by another process or
+    ///     replica). Null when the indexes cannot be listed or no index has that name.
+    /// </summary>
+    private async Task<BsonDocument?> FindIndexDefinitionAsync(string indexName)
+    {
+        List<BsonDocument> indexes;
+        try
+        {
+            using var cursor = await _documentCollection.Indexes.ListAsync().ConfigureAwait(false);
+            indexes = await cursor.ToListAsync().ConfigureAwait(false);
+        }
+        catch (Exception listFailure) when (listFailure is not OperationCanceledException)
+        {
+            _logger.LogDebug(listFailure, "Could not list the indexes of collection '{Collection}'", CollectionName);
+            return null;
+        }
+
+        return indexes.FirstOrDefault(i =>
+            i.TryGetValue("name", out var name) && name.IsString && name.AsString == indexName);
+    }
+
+    /// <summary>
+    ///     The key filter of the violated index with the values of the written document, serialized with the
+    ///     collection's document serializer as the write stored it
+    ///     (<see cref="DuplicateKeyBlockerFilter.FromWrittenDocument{TDocument}" />); null when that is not possible
+    ///     (the caller falls back to the key text of the server).
+    /// </summary>
+    private FilterDefinition<TDocument>? KeyFilterFromWrittenDocument(TDocument written, BsonDocument indexKey)
+    {
+        BsonDocument serialized;
+        try
+        {
+            serialized = new BsonDocument();
+            using (var writer = new global::MongoDB.Bson.IO.BsonDocumentWriter(serialized))
+            {
+                _documentCollection.DocumentSerializer.Serialize(
+                    global::MongoDB.Bson.Serialization.BsonSerializationContext.CreateRoot(writer), default, written);
+            }
+        }
+        catch (Exception serializationFailure) when (serializationFailure is not OperationCanceledException)
+        {
+            _logger.LogDebug(serializationFailure, "Could not serialize the written document of a duplicate key");
+            return null;
+        }
+
+        return DuplicateKeyBlockerFilter.FromWrittenDocument<TDocument>(serialized, indexKey);
+    }
+
+    private const string UnknownState = "unknown";
+
     private static string DescribeState(BsonDocument document)
     {
-        // A missing rtState is an active document (the partial filter of UniqueNotDeleted reads null/0 as active).
-        var state = document.TryGetValue(RtStateField, out var value) && value.IsInt32 ? value.AsInt32 : 0;
-        return state == (int)RtState.Archived ? nameof(RtState.Archived) : nameof(RtState.Active);
+        // Compared numerically, as the filters do: a missing or null rtState and any numeric 0 are Active (the partial
+        // filter of UniqueNotDeleted reads null/0 as active), any numeric 1 (NumberLong(1), 1.0) is Archived, and every
+        // other value (1.5, 2, NumberDecimal("1.0000000000000001"), a string) is unknown.
+        if (!document.TryGetValue(RtStateField, out var value) || value.IsBsonNull)
+        {
+            return nameof(RtState.Active);
+        }
+
+        if (!value.IsNumeric)
+        {
+            return UnknownState;
+        }
+
+        // A Decimal128 is compared as it is: as a double, a value next to a state (1.0000000000000001) would round
+        // to that state.
+        if (value.IsDecimal128)
+        {
+            var exact = value.AsDecimal128;
+            return Decimal128.Compare(exact, new Decimal128((int)RtState.Active)) == 0 ? nameof(RtState.Active)
+                : Decimal128.Compare(exact, new Decimal128((int)RtState.Archived)) == 0 ? nameof(RtState.Archived)
+                : UnknownState;
+        }
+
+        var number = value.ToDouble();
+        return number == (int)RtState.Active ? nameof(RtState.Active)
+            : number == (int)RtState.Archived ? nameof(RtState.Archived)
+            : UnknownState;
     }
 
     private static FilterDefinition<TDocument> ArchivedStateFilter()
     {
         return Builders<TDocument>.Filter.Eq(RtStateField, (int)RtState.Archived);
+    }
+
+    // Active as the partial filter of a UniqueNotDeleted index reads it: rtState missing, null or 0.
+    private static FilterDefinition<TDocument> ActiveStateFilter()
+    {
+        return Builders<TDocument>.Filter.In(RtStateField, new int?[] { null, 0 });
     }
 
 
