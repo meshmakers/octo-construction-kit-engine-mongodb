@@ -117,6 +117,36 @@ Rules:
   written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
   definition, the message of an index with a collation).
 
+## An association is stored once: unique index and deduplication
+
+Invariant: a revoked association has no remaining copy, and no write path can store a second active copy once the index
+exists. A delete through `ApplyChanges` removes every stored copy (engine, `GraphRuleEngine`); this repository makes
+sure no copy is written again.
+
+- **Unique index** `RtAssociation_uniqueActiveEdge_1` on `originRtId`, `originCkTypeId`, `associationRoleId`,
+  `targetRtId`, `targetCkTypeId` of the association collection, partial filter `{rtState: {$in: [null, 0]}}` - the same
+  operator the CK `UniqueNotDeleted` index uses. Archived copies (an archived entity keeps its archived edges) are not in
+  the index, so archiving and importing an entity again still work. A second active copy fails with a duplicate key:
+  concurrent writers and imports fail closed (`RtAssociationUniqueIndex`).
+- **Built only in a clean tenant.** The full index update (`ITenantContext.UpdateIndexesAsync`, also
+  `CreateRtAssociationIndexesAsync`; a CK model import does not build association indexes) builds it when the tenant
+  holds no duplicate active association, and keeps it in later updates. With duplicates it is not built and nothing is
+  deleted; a warning names the tenant and the counts: `Unique association index 'RtAssociation_uniqueActiveEdge_1' not
+  built in tenant '<tenant>': <n> association(s) are stored more than once (<m> surplus document(s)); ...`. Search that
+  text in the logs to find the tenants that need the deduplication.
+- **Deduplication** `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)` keeps the oldest document
+  (smallest `_id`) of every association stored more than once, deletes the other active copies by `_id` (only while they
+  are still active), logs the surplus count per role and in total (ids and counts, no attribute values) and then builds
+  the index. `dryRun: true` only counts. Idempotent: a second run removes nothing and reports the index as present. The
+  result (`RtAssociationDeduplicationResult`) holds the counts per role and the index state. It runs only when an
+  operator calls it for a tenant; no deployment and no index update deletes data.
+- **Bulk import** (`BulkImportAsync`): a stored association is skipped with both strategies - `InsertOnly` inserted every
+  edge before and so stored copies - and an import that names an association twice writes it once.
+- Tests: `AssociationDuplicateTests` (delete of a duplicated association, create of it, a batch naming it twice, an
+  InsertOnly import naming it twice), `AssociationUniqueIndexTests` (index shape and filter, a second active copy
+  rejected and an archived one accepted, the index kept by a second update, skipped with a warning while duplicates
+  exist, the deduplication with dry run and its second run, archived copies left alone, InsertOnly of a stored edge).
+
 ## Atomic update of one RecordArray item
 
 Engine contract and rules: engine `octo-construction-kit-engine/docs/runtime-semantics.md`, "Atomic update of one RecordArray item". This repository executes it:

@@ -248,6 +248,16 @@ public class TenantContext : ITenantContext
                                "{DatabaseName}", TenantId, DatabaseName);
     }
 
+    public async Task<RtAssociationDeduplicationResult> DeduplicateRtAssociationsAsync(
+        IOctoAdminSession adminSession, bool dryRun, CancellationToken cancellationToken = default)
+    {
+        _logger.LogInformation("Deduplicating associations of tenant {TenantId} in database {DatabaseName}{DryRun}",
+            TenantId, DatabaseName, dryRun ? " (dry run)" : "");
+
+        var repositoryDataSource = CreateRepositoryDataSourceAsAdmin(DatabaseName, TenantId);
+        return await repositoryDataSource.DeduplicateRtAssociationsAsync(dryRun, cancellationToken);
+    }
+
     public async Task CreateChildTenantAsync(IOctoAdminSession adminSession, string databaseName, string tenantId)
     {
         ArgumentValidation.ValidateString(nameof(databaseName), databaseName);

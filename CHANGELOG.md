@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- AB#10148 Fix (security): an association is stored once. Unique index `RtAssociation_uniqueActiveEdge_1` on
+  (originRtId, originCkTypeId, associationRoleId, targetRtId, targetCkTypeId) of the active association documents
+  (partial filter `{rtState: {$in: [null, 0]}}`, like `UniqueNotDeleted`; archived copies are not indexed), so concurrent
+  writers and imports can no longer store a second copy that would keep a revoked role or permission effective. The
+  full index update builds it only in a tenant without duplicates; otherwise it logs a warning with tenant and counts and
+  deletes nothing. New explicit, idempotent `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)`: keeps
+  the oldest copy, logs surplus counts per role, then builds the index (default interface method, other implementations
+  throw `NotSupportedException`). `BulkImportAsync` skips stored associations with `InsertOnly` too and writes an
+  association named twice in one import once. Needs the engine fix of the same work item (a delete removes every copy).
+  No CK model change; data change only through the explicit deduplication. Tests: `AssociationDuplicateTests`,
+  `AssociationUniqueIndexTests`; docs: `docs/runtime-write-semantics.md`.
 - AB#9763 Fix: the gap report (second review of #292) reads a number whose `{yyyy}` and `{yy}` show two different
   years as irregular instead of skipping it as one of another fiscal year; locates the year between a repeated
   counter (`{counter}{yyyy}{counter}`); reads the documents of the duplicate values in batches of at most 10,000 per
