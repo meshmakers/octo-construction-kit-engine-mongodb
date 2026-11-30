@@ -331,14 +331,20 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
             await AssertNotFoundAsync(() => LinkAsync(repository, T3, shared, therapist3));
 
             // The same edge named from the therapist's side (origin = T3's own account, which no policy protects): the
-            // role is declared outbound on CaseFile only, so the engine refuses the inverted edge before it is stored.
+            // role is declared outbound on CaseFile only, so the graph rule engine refuses the inverted edge before it is
+            // stored (rule-engine messages 11 and 12).
             var inverted = await Record.ExceptionAsync(() => InvertedLinkAsync(repository, T3, therapist3, shared));
-            // The graph rule engine answers 11 (inbound TreatedBy not allowed on CaseFile from TherapistAccount) and
-            // 12 (outbound TreatedBy not allowed on TherapistAccount): a model check, not a data-permission one, so it
-            // names no record of other owners.
             var invertedRefusal = Assert.IsAssignableFrom<RuntimeRepositoryException>(inverted);
-            Assert.Equal(["11", "12"], invertedRefusal.OperationResult.Messages
-                .Select(m => m.MessageNumber.ToString()).Distinct().Order(StringComparer.Ordinal));
+            Assert.Equal(["11", "12"], MessageNumbers(invertedRefusal));
+
+            // Known limitation (engine, not this repository): the write guard checks visibility only at the origin of an
+            // edge, and the rule engine loads the target unfiltered. So the same inverted edge to an id that does not
+            // exist answers 11 and 9 (target not found) instead of 11 and 12: the answer tells T3 whether a hidden case
+            // file with a guessed id exists. Nothing is linked either way. Pinned so a fix in the engine shows up here.
+            var missing = await Record.ExceptionAsync(() =>
+                InvertedLinkAsync(repository, T3, therapist3, OctoObjectId.GenerateNewId()));
+            var missingRefusal = Assert.IsAssignableFrom<RuntimeRepositoryException>(missing);
+            Assert.Equal(["11", "9"], MessageNumbers(missingRefusal));
 
             // Import path (ImportRt on the caller's roles, ImportDataPolicyEnforcer): the file lists the edge under its
             // origin, so an upsert of the case file carrying the link is a write of the stored case file of other
@@ -679,6 +685,10 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         Assert.NotNull(exception);
         Assert.IsAssignableFrom<EntityNotFoundException>(exception);
     }
+
+    private static List<string> MessageNumbers(RuntimeRepositoryException exception) =>
+        exception.OperationResult.Messages.Select(m => m.MessageNumber.ToString()).Distinct()
+            .Order(StringComparer.Ordinal).ToList();
 
     private static async Task<HashSet<OctoObjectId>> VisibleAsync(ITenantRepository repository,
         RtSecurityContext caller)

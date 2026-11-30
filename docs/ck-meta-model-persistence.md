@@ -45,6 +45,11 @@ Consumers in this layer:
     the inverted edge from the subject's own account is refused by the graph rule engine (messages 11/12: the role is
     declared outbound on `CaseFile` only), and an `ImportRt` upsert of the record with the link is refused with 4973.
     Nothing is stored, and the handler derives the same owners afterwards.
+  - **Known limitation, engine:** the write guard checks visibility only at the origin of an edge, and the graph rule
+    engine loads the target without the read filter. The inverted edge therefore answers 11/12 for a stored hidden
+    case file and 11/9 (target not found) for an id that does not exist, so a non-owner who knows or guesses an id
+    learns whether that record exists (nothing is linked either way). The ImportRt upsert answers 4973 for a stored
+    record of other owners, too. Pinned in `Links_ANonOwnerCannotLinkItself...` so an engine fix shows up there.
   - **Known limitation, the app's duty:** a subject in the list (an owner) may link any account it can name, because
     the target carries no data-permission check. A handler that derives owners from every link then adds that account
     to the list. The engine does not judge link targets, and the policy table has no grant per association role (an
