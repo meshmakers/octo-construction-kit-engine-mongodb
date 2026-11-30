@@ -31,6 +31,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RoundTrip;
 [Collection(CkModelImportGuardCollection.Name)]
 public class CkV2CompatibilityTests(CkModelImportGuardFixture fixture)
 {
+    /// <summary>The CK documents of the AB#9436 owner-set types and attributes of the Test model.</summary>
+    private static readonly string[] OwnerSetRowIds =
+    [
+        "Test-1.0.0/CaseFile-1", "Test-1.0.0/TherapistAccount-1", "Test-1.0.0/OwnerUserIds-1",
+        "Test-1.0.0/TreatedBy-1"
+    ];
+
     [Fact]
     public async Task HiddenAttribute_IsNeverIndexed_EvenThroughACaseInsensitivePath()
     {
@@ -327,7 +334,10 @@ public class CkV2CompatibilityTests(CkModelImportGuardFixture fixture)
             var expectedLines = golden.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Where(l => !CkDocumentSnapshot.IsOwnedBySystem(l))
                 .Select(CkDocumentSnapshot.NormalizeLine).Select(CkDocumentSnapshot.MaskSystemVersion).ToList();
+            // AB#9436: the owner-set rows of the Test model (StringArray owner attribute) need engine 3.5.90, which the
+            // main engine of the golden file predates, so it never wrote them; they are covered by OwnerSetEnforcementTests.
             var actualLines = actual.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Where(l => !OwnerSetRowIds.Any(id => l.Contains($"\"_id\" : \"{id}\"", StringComparison.Ordinal)))
                 .Select(CkDocumentSnapshot.MaskSystemVersion).ToArray();
             var missing = expectedLines.Except(actualLines).ToList();
             var extra = actualLines.Except(expectedLines).ToList();
@@ -355,7 +365,8 @@ public class CkV2CompatibilityTests(CkModelImportGuardFixture fixture)
             var database = GetTenantDatabase(tenantId);
             var model = await database.GetCollection<BsonDocument>("CkModel")
                 .Find(new BsonDocument("_id", "Test-1.0.0")).SingleAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("3.5.1", model["minEngineVersion"].AsString);
+            // AB#9436: the Test model declares a StringArray owner attribute, which raises its minimum above 3.5.1.
+            Assert.Equal(CkEngineVersion.MultiValuedOwnerMinEngineVersion, model["minEngineVersion"].AsString);
             Assert.Contains("dependencyRanges", model.Names);
             var actual = await CkDocumentSnapshot.TakeAsync(database, ["Test-1.0.0"], TestContext.Current.CancellationToken);
             Assert.Contains("System@2/ParentChild-1", actual);

@@ -7,6 +7,8 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using MongoDB.Bson;
+using MongoDB.Driver;
 using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
@@ -45,7 +47,7 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
                 new HashSet<string> { FullRole })
         ]);
 
-    // ---- Abuse cases 1, 2, 5, 7: reads by type, by id, counts, navigation ----
+    // ---- Abuse cases 1, 2, 7: reads by type, by id, counts, navigation ----
 
     [Fact]
     public async Task Reads_EachOwnerSeesTheSharedCaseFile_AnotherTherapistDoesNot_TheFrontDeskSeesAll()
@@ -75,6 +77,47 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     }
 
     [Fact]
+    public async Task OwnerIndex_CoversTheOwnerList_AndTheStoredFieldMatchesAnyListedOwner()
+    {
+        // Abuse case 7: GraphQL renders the same filter; the owner attribute keeps its implicit index (AB#4978), which
+        // becomes multikey for a list, and an equality on the stored array field matches any element (no query change).
+        var repository = await ResetAsync();
+        var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
+        var onlyT3 = await InsertCaseFileAsync(repository, "OnlyT3", T3.SubjectId!);
+
+        var database = ImportAfterArchiveRawMongo.TenantDatabase(fixture, repository.TenantId);
+        var sharedId = new ObjectId(shared.ToString());
+        IMongoCollection<BsonDocument>? collection = null;
+        using (var names = await database.ListCollectionNamesAsync(cancellationToken: TestContext.Current.CancellationToken))
+        {
+            foreach (var name in await names.ToListAsync(TestContext.Current.CancellationToken))
+            {
+                var candidate = database.GetCollection<BsonDocument>(name);
+                if (await candidate.CountDocumentsAsync(new BsonDocument("_id", sharedId),
+                        cancellationToken: TestContext.Current.CancellationToken) > 0)
+                {
+                    collection = candidate;
+                    break;
+                }
+            }
+        }
+
+        Assert.NotNull(collection);
+        using var indexCursor = await collection.Indexes.ListAsync(TestContext.Current.CancellationToken);
+        var ownerField = (await indexCursor.ToListAsync(TestContext.Current.CancellationToken))
+            .SelectMany(index => index["key"].AsBsonDocument.Names)
+            .SingleOrDefault(field => field.EndsWith("OwnerUserIds", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(ownerField);
+
+        var forT2 = await collection.Find(new BsonDocument(ownerField, T2.SubjectId))
+            .Project(new BsonDocument("_id", 1)).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal([sharedId], forT2.Select(d => d["_id"].AsObjectId));
+        var forT3 = await collection.Find(new BsonDocument(ownerField, T3.SubjectId))
+            .Project(new BsonDocument("_id", 1)).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal([new ObjectId(onlyT3.ToString())], forT3.Select(d => d["_id"].AsObjectId));
+    }
+
+    [Fact]
     public async Task Navigation_FromATherapistToTheCaseFilesItTreats_ReturnsOnlyCaseFilesListingTheCaller()
     {
         // The deep-graph export and GraphQL navigation follow associations with the same per-type filter.
@@ -92,6 +135,52 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
             Assert.Equal(new HashSet<OctoObjectId> { shared }, visibleFromT1);
             var visibleFromDesk = await TreatedCaseFilesAsync(repository, FrontDesk, therapist);
             Assert.Equal(new HashSet<OctoObjectId> { shared, foreign }, visibleFromDesk);
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    // ---- Abuse case 5: the export path (ExportRtModelByDeepGraphCommand / by-query export of octo-bot-services) ----
+
+    [Fact]
+    public async Task Export_DeepGraphFromATherapist_AndTheByIdLoad_ContainOnlyCaseFilesListingTheCaller()
+    {
+        // The export job opens a caller-scoped session, collects the graph with GetRtDeepGraphAsync and loads every
+        // collected id per type with GetRtEntitiesByIdAsync; both run through the per-type read filter.
+        var repository = await ResetAsync();
+        var therapist = await InsertTherapistAsync(repository, T1.SubjectId!);
+        var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
+        var foreign = await InsertCaseFileAsync(repository, "Foreign", T2.SubjectId!);
+        await LinkAsync(repository, null, shared, therapist);
+        await LinkAsync(repository, null, foreign, therapist);
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            var (graphFromT1, loadedFromT1) = await ExportAsync(repository, T1, therapist);
+            Assert.Contains(shared, graphFromT1);
+            Assert.DoesNotContain(foreign, graphFromT1);
+            Assert.Equal(new HashSet<OctoObjectId> { shared }, loadedFromT1);
+
+            // By query: the by-id load of an id list that names a foreign case file returns only the caller's.
+            using (var session = await repository.GetSessionAsync(T1))
+            {
+                session.StartTransaction();
+                var byId = await repository.GetRtEntitiesByIdAsync(session, CaseFileType, [shared, foreign],
+                    RtEntityQueryOptions.Create());
+                await session.CommitTransactionAsync();
+                Assert.Equal(new HashSet<OctoObjectId> { shared }, byId.Items.Select(e => e.RtId).ToHashSet());
+            }
+
+            var (graphFromT3, loadedFromT3) = await ExportAsync(repository, T3, therapist);
+            Assert.DoesNotContain(shared, graphFromT3);
+            Assert.DoesNotContain(foreign, graphFromT3);
+            Assert.Empty(loadedFromT3);
+
+            var (_, loadedFromDesk) = await ExportAsync(repository, FrontDesk, therapist);
+            Assert.Equal(new HashSet<OctoObjectId> { shared, foreign }, loadedFromDesk);
         }
         finally
         {
@@ -293,9 +382,27 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
     {
         using var session = await repository.GetSessionAsync(caller);
         session.StartTransaction();
-        var entity = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(CaseFileType, rtId));
+        // The filtered by-id read GraphQL uses; GetRtEntityByRtIdAsync is the raw read (docs/runtime-semantics.md).
+        var result = await repository.GetRtEntitiesByIdAsync(session, CaseFileType, [rtId],
+            RtEntityQueryOptions.Create());
         await session.CommitTransactionAsync();
-        return entity;
+        return result.Items.SingleOrDefault();
+    }
+
+    private static async Task<(HashSet<OctoObjectId> Graph, HashSet<OctoObjectId> LoadedCaseFiles)> ExportAsync(
+        ITenantRepository repository, RtSecurityContext caller, OctoObjectId therapistId)
+    {
+        using var session = await repository.GetSessionAsync(caller);
+        session.StartTransaction();
+        var graph = await repository.GetRtDeepGraphAsync(session, [therapistId], TherapistType,
+            RtEntityQueryOptions.Create(), [new RtDeepGraphFollowSpec(TreatedByRole, GraphDirections.Inbound)]);
+        var caseFileIds = graph.Items.Where(i => i.Id.CkTypeId.Equals(CaseFileType)).Select(i => i.Id.RtId).ToList();
+        var loaded = caseFileIds.Count == 0
+            ? new HashSet<OctoObjectId>()
+            : (await repository.GetRtEntitiesByIdAsync(session, CaseFileType, caseFileIds,
+                RtEntityQueryOptions.Create())).Items.Select(e => e.RtId).ToHashSet();
+        await session.CommitTransactionAsync();
+        return (graph.Items.Select(i => i.Id.RtId).ToHashSet(), loaded);
     }
 
     private static async Task<HashSet<OctoObjectId>> TreatedCaseFilesAsync(ITenantRepository repository,

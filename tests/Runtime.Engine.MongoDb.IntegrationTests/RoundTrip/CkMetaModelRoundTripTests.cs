@@ -2,6 +2,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.ConstructionKit.Engine.Versioning;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
@@ -190,7 +191,8 @@ public class CkMetaModelRoundTripTests(CkModelImportMigrationFixture fixture)
             var model = await GetTenantDatabase(tenantId).GetCollection<BsonDocument>("CkModel")
                 .Find(new BsonDocument("_id", TestV1ModelId.FullName))
                 .SingleAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("3.5.1", model["minEngineVersion"].AsString);
+            // AB#9436: the Test model declares a StringArray owner attribute, which raises its minimum above 3.5.1.
+            Assert.Equal(CkEngineVersion.MultiValuedOwnerMinEngineVersion, model["minEngineVersion"].AsString);
             Assert.Contains("dependencyRanges", model.Names);
             Assert.DoesNotContain("ckLanguage", model.Names);
         });
