@@ -1,5 +1,5 @@
 ---
-description: "CK model import: migration on import, hidden backstop, import guard, ResolveFailed handling, blueprint ranges, auto-import"
+description: "CK model import: migration on import, hidden backstop, import guard, ResolveFailed handling, blueprint ranges, restore check, auto-import"
 applies_to: src/Runtime.Engine.MongoDb/Services/**, src/Runtime.Engine.MongoDb/CkCache/**, src/Runtime.Engine.MongoDb/Blueprints/**, src/Runtime.Engine.MongoDb/Fixups/**, src/Runtime.Engine.MongoDb/EmbeddedCkModelImportGuard.cs
 ---
 
@@ -393,8 +393,46 @@ the test proves the install step does not touch a model that is already inside i
 newer) the model is kept; above the range the apply fails **before** any CK model of the blueprint is installed (`Test` stays
 uninstalled, no installation row), naming blueprint, model, installed version and range; the update path shows the same. The
 check itself lives in the engine (`BlueprintService.AddOutOfRangeInstalledCkModelErrorsAsync`, see the engine's
-`docs/blueprints.md`); `MongoRuntimeRepositoryProvider.EnsureCkModelInstalledAsync` is unchanged (it still keeps a
-satisfying-or-newer installed model by name and installs the floor otherwise).
+`docs/blueprints.md`); `MongoRuntimeRepositoryProvider.EnsureCkModelInstalledAsync` still keeps a
+satisfying-or-newer installed model by name and installs the floor otherwise (since AB#10065 after the missing
+transitive dependencies, see below).
+
+### Transitive CK model dependencies on blueprint apply (AB#10065)
+
+A blueprint declares only its direct `ckModelDependencies`. When a declared model needs a model the blueprint does not
+declare (System.Ai needs System.Communication), `ImportCkModelAsync` skipped the declared model ("missing dependencies")
+and the apply failed with message 25. In the two-call flow (create, then install) another service had usually installed
+the dependency in between; in the one-call create (`CreateChildTenantAsync` with a `BlueprintId`) nobody had, and the
+tenant was rolled back.
+
+`MongoRuntimeRepositoryProvider.EnsureCkModelInstalledAsync` now installs the missing dependencies first, depth first, so
+every model is installed after the models it needs:
+
+- It reads the requested model from the catalogs (`ICatalogService`, injected optionally; without it the provider behaves
+  as before) and walks `GetResolutionRanges()` (ranges of range-retaining models, exact pins of classic ones).
+- A dependency the tenant already has **in any version and any state** is left alone: an existing tenant is never
+  upgraded or replaced behind the blueprint's back. An out-of-range or not Available one makes the import skip the
+  model; message 25 then names each such dependency with its requirement, installed version and state.
+- `System.StreamData` is never installed as a dependency: `EnableStreamData` owns it (AB#7991).
+- The version is the host's `IServiceManagedCkModelDescriptor` version when it satisfies the requirement, else the
+  highest catalog version inside the requirement whose own installed dependencies satisfy it (a version that needs a newer
+  installed model than the tenant runs would only be skipped by the import); if none does, the highest one. The
+  descriptor redirect of a declared model (below) does not override that choice when the descriptor version lies outside
+  the requirement.
+- A model visited in one call is not installed again (cycles, diamonds); the walk stops after 16 levels with message 25.
+- A dependency no catalog offers fails the apply with message 25 naming the model and the requirement. Dependencies
+  installed before the failure stay on an existing tenant; the one-call create rolls the whole tenant back as before.
+- Known limitation: a model visited once in a call is not checked again against a second, different range of another
+  model that needs it (a diamond with disjoint ranges); that model's import then fails with message 25.
+
+The one-call create needs no extra resolve-time import: the host's service-managed models a blueprint needs arrive
+through this walk at their descriptor version, and a tenant that is still being created cannot have stream data on.
+
+Tests: `MongoRuntimeRepositoryProviderTests` (`EnsureCkModelInstalledAsync_Transitive*`, `_ServiceManagedTransitive*`,
+`_DependencyInstalledOutOfRange_IsLeftAlone`, `_HighestVersionNeedsNewerInstalledModel_*`, `_StreamDataTransitive*`,
+`_ModelAlreadySatisfied_*`, `_DependencyCycle_*`) and `TransitiveCkDependencyIntegrationTests` (one-call create with
+`TestChainBp`, whose `ChainTop` model needs the undeclared `Test` model, and the rollback when a dependency is in no
+catalog; collection `TransitiveCkDependencyCollection`).
 
 ### ResolveFailed reason
 
@@ -412,15 +450,189 @@ without the field load as "no reason". Pinned by `CkRangeRetentionImportTests.Re
 (real MongoDB: failed -> reason persisted and read back through the tenant repository after the CK cache was dropped ->
 dependency restored -> reason gone). The public surface (LibraryStatus, GraphQL `CkModel`, CLI) lives in asset-repo / octo-cli.
 
+### Restore check of service-managed models
+
+A tenant dump is a physical mongodump of the whole tenant database, including its CK model collections. Without a check
+the restore brought back whatever System model the dump held, and the embedded import guard above then trusted it: an
+equal version is `AlreadyInstalled` (content never compared), a higher one is kept. A dump edited to hold System.Identity
+without the `writeAccess` blocks, or a fake higher version, would have reopened generic writes to identity types.
+
+**Invariant.** After a restore attaches a tenant, every `System` / `System.*` model in it (model row and element rows) has
+the content of a version published in the CK catalog, and no such model is older than the platform's version of it or
+below the platform's security floor. A dump that cannot be brought to that state is refused before the attach.
+
+`TenantBackupService.RestoreTenantAsync` runs `RestoreSystemModelGuard` (`src/Runtime.Engine.MongoDb/Services/RestoreSystemModelCheck/`)
+in one of two flows.
+
+**A restore that replaces an existing tenant** (`dropExistingTenant: true` and a tenant with that id exists) is
+staged, so a check or raise that fails at run time never leaves the tenant dropped:
+
+1. The whole dump is restored into a staging database `<tenant database prefix>restorestage_<20 hex digits>` (namespace
+   mapping from the dump's database, ownership and system-database markers excluded). A dump that restores nothing is
+   refused here.
+2. The full check runs on the staging database, and genuine older models are raised there (with migrations, see
+   **Raise** below; `RestoringTenantScope` resolves the tenant id to the staging database in the restore's async flow
+   while the existing tenant stays attached). The check and the raise are the only steps that read the CK catalog.
+3. The checked staging database is dumped into a temp archive (`<temp>/restorestage-<id>.archive`).
+4. Only now is the existing tenant dropped; the temp archive is restored into the target and the tenant is attached. No
+   check, raise or catalog read runs after the drop.
+
+Before step 1, a target database that is not the existing tenant's own database but already holds collections is
+refused: the copy replaces only the collections of the staged archive, so collections the dump lacks would stay
+unchecked. Restore into the tenant's own database or into one that does not exist. Known limit: the raise opens
+repository clients for the staging database name, which the process keeps cached until it ends (one per staged restore
+with a raise).
+
+Whatever the outcome, the staging database is dropped again, the database user the raise created for it is dropped
+(the staged check never keeps it) and the temp archive is deleted. This process's CK cache of the tenant id is unloaded
+right before and right after the check and raise, and again at the end: the cache is keyed by tenant id, so the live
+tenant's cache must not serve the raise's migrations, and the staging models the raise loads must not serve the live
+tenant (the next access loads the attached tenant's own models). Known limit: a request for the live tenant in the same
+process while the raise runs can still load either model set into that cache for the duration of the raise. A refusal or failure in steps 1-3
+leaves the existing tenant attached and unchanged; its message ends with "The existing tenant '...' was not changed."
+What can still fail after the drop is the restore of the local temp archive or the attach, as for every restore (a
+failed tenant-deleted notification is named in the result's `Output`). The staged flow needs disk space for a second
+archive in the temp folder and moves the data three times (staging restore, dump, target restore); the caller's
+`timeout` applies to each mongorestore/mongodump call. A process that dies in steps 1-3 can leave a staging database,
+the tenant database user of that staging database (the configured `DatabaseUser` format with the staging name, in the
+authentication database; it carries the shared tenant database password) and a temp archive. All three are safe to
+drop: the database name is in the INFO line "Restore of tenant ...: the restore replaces the existing tenant; restoring
+and checking the dump in staging database ...", the archive path in "... the checked staging database is dumped into
+temp archive ..."; drop the user with `dropUser` in the authentication database. While the raise runs, the
+import publishes pre/post tenant-update notifications for the tenant id: other services unload their cache of the
+still attached tenant and load it again from its own database, and the communication controller relays a restart of
+the tenant's adapters and deployment sites. This happens also when the restore is refused afterwards (re-check, staging
+dump): the tenant's data is unchanged then, but its adapters restarted once.
+
+**Every other restore** (a new tenant, or `dropExistingTenant: false`) checks twice:
+
+1. **Pre-check, before anything destructive.** The `Ck*` collections of the archive are restored into a scratch database
+   `<tenant database prefix>restorecheck_<20 hex digits>`, checked there, and the scratch database is dropped again. A
+   refused dump writes nothing into the target and leaves no database behind. A process that dies during the pre-check
+   can leave a scratch database; it holds only CK collections and is safe to drop (its name is in the INFO line
+   "Restore of tenant ...: checking the service-managed CK models of the dump in scratch database ...").
+2. **Check and raise, after mongorestore and before the attach**, on the restored target (also for `attachTenant: false`).
+   No existing tenant was dropped in this flow, so a refusal here leaves nothing of the restore attached.
+
+What is compared: every `CkModel` row that names a service-managed model (`ServiceManagedCkModels.IsServiceManaged`) in
+its id or in its `ModelId` (the field the by-name lookups of the import guard read), in any state, is read back with its element rows the way the runtime CK cache reads it
+(`DatabaseCkModelRepository.ReadServiceManagedModelsAsync`, the builder of `TryLookupCkModelAsync`) and compared in
+canonical form (`CkCompiledModelCanonicalizer`, shared with the round-trip gate of the tests) with the catalog's model of
+the same id (`ICatalogService`: the configured catalogs, including the host's embedded models; the bot host embeds no
+System.Identity, so its reference comes from the published catalog). Not compared: the members of
+`CkCompiledModelCanonicalizer.IgnoredPaths` (never persisted), and values a tenant added to an extensible enum
+(`IsExtension`). Attribute default values are converted to their value type on both sides, like the import does
+(a `TimeSpan` default is stored as ticks). Refused as `inconsistent_rows`
+(`DatabaseCkModelRepository.FindForeignServiceManagedElementRowsAsync`): a model row whose id and `ModelId` name
+different models (a row `Custom-3.99.0` named `System.Identity` would make every later embedded import of System.Identity
+skip as "newer installed"), element rows that touch a service-managed model but do not belong to its model row (an
+element of System.Identity filed under another model, element rows without a model row), and link rows (inheritance,
+associations, interface implementations) of a service-managed model that its compared form does not use - the data source
+reads every link row, the read-back one per element. A dump with two versions of one model is refused too.
+
+**Resolved dependency closure (AB#10061).** The `dependencies` list of a compiled model is the closure the compiler
+resolved, i.e. the dependency versions the build happened to see. The same model version therefore exists with several
+closures: the catalog keeps the closure of its first publish (published System.UI-2.12.0 lists `System-2.8.0`,
+System.Files-1.1.0 `System-2.5.0`), a service built later embeds the same version with `System-2.10.0`, and every tenant
+row carries the closure of the service build that imported it. Comparing it exactly refused every genuine dump of a
+tenant whose services were built after the first publish. Every published System / System.* model is range-retaining
+(`dependencyRanges`, e.g. `System-[2.5,3.0)` floor 2.5.0): its references are major-qualified and bound when the model
+loads, so the declared ranges and floors decide what resolves, never the closure - the engine's publish gate already treats
+such a closure move as no change of the model (`CkClosureMove`, AB#5435). So `RestoreSystemModelClosure` compares the
+model without `dependencies` and validates the closure on its own; the closure is accepted when
+
+- both the restored and the catalog's model are range-retaining (their `dependencyRanges` - ranges, floors,
+  `usedSurface` - are compared exactly with the rest of the model);
+- it names exactly the same models as the catalog's closure, each once;
+- every entry that differs is a concrete version of the same major as the catalog's entry and, where the model declares a
+  range for that name, inside the effective range (range with floor);
+- every entry that differs names a version the catalog publishes, else the restore is refused as
+  `dependency_unpublished`.
+
+Anything else is `content_differs`. A classic model (no `dependencyRanges`) resolves by its exact pins, so its closure is
+compared exactly. Why this is safe: element rows, `writeAccess`, `access`, `visibility`, `derivable` and the declared
+ranges - everything that carries behaviour - are still compared exactly, and the closure of a range-retaining model has
+no effect at run time: resolution and the dependents' requirements use the ranges (`GetResolutionRanges`,
+`DatabaseCkModelRepository.RequirementsOf`), the model graph uses only the closure's names, the upgrade guard reads no
+pin of a range-retaining dependent (`TenantUpgradeGuard.FindPin`), and the surface check reads a pin only for a name
+without a declared range (`CkSurfaceSatisfactionChecker`). The accepted closures are a superset of what a build can write
+(an entry may also move down, and a transitive entry - one without a declared range, e.g. System.Bot in the closure of
+System.Ai - may move anywhere inside its major); every accepted entry is a published version of the same major. Not checked: whether
+the dump's own System satisfies the declared ranges - that is the same question for every genuine tenant and the engine
+answers it when the model loads (a model whose range is not satisfied becomes `ResolveFailed`, which removes its types
+and grants no write).
+
+Which catalog the check reads: `ICatalogService` asks the catalogs by `Order` (embedded models of the host, then the
+local file system catalog, then the private GitHub catalog). The bot host binds no catalog options, so its local catalog
+is the default `~/.octo/local-catalog`, which holds no System models on a shared environment: there the reference is the
+host's embedded copy (the engine's System, System.StreamData and System.Files, and the models the bot itself embeds,
+e.g. System.Notification) or the published private catalog. The
+published catalog shows the same closure skew as the local one (checked 2026-11-28 on the Pages mirror of
+`construction-kit-libraries-build`, `ck-models/v3/s/<Name>/<major>/ck-<name>-<version>.json`: System.UI-2.12.0,
+System.Notification-2.7.0, System.Bot-3.9.0, System.StreamData-1.30.0 list `System-2.8.0`, System.Files-1.1.0 and
+System.Reporting-3.0.0 `System-2.5.0`; services built from main embed `System-2.10.0`).
+
+The platform's version of a model is the one installed in the system tenant (every service imports its embedded models
+there). `RestoreSystemModelDecider` (pure) decides per model:
+
+| Dump model | Decision |
+|---|---|
+| no version of the name published | refused, `unknown_model` (e.g. a fake `System.Foo`) |
+| major above every published major | refused, `higher_major` |
+| this version not published | refused, `unknown_version` |
+| published id, other content | refused, `content_differs` - also when the version is older: a manipulated model is never raised |
+| published id, same content, a moved closure entry names an unpublished version | refused, `dependency_unpublished` |
+| genuine, older than the platform's version of the same major | raised to exactly the platform's version, which must itself be published with identical content, closure validated the same way (else `target_not_published`) |
+| genuine, equal to or newer than the platform's, another major, or not held by the system tenant | kept (a restore never downgrades) |
+| kept or raised version below the floor (`ServiceManagedCkModelFloors`: System.Identity 3.6.0) | refused, `below_floor` |
+
+Fail closed: a catalog that cannot be read (`catalog_unavailable`), a system tenant whose models cannot be read
+(`system_tenant_unavailable`), a dump model that cannot be read (`model_unreadable`), a raise that does not reach its
+target (`upgrade_failed`) all refuse the restore.
+
+**Raise.** The raise goes through the guarded system import (`ITenantContext.ImportCkModelAsync(CkModelId, OperationResult)`:
+catalog content, downgrade guard, migrations) on a detached context of the restored, still unattached database, in
+dependency order (`System` first). The CK migrations resolve the tenant by id; `RestoringTenantScope` (an `AsyncLocal`
+holder that ends with the raise) makes exactly the restoring tenant id resolve to the restored database in exactly that
+async flow (`SystemContext.TryFindTenantContextAsync`, like a leased tenant). The tenant database user the migrations need
+is ensured first; a user the check created is dropped again when the restore is refused or does not attach, also when
+the attach itself fails after the check kept the user for it. After the raise the full check runs again and must keep
+every model. The import publishes its pre/post tenant-update notifications for the restoring tenant id; for a new
+tenant other services find no registered tenant for it yet. A CK migration of the raise that throws or reports a failure
+refuses the restore (`upgrade_failed`): inside a `RestoringTenantScope`, `TenantContext.RunCkModelMigrationsForImportAsync`
+throws `RestoreCkMigrationFailedException` (model id and error count only) where every other import only logs the
+failed migration.
+
+**Refusal.** The restore returns a failure whose `Error` starts with `RESTORE_SYSTEM_MODEL_REFUSED` and names each refused
+model, its version and the reason, never model content; nothing is attached. In the staged flow the refusal comes before
+the drop and only the staging database is dropped. Otherwise the restored database is dropped when this restore created
+it (a new name), and only while it still
+carries exactly this restore's claim (`TenantOwnershipStore.TryDropClaimedDatabaseAsync`). A target that existed before
+as an unattached database stays unattached as mongorestore left it. Each refused model logs a WARN (tenant, model id,
+reason) and counts `octo.ck.restore_system_model.refused` (tag `reason` only; no model or tenant tag, the dump names the
+model); each raised model counts `octo.ck.restore_system_model.raised` (tag `model`).
+
+Consequence: a dump that holds an unpublished System version (e.g. from a dev lane) cannot be restored where that version
+is not in the catalog, and a restore needs the catalog to be reachable.
+
+Tests: `RestoreSystemModelDeciderTests`, `RestoreSystemModelContentTests`, `RestoreSystemModelClosureTests`,
+`RestoringTenantScopeTests` (unit), `RestoreSystemModelCheckTests` (the closure cases of AB#10061 with the published
+System.UI, System.Notification and System.Files files under `testData/publishedSystemModels`), `PublishedSystemModelRoundTripTests` (MongoDB, mongodump/mongorestore). The staged flow is covered with failure injection (`RestoreSystemModelFixture.Faults`, `TestSystemIdentityCatalog.UnreachableAfter`): a
+migration that throws or reports a failure, a catalog that goes away after 0, 1, 2, ... reads, a manipulated dump and a
+genuine older dump over an existing tenant and a pre-filled other target, each asserting the existing tenant, the
+staging database and its user; and a failed attach of a restore into a new tenant, asserting the user the raise created.
+
 ### Service-Managed CK Model Auto-import
 
 `TenantContext.EnsureServiceManagedCkModelsImportedAsync` runs on every tenant-resolve
 (`TryGetChildTenantContextAsync`) and imports each host-registered
 `IServiceManagedCkModelDescriptor` (e.g. `System.UI`, registered by platform-services) at its
 embedded version via the same downgrade-guarded import. A per-process `ConcurrentDictionary`
-guard (`_serviceManagedCkModelsAttempted`, keyed `{TenantId}:{modelName}`) makes the import run
-at most once per (tenant, model) — it breaks the `ImportCkModelAsync → RetryPendingMigrations →
-tenant-resolve → here` recursion. `_streamDataAutoImportAttempted` is the StreamData analogue.
+guard (`_serviceManagedCkModelsAttempted`, keyed `{TenantId}:{RegistrationKey}:{modelName}`) makes the import run
+at most once per (tenant, registry record, model) — it breaks the `ImportCkModelAsync → RetryPendingMigrations →
+tenant-resolve → here` recursion. `RegistrationKey` is the id of the tenant's registry record, so a tenant that is attached
+again (a restore creates a new record) is checked again on its next resolve, also when no lifecycle notification reached
+the process (`ServiceManagedImportMemoReattachTests`). `_streamDataAutoImportAttempted` is the StreamData analogue.
 
 **Guard invalidation on tenant delete/update.** Because the guard is per-process
 and keyed only by tenant, a **delete+recreate of a tenant within one process lifetime** (e.g.

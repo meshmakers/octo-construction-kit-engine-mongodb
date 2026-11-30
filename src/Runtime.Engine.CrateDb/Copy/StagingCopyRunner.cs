@@ -239,6 +239,7 @@ internal sealed class StagingCopyRunner(
         options.Validate();
         EnsurePlanFits(target, plan, mustBeSameArchive: true);
         await JobLogFilterGuard.EnsureFilteredAsync(client, tenantId, options, target.ArchiveRtId, cancellationToken);
+        var dumpedColumns = await ResolveDumpedColumnsAsync(target, plan, options, cancellationToken);
 
         // The generation map first, the data after it (concept §6): rows a recompute adds in between are of a
         // version the copied map does not name yet, and the version the map names is still in the table because
@@ -246,7 +247,7 @@ internal sealed class StagingCopyRunner(
         foreach (var slice in plan.Slices.OrderBy(s => s.Table == ArchiveCopyTable.GenerationMap ? 0 : 1))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var result = await CopySliceToAsync(target, plan, slice, location, options, cancellationToken);
+            var result = await CopySliceToAsync(target, plan, slice, location, dumpedColumns, options, cancellationToken);
             yield return result;
             if (!result.IsSuccess)
             {
@@ -257,7 +258,7 @@ internal sealed class StagingCopyRunner(
 
     private async Task<ArchiveCopySliceResult> CopySliceToAsync(
         ArchiveCopyTarget target, ArchiveCopyPlan plan, ArchiveCopySlice slice, ArchiveCopyStagingLocation location,
-        ArchiveCopyOptions options, CancellationToken cancellationToken)
+        IReadOnlyList<string>? dumpedColumns, ArchiveCopyOptions options, CancellationToken cancellationToken)
     {
         var sliceLocation = location.WithSubPath(slice.GetStagingPath(plan.ArchiveRtId));
         CopyStatement statement;
@@ -270,7 +271,7 @@ internal sealed class StagingCopyRunner(
         else
         {
             statement = CopyStatement.CopyTo(target.QualifiedTable, target.TimeColumn,
-                slice.FromUtc!.Value, slice.ToUtc!.Value, sliceLocation, DumpedColumns(target, plan));
+                slice.FromUtc!.Value, slice.ToUtc!.Value, sliceLocation, dumpedColumns);
         }
 
         var started = Stopwatch.GetTimestamp();
@@ -296,15 +297,52 @@ internal sealed class StagingCopyRunner(
     }
 
     /// <summary>
-    /// AB#9141: the columns a data slice copies when the target leaves columns out - the columns of the plan's data table
-    /// without the excluded ones (also for a plan made elsewhere) - or <c>null</c> for every column of the table. Never
-    /// empty: a plan whose data table describes no column has no data slice.
+    /// The columns the data slices of <paramref name="plan"/> name (<see cref="DumpedColumns"/>). Only a target with an
+    /// <see cref="ArchiveCopyTarget.Ownership"/> and without excluded columns needs the table itself: whether it holds
+    /// leftovers of computed columns decides between a column list and the whole row (AB#9932).
     /// </summary>
-    internal static IReadOnlyList<string>? DumpedColumns(ArchiveCopyTarget target, ArchiveCopyPlan plan)
+    private async Task<IReadOnlyList<string>?> ResolveDumpedColumnsAsync(
+        ArchiveCopyTarget target, ArchiveCopyPlan plan, ArchiveCopyOptions options, CancellationToken cancellationToken)
+    {
+        if (!plan.Slices.Any(s => s.Table == ArchiveCopyTable.Data))
+        {
+            return null; // no data slice names columns
+        }
+
+        if (target.ExcludedColumns is not null || target.Ownership is null)
+        {
+            return DumpedColumns(target, plan, tableColumns: null);
+        }
+
+        var table = await DescribeAsync(target, ArchiveCopyTable.Data, options, cancellationToken);
+        return DumpedColumns(target, plan, table.Columns);
+    }
+
+    /// <summary>
+    /// AB#9141, AB#9837: the columns a data slice copies when the dump really leaves columns out - the columns of the plan's
+    /// data table without the excluded ones (also for a plan made elsewhere) - or <c>null</c> for the whole row. Never empty:
+    /// a plan whose data table describes no column has no data slice.
+    /// </summary>
+    /// <remarks>
+    /// AB#9932: a column list makes <c>COPY TO</c> write <c>json_object</c> lines with every named column, a NULL as an
+    /// explicit <c>null</c>, and <c>COPY FROM</c> keeps that NULL. The whole row leaves a NULL out, and the load gives the
+    /// column its DEFAULT (<c>rtcreationdatetime</c>, <c>was_updated</c>; AB#5490, AB#6647). So the list is used only when
+    /// a column is left out: the target excludes columns (Hidden attributes), or <paramref name="tableColumns"/> - the
+    /// columns of the source table - hold leftovers of computed columns. Without <paramref name="tableColumns"/> an
+    /// <see cref="ArchiveCopyTarget.Ownership"/> alone keeps the list (the plan may have left leftovers out).
+    /// </remarks>
+    internal static IReadOnlyList<string>? DumpedColumns(
+        ArchiveCopyTarget target, ArchiveCopyPlan plan, IReadOnlyList<ArchiveCopyColumn>? tableColumns)
     {
         if (target.ExcludedColumns is null && target.Ownership is null)
         {
             return null;
+        }
+
+        if (target.ExcludedColumns is null && tableColumns is not null
+            && target.Ownership!.FindLeftovers(tableColumns).Count == 0)
+        {
+            return null; // nothing is left out: the whole row, so a NULL gets the column's DEFAULT on the load
         }
 
         // The leftovers of computed columns are not in a plan of PlanAsync; the columns it describes are copied.
@@ -356,6 +394,11 @@ internal sealed class StagingCopyRunner(
 
         var dataSlices = plan.Slices.Where(s => s.Table == ArchiveCopyTable.Data).ToList();
         var mapSlices = plan.Slices.Where(s => s.Table == ArchiveCopyTable.GenerationMap).ToList();
+        // Only a load into an empty table gives the NULLs of a column-list dump their column default afterwards;
+        // rows that were in the table before keep what they hold.
+        var dataTableWasEmpty = dataSlices.Count > 0 &&
+                                await CountAsync($"SELECT COUNT(*) FROM {target.QualifiedTable}", options,
+                                    cancellationToken) == 0;
         var previous = await ReadTableSettingsAsync(target, options, cancellationToken);
         var settingsRestored = false;
         var allLoaded = true;
@@ -379,7 +422,7 @@ internal sealed class StagingCopyRunner(
             // Back to the normal settings before the merge, then the merge itself (concept §7, step 6).
             await RestoreSettingsAsync(target, previous, options, CancellationToken.None);
             settingsRestored = true;
-            var dataRows = await FinishLoadAsync(target, plan, options, cancellationToken);
+            var dataRows = await FinishLoadAsync(target, plan, options, dataTableWasEmpty, cancellationToken);
             if (outcome is not null)
             {
                 outcome.DataRows = dataRows;
@@ -737,10 +780,28 @@ internal sealed class StagingCopyRunner(
     }
 
     private async Task<long> FinishLoadAsync(
-        ArchiveCopyTarget target, ArchiveCopyPlan plan, ArchiveCopyOptions options, CancellationToken cancellationToken)
+        ArchiveCopyTarget target, ArchiveCopyPlan plan, ArchiveCopyOptions options, bool dataTableWasEmpty,
+        CancellationToken cancellationToken)
     {
         await client.ExecuteStatementAsync(tenantId, CopyStatement.Plain($"REFRESH TABLE {target.QualifiedTable}"),
             options.CommandTimeout, cancellationToken);
+
+        if (dataTableWasEmpty && await FillColumnDefaultsAsync(target, plan, options, cancellationToken) > 0)
+        {
+            try
+            {
+                await client.ExecuteStatementAsync(tenantId,
+                    CopyStatement.Plain($"REFRESH TABLE {target.QualifiedTable}"), options.CommandTimeout,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (IsStatementFailure(ex))
+            {
+                // Best effort like the fill: the rows are loaded, the table's own refresh interval makes the filled
+                // values visible a little later.
+                logger.LogWarning("Archive {ArchiveRtId} of tenant {TenantId}: the refresh after the column-default fill " +
+                                  "failed ({Reason}).", target.ArchiveRtId, tenantId, ex.Message);
+            }
+        }
 
         if (options.OptimizeAfterLoad)
         {
@@ -808,6 +869,97 @@ internal sealed class StagingCopyRunner(
     /// <summary>The failures of a statement that end one slice (a cancellation is not one of them).</summary>
     private static bool IsStatementFailure(Exception ex)
         => ex is StreamDataCopyStatementException or StreamDataStatementTimeoutException;
+
+    /// <summary>
+    ///     A dump that names its columns (it leaves a Hidden column or a leftover of a computed column out)
+    ///     writes a NULL as an explicit <c>null</c>, which <c>COPY FROM</c> keeps, where a whole-row dump leaves it out and
+    ///     the load gives the column its DEFAULT (<c>rtcreationdatetime</c>, <c>rtchangeddatetime</c>, <c>was_updated</c>).
+    ///     After a load into an empty table every NULL of a column with a DEFAULT is set to that default,
+    ///     so both dump forms restore the same rows. The defaults are read from the table itself (nullable columns only: a
+    ///     NOT NULL column cannot hold a NULL). The UPDATE runs per data slice of the plan (its time range), so each statement
+    ///     covers no more rows than the slice's COPY did within the same timeout. The data is complete before the fill, so a
+    ///     statement that fails only leaves NULLs (logged as WARN; reads are null-safe) and never fails the load. Returns
+    ///     the rows changed.
+    /// </summary>
+    private async Task<long> FillColumnDefaultsAsync(
+        ArchiveCopyTarget target, ArchiveCopyPlan plan, ArchiveCopyOptions options, CancellationToken cancellationToken)
+    {
+        CrateStatementResult columns;
+        try
+        {
+            columns = await client.ExecuteStatementAsync(tenantId, CopyStatement.Plain(
+                "SELECT column_name, column_default FROM information_schema.columns " +
+                $"WHERE table_schema = {CopyStatement.Literal(target.Schema)} " +
+                $"AND table_name = {CopyStatement.Literal(target.TableName)} AND column_default IS NOT NULL " +
+                "AND is_nullable ORDER BY ordinal_position", returnsRows: true), options.CommandTimeout, cancellationToken);
+        }
+        catch (Exception ex) when (IsStatementFailure(ex))
+        {
+            logger.LogWarning(
+                "Archive {ArchiveRtId} of tenant {TenantId}: the columns with a default could not be read ({Reason}); " +
+                "restored NULLs are not set to the column default (the data is complete).",
+                target.ArchiveRtId, tenantId, ex.Message);
+            return 0;
+        }
+
+        var slices = plan.Slices.Where(s => s.Table == ArchiveCopyTable.Data && s.FromUtc != null && s.ToUtc != null)
+            .ToList();
+        var time = CopyStatement.Identifier(target.TimeColumn);
+        long changed = 0;
+        foreach (var row in columns.Rows)
+        {
+            var name = Text(row, "column_name");
+            var column = CopyStatement.Identifier(name);
+            long nulls;
+            try
+            {
+                nulls = await CountAsync($"SELECT COUNT(*) FROM {target.QualifiedTable} WHERE {column} IS NULL", options,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (IsStatementFailure(ex))
+            {
+                logger.LogWarning(
+                    "Archive {ArchiveRtId} of tenant {TenantId}: the NULLs of column {Column} could not be counted " +
+                    "({Reason}); they are not set to the column default (the data is complete).",
+                    target.ArchiveRtId, tenantId, name, ex.Message);
+                continue;
+            }
+
+            if (nulls == 0)
+            {
+                continue;
+            }
+
+            long columnChanged = 0;
+            foreach (var slice in slices)
+            {
+                try
+                {
+                    // The default expression comes from CrateDB's own table definition (information_schema), not the dump.
+                    var result = await client.ExecuteStatementAsync(tenantId, CopyStatement.Plain(
+                            $"UPDATE {target.QualifiedTable} SET {column} = {Text(row, "column_default")} " +
+                            $"WHERE {column} IS NULL AND {time} >= {CopyStatement.Literal(CopyStatement.FormatTs(slice.FromUtc!.Value))} " +
+                            $"AND {time} < {CopyStatement.Literal(CopyStatement.FormatTs(slice.ToUtc!.Value))}"),
+                        options.CommandTimeout, cancellationToken);
+                    columnChanged += result.AffectedRows;
+                }
+                catch (Exception ex) when (IsStatementFailure(ex))
+                {
+                    logger.LogWarning(
+                        "Archive {ArchiveRtId} of tenant {TenantId}: the NULLs of column {Column} in slice {Slice} could not " +
+                        "be set to the column default ({Reason}); they stay NULL (the data is complete).",
+                        target.ArchiveRtId, tenantId, name, slice.Key, ex.Message);
+                }
+            }
+
+            logger.LogInformation(
+                "Archive {ArchiveRtId} of tenant {TenantId}: {Nulls} restored rows held NULL in column {Column}, which has a " +
+                "default; {Rows} set to the default.", target.ArchiveRtId, tenantId, nulls, name, columnChanged);
+            changed += columnChanged;
+        }
+
+        return changed;
+    }
 
     private async Task<long> CountAsync(string sql, ArchiveCopyOptions options, CancellationToken cancellationToken)
     {

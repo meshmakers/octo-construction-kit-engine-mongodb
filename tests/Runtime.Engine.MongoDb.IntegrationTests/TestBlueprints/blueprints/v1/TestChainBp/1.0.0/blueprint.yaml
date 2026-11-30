@@ -1,0 +1,6 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: TestChainBp-1.0.0
+description: AB#10065 - declares only ChainTop, whose CK model needs the Test model (a transitive dependency)
+ckModelDependencies:
+  - System-[2.0,3.0)
+  - ChainTop-[1.0,2.0)

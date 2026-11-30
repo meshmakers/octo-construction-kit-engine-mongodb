@@ -311,6 +311,96 @@ public class StagingCopyRunnerTests
     }
 
     [Fact]
+    public async Task CopyFrom_IntoAnEmptyTable_SetsTheNullsOfAColumnWithADefaultToItsDefault()
+    {
+        // A dump with a column list writes explicit nulls that COPY FROM keeps; the load gives them the default.
+        var plan = await Dumped();
+        _crate.ColumnDefaults["rtcreationdatetime"] = "_cast(current_timestamp(3), 'timestamp with time zone')";
+        _crate.ColumnDefaults["was_updated"] = "false";
+        _crate.TargetNulls["rtcreationdatetime"] = 4;
+
+        await Collect(Runner().CopyFromAsync(RestoreTarget, plan, Location, Small, Ct));
+
+        // One UPDATE per data slice, each bounded by the slice's time range like its COPY.
+        var dataSlices = plan.Slices.Where(s => s.Table == ArchiveCopyTable.Data).ToList();
+        var updates = _crate.Executed.Where(s => s.StartsWith("UPDATE", StringComparison.Ordinal)).ToList();
+        Assert.Equal(dataSlices.Count, updates.Count);
+        var first = dataSlices[0];
+        Assert.Equal($"UPDATE {RestoreTarget.QualifiedTable} SET \"rtcreationdatetime\" = " +
+                     "_cast(current_timestamp(3), 'timestamp with time zone') WHERE \"rtcreationdatetime\" IS NULL " +
+                     $"AND \"{RestoreTarget.TimeColumn}\" >= '{CopyStatement.FormatTs(first.FromUtc!.Value)}' " +
+                     $"AND \"{RestoreTarget.TimeColumn}\" < '{CopyStatement.FormatTs(first.ToUtc!.Value)}'", updates[0]);
+        Assert.DoesNotContain(updates, u => u.Contains("was_updated", StringComparison.Ordinal)); // no NULLs there
+        // The fill runs after the data is loaded and refreshed, and the table is refreshed again before it is counted.
+        var executed = _crate.Executed;
+        var updateIndex = executed.IndexOf(updates[0]);
+        Assert.Contains(executed.Take(updateIndex), s => s.StartsWith("COPY", StringComparison.Ordinal));
+        Assert.Contains(executed.Skip(updateIndex), s => s.StartsWith("REFRESH TABLE", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("UPDATE")]
+    [InlineData("column_default")]
+    [InlineData("IS NULL")]
+    [InlineData("REFRESH")]
+    public async Task CopyFrom_AFillStatementThatFails_LeavesTheNulls_AndTheLoadSucceeds(string failing)
+    {
+        var plan = await Dumped();
+        _crate.ColumnDefaults["rtcreationdatetime"] = "current_timestamp(3)";
+        _crate.TargetNulls["rtcreationdatetime"] = 4;
+        var filled = false;
+        var refreshFailed = false;
+        var faulted = false;
+        _crate.Fault = statement =>
+        {
+            var sql = statement.Reveal();
+            // "REFRESH": only the refresh after a successful fill, not the refresh of the load itself.
+            var isFill = sql.StartsWith("UPDATE", StringComparison.Ordinal) ||
+                         sql.Contains("column_default", StringComparison.Ordinal) ||
+                         sql.Contains(" IS NULL", StringComparison.Ordinal) ||
+                         (filled && !refreshFailed && sql.StartsWith("REFRESH", StringComparison.Ordinal));
+            filled |= sql.StartsWith("UPDATE", StringComparison.Ordinal);
+            refreshFailed |= isFill && failing == "REFRESH" && sql.StartsWith("REFRESH", StringComparison.Ordinal);
+            if (isFill && sql.Contains(failing, StringComparison.Ordinal))
+            {
+                faulted = true;
+                throw new StreamDataCopyStatementException("UPDATE t", "XX000", "statement failed (test)");
+            }
+        };
+
+        var results = await Collect(Runner().CopyFromAsync(RestoreTarget, plan, Location, Small, Ct));
+
+        Assert.True(faulted, $"the '{failing}' statement of the fill must have been sent and failed");
+        Assert.NotEmpty(results);
+        Assert.All(results, r => Assert.True(r.IsSuccess, r.Message));
+    }
+
+    [Fact]
+    public async Task CopyFrom_IntoATableThatHeldRows_LeavesEveryNullAlone()
+    {
+        var plan = await Dumped();
+        _crate.TargetRows.Add(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc)); // a row this load did not write
+        _crate.ColumnDefaults["rtcreationdatetime"] = "current_timestamp(3)";
+        _crate.TargetNulls["rtcreationdatetime"] = 1;
+
+        await Collect(Runner().CopyFromAsync(RestoreTarget, plan, Location, Small, Ct));
+
+        Assert.DoesNotContain(_crate.Executed, s => s.StartsWith("UPDATE", StringComparison.Ordinal));
+        Assert.DoesNotContain(_crate.Executed, s => s.Contains("column_default", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CopyFrom_WithoutNulls_SendsNoUpdate()
+    {
+        var plan = await Dumped();
+        _crate.ColumnDefaults["rtcreationdatetime"] = "current_timestamp(3)";
+
+        await Collect(Runner().CopyFromAsync(RestoreTarget, plan, Location, Small, Ct));
+
+        Assert.DoesNotContain(_crate.Executed, s => s.StartsWith("UPDATE", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task CopyFrom_ADumpedColumnTheTableLacks_StopsBeforeLoadingAndChangesNothing()
     {
         var plan = await Dumped();
@@ -389,8 +479,59 @@ public class StagingCopyRunnerTests
         Assert.Equal(["timestamp", "rtid", "value", "note"],
             plan.Tables.Single(t => t.Table == ArchiveCopyTable.Data).Columns.Select(c => c.Name));
         Assert.Equal(17, plan.TotalRows);
-        Assert.Equal(["timestamp", "rtid", "value", "note"], StagingCopyRunner.DumpedColumns(target, plan));
-        Assert.Null(StagingCopyRunner.DumpedColumns(SourceTarget, plan));
+        var table = await Runner().DescribeAsync(target, ArchiveCopyTable.Data, Small, Ct);
+        Assert.Equal(["timestamp", "rtid", "value", "note"], StagingCopyRunner.DumpedColumns(target, plan, table.Columns));
+        Assert.Equal(["timestamp", "rtid", "value", "note"], StagingCopyRunner.DumpedColumns(target, plan, null));
+        Assert.Null(StagingCopyRunner.DumpedColumns(SourceTarget, plan, table.Columns));
+    }
+
+    [Fact]
+    public async Task CopyTo_AnOwnedTableWithoutLeftovers_DumpsTheWholeRow_SoTheLoadAppliesColumnDefaults()
+    {
+        // AB#9932: a column list writes a NULL as an explicit null that COPY FROM keeps; the whole row leaves it out and
+        // the load gives the column its DEFAULT (rtcreationdatetime, was_updated; AB#5490, AB#6647).
+        WithData();
+        _crate.ColumnTypes["value"] = "double precision";
+        var target = SourceTarget with
+        {
+            Ownership = new ArchiveColumnOwnership(["timestamp", "rtid", "value"], [], new HashSet<string> { "value" })
+        };
+        var runner = Runner();
+        var plan = await runner.PlanAsync(target, Small, Ct);
+
+        var results = await Collect(runner.CopyToAsync(target, plan, Location, Small, Ct));
+
+        Assert.All(results, r => Assert.True(r.IsSuccess));
+        var copies = _crate.Executed.Where(s => s.StartsWith("COPY", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(copies);
+        Assert.All(copies, c => Assert.DoesNotContain("json_object", c));
+        Assert.All(copies, c => Assert.StartsWith($"COPY {target.QualifiedTable} WHERE", c));
+    }
+
+    [Fact]
+    public async Task CopyTo_AnOwnedTableWithLeftovers_NamesTheColumnsItCopies()
+    {
+        // AB#9837 stays: the leftovers of computed columns are left out, so the dump names the columns it copies.
+        WithData();
+        _crate.SourceColumns = ["timestamp", "rtid", "value", "tripled", "doubled__v1"];
+        _crate.ColumnTypes["value"] = "double precision";
+        _crate.ColumnTypes["tripled"] = "double precision";
+        _crate.ColumnTypes["doubled__v1"] = "double precision";
+        var target = SourceTarget with
+        {
+            Ownership = new ArchiveColumnOwnership(["timestamp", "rtid", "value"], [], new HashSet<string> { "value" })
+        };
+        var runner = Runner();
+        var plan = await runner.PlanAsync(target, Small, Ct);
+
+        var results = await Collect(runner.CopyToAsync(target, plan, Location, Small, Ct));
+
+        Assert.All(results, r => Assert.True(r.IsSuccess));
+        var copies = _crate.Executed.Where(s => s.StartsWith("COPY", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(copies);
+        Assert.All(copies, c => Assert.StartsWith($"COPY {target.QualifiedTable} (\"timestamp\", \"rtid\", \"value\") WHERE", c));
+        Assert.All(copies, c => Assert.Contains("json_object", c));
+        Assert.All(copies, c => Assert.DoesNotContain("tripled", c));
     }
 
     [Fact]
