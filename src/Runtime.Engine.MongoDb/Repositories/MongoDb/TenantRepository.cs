@@ -1872,6 +1872,14 @@ internal class TenantRepository(
     private async Task RemoveActiveCopiesStoredUnderNewIdAsync(IOctoSession session, string field, string oldValue,
         string newValue)
     {
+        // Both values are normalized (SemanticVersionedFullName, so "Model/Role-1" and "Model/Role" are equal). A rewrite
+        // to the same id changes nothing; without this guard both queries below would select the same documents and
+        // every active association with that id would be deleted.
+        if (string.Equals(oldValue, newValue, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         string[] keyFields = ["originRtId", "originCkTypeId", "associationRoleId", "targetRtId", "targetCkTypeId"];
         var otherFields = keyFields.Where(k => k != field).ToArray();
         var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;

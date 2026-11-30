@@ -144,7 +144,10 @@ sure no copy is written again.
 - **Bulk import** (`BulkImportAsync`): a stored active association is skipped with both strategies - `InsertOnly`
   inserted every edge before and so stored copies - and an import that names an association twice writes it once. Only
   active copies count as stored, like the index: the archived edges of an archived entity do not block the edges of its
-  re-import (they were skipped by `Upsert` before).
+  re-import (they were skipped by `Upsert` before). The existence lookup runs in chunks of 1000 incoming associations
+  (one `$or` clause each), so a large import stays below MongoDB's 16 MiB command limit.
+- The full index update checks for duplicates with a count-only scan (no document ids are loaded) while it holds the
+  tenant's index update lock; only the deduplication loads the ids of the surplus copies.
 - An index under this name with another definition (key, `unique`, partial filter) is rebuilt with a warning. Known
   limit: it is dropped before the new one is built (MongoDB cannot rename an index); if a writer stores a second copy in
   between, the build fails and the tenant has no unique index until the deduplication or the next index update. Only an
@@ -153,13 +156,15 @@ sure no copy is written again.
   or role ids of associations (`UpdateAssociationCkTypeIdsForMigrationAsync`, `UpdateAssociationRoleIdsForMigrationAsync`)
   it deletes each active old-version copy whose association is already stored under the new id, and logs the number per
   tenant and field (warning `CK migration of tenant ...`). Without that the rewrite would store the association twice
-  and fail on the unique index.
+  and fail on the unique index. A rewrite to the same id (both ids are compared normalized, so `Model/Role-1` and
+  `Model/Role` are equal) changes and deletes nothing.
 - Tests: `AssociationDuplicateTests` (delete of a duplicated association, create of it, a batch naming it twice, an
   InsertOnly import naming it twice), `AssociationUniqueIndexTests` (index shape and filter, a second active copy
   rejected and an archived one accepted, the index kept by a second update, skipped with a warning while duplicates
   exist, the deduplication with dry run and its second run keeping the oldest copy, archived copies left alone, an index
   with another definition rebuilt, InsertOnly of a stored edge and of an edge whose only copy is archived, a role id
-  and a ck type id migration of an edge already stored under the new id).
+  and a ck type id migration of an edge already stored under the new id, a migration to the same id removing
+  nothing, an InsertOnly import of more associations than one lookup chunk).
 
 ## Atomic update of one RecordArray item
 

@@ -13,7 +13,9 @@
   association named twice in one import once; only active copies count as stored, so the archived edges of an
   archived entity no longer block the edges of its re-import (also with Upsert). A CK model migration that rewrites
   association role or ck type ids first removes the old-version copy of an association already stored under the new
-  id (logged per tenant and field), so it cannot fail on the index. Needs the engine fix of the same work item (a delete removes every copy).
+  id (logged per tenant and field), so it cannot fail on the index; a rewrite to the same normalized id deletes
+  nothing. The import's existence lookup runs in chunks of 1000 (16 MiB command limit), and the index update counts
+  duplicates without loading document ids. Needs the engine fix of the same work item (a delete removes every copy).
   No CK model change; data changes only through the explicit deduplication and, in a CK model migration, the removal
   of old-version twins of an edge already stored under the new id. Tests: `AssociationDuplicateTests`,
   `AssociationUniqueIndexTests`; docs: `docs/runtime-write-semantics.md`.

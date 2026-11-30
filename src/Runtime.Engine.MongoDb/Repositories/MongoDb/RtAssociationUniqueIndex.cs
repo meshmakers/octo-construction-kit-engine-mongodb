@@ -90,10 +90,11 @@ internal static class RtAssociationUniqueIndex
             return RtAssociationUniqueIndexState.Present;
         }
 
-        var groups = await FindDuplicateGroupsAsync(collection, cancellationToken);
-        if (groups.Count > 0)
+        // Count-only scan: it runs under the tenant's index update lock, so it pushes no document ids.
+        var (groupCount, surplusCount) = await CountDuplicatesAsync(collection, cancellationToken);
+        if (groupCount > 0)
         {
-            LogSkipped(logger, tenantId, groups);
+            LogSkipped(logger, tenantId, groupCount, surplusCount);
             return RtAssociationUniqueIndexState.SkippedDuplicates;
         }
 
@@ -196,21 +197,46 @@ internal static class RtAssociationUniqueIndex
         return RtAssociationUniqueIndexState.Created;
     }
 
-    private static void LogSkipped(ILogger logger, string tenantId, IReadOnlyList<DuplicateGroup> groups)
+    private static void LogSkipped(ILogger logger, string tenantId, long groupCount, long surplusCount)
     {
         logger.LogWarning(
             "Unique association index '{IndexName}' not built in tenant '{TenantId}': {GroupCount} association(s) are " +
             "stored more than once ({SurplusCount} surplus document(s)); a delete removes every copy, run the " +
             "association deduplication of the tenant to build the index",
-            IndexName, tenantId, groups.Count, groups.Sum(g => g.SurplusIds.Count));
+            IndexName, tenantId, groupCount, surplusCount);
     }
 
-    private static async Task<IReadOnlyList<DuplicateGroup>> FindDuplicateGroupsAsync(
+    /// <summary>
+    ///     The number of associations stored more than once and of their surplus documents, without loading any
+    ///     document id (the index update runs this under its lock; the deduplication loads the ids).
+    /// </summary>
+    private static async Task<(long GroupCount, long SurplusCount)> CountDuplicatesAsync(
         IMongoCollection<RtAssociation> collection, CancellationToken cancellationToken)
     {
-        var match = new BsonDocument("$match",
-            new BsonDocument(RtStateField, new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 })));
-        var group = new BsonDocument("$group", new BsonDocument
+        var pipeline = PipelineDefinition<RtAssociation, BsonDocument>.Create(
+            ActiveMatch(), KeyGroup(new BsonDocument()), OnlyDuplicates(),
+            new BsonDocument("$group", new BsonDocument
+            {
+                { "_id", BsonNull.Value },
+                { "groups", new BsonDocument("$sum", 1) },
+                { "surplus", new BsonDocument("$sum", new BsonDocument("$subtract", new BsonArray { "$count", 1 })) }
+            }));
+        var cursor = await collection.AggregateAsync(pipeline, new AggregateOptions { AllowDiskUse = true },
+            cancellationToken);
+        var totals = await cursor.FirstOrDefaultAsync(cancellationToken);
+        return totals == null ? (0, 0) : (totals["groups"].ToInt64(), totals["surplus"].ToInt64());
+    }
+
+    private static BsonDocument ActiveMatch() => new("$match",
+        new BsonDocument(RtStateField, new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 })));
+
+    private static BsonDocument OnlyDuplicates() =>
+        new("$match", new BsonDocument("count", new BsonDocument("$gt", 1)));
+
+    /// <summary>A $group by the association key that counts the documents, plus <paramref name="accumulators" />.</summary>
+    private static BsonDocument KeyGroup(BsonDocument accumulators)
+    {
+        var group = new BsonDocument
         {
             {
                 "_id", new BsonDocument
@@ -222,13 +248,22 @@ internal static class RtAssociationUniqueIndex
                     { TargetCkTypeId, "$" + TargetCkTypeId }
                 }
             },
-            { "ids", new BsonDocument("$push", "$_id") },
-            { "keep", new BsonDocument("$min", "$_id") },
             { "count", new BsonDocument("$sum", 1) }
-        });
-        var onlyDuplicates = new BsonDocument("$match", new BsonDocument("count", new BsonDocument("$gt", 1)));
+        };
+        group.AddRange(accumulators);
+        return new BsonDocument("$group", group);
+    }
 
-        var pipeline = PipelineDefinition<RtAssociation, BsonDocument>.Create(match, group, onlyDuplicates);
+    private static async Task<IReadOnlyList<DuplicateGroup>> FindDuplicateGroupsAsync(
+        IMongoCollection<RtAssociation> collection, CancellationToken cancellationToken)
+    {
+        var pipeline = PipelineDefinition<RtAssociation, BsonDocument>.Create(ActiveMatch(),
+            KeyGroup(new BsonDocument
+            {
+                { "ids", new BsonDocument("$push", "$_id") },
+                { "keep", new BsonDocument("$min", "$_id") }
+            }),
+            OnlyDuplicates());
         var cursor = await collection.AggregateAsync(pipeline, new AggregateOptions { AllowDiskUse = true },
             cancellationToken);
         var result = new List<DuplicateGroup>();

@@ -182,8 +182,13 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         Assert.Equal(RtAssociationUniqueIndex.KeyDocument, index["key"].AsBsonDocument);
     }
 
-    [Fact]
-    public async Task InsertOnlyBulkImport_OfAnAssociationWhoseOnlyCopyIsArchived_StoresAnActiveCopy()
+    [Theory]
+    [InlineData(BulkInsertStrategies.InsertOnly)]
+    // Upsert behaves the same: the archived copy stays next to the new active one. That an archive / re-import cycle
+    // leaves one more archived copy each time is the known limitation tracked as AB#10166.
+    [InlineData(BulkInsertStrategies.Upsert)]
+    public async Task BulkImport_OfAnAssociationWhoseOnlyCopyIsArchived_StoresAnActiveCopy(
+        BulkInsertStrategies strategy)
     {
         var (repository, origin, target) = await SeedReferenceAsync();
         await AssociationRawMongo.SetStateAsync(fixture, origin, target, ReferencesRoleId, (int)RtState.Archived);
@@ -193,7 +198,7 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
             session.StartTransaction();
             var edge = repository.CreateTransientRtAssociation(origin, ReferencesRoleId, target);
             await repository.BulkRtAssociationsAsync(session, [edge],
-                new BulkOperationOptions { InsertStrategy = BulkInsertStrategies.InsertOnly });
+                new BulkOperationOptions { InsertStrategy = strategy });
             await session.CommitTransactionAsync();
         }
 
@@ -263,6 +268,64 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         }
 
         Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+    }
+
+    [Fact]
+    public async Task InsertOnlyBulkImport_OfMoreAssociationsThanOneLookupChunk_StoresEachOnce()
+    {
+        // The existence lookup runs in chunks of 1000 (MongoDbDataSourceCollection.AssociationLookupChunkSize). The
+        // stored edge is named last, so only the second chunk can find it.
+        var (repository, origin, target) = await SeedReferenceAsync();
+        const int newEdges = 1000;
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var edges = Enumerable.Range(0, newEdges)
+                .Select(_ => repository.CreateTransientRtAssociation(origin, ReferencesRoleId,
+                    new RtEntityId(TestCkIds.RtCkCustomerTypeId, OctoObjectId.GenerateNewId())))
+                .Append(repository.CreateTransientRtAssociation(origin, ReferencesRoleId, target))
+                .ToList();
+            await repository.BulkRtAssociationsAsync(session, edges,
+                new BulkOperationOptions { InsertStrategy = BulkInsertStrategies.InsertOnly });
+            await session.CommitTransactionAsync();
+        }
+
+        Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+        Assert.Equal(newEdges + 1, await AssociationRawMongo.CountAllAsync(fixture));
+    }
+
+    [Fact]
+    public async Task RoleIdMigration_ToTheSameRoleId_RemovesNothing()
+    {
+        var (repository, origin, target) = await SeedReferenceAsync();
+        await UpdateIndexesAsync();
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.UpdateAssociationRoleIdsForMigrationAsync(session, ReferencesRoleId, ReferencesRoleId);
+            await session.CommitTransactionAsync();
+        }
+
+        Assert.Equal(1, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
+    }
+
+    [Fact]
+    public async Task CkTypeIdMigration_ToTheSameTypeId_RemovesNothing()
+    {
+        var (repository, origin, target) = await SeedReferenceAsync();
+        await UpdateIndexesAsync();
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.UpdateAssociationCkTypeIdsForMigrationAsync(session, TestCkIds.RtCkCustomerTypeId,
+                TestCkIds.RtCkCustomerTypeId);
+            await session.CommitTransactionAsync();
+        }
+
+        Assert.Equal(1, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
     }
 
     private async Task<RtAssociationDeduplicationResult> DeduplicateAsync(bool dryRun)

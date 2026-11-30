@@ -1120,15 +1120,17 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                     Builders<TDocument>.Filter.And(
                         Builders<TDocument>.Filter.BuildAssociationFilter(association))).ToList();
 
-                if (filterConditions.Any())
+                // Only active copies count as stored, like the unique association index: the archived edges of
+                // an archived entity must not block the edges of its re-import. The lookup runs in bounded chunks:
+                // one $or clause per incoming association in a single query would exceed MongoDB's 16 MiB command
+                // limit on a large import and fail it before any write.
+                foreach (var chunk in filterConditions.Chunk(AssociationLookupChunkSize))
                 {
-                    // Only active copies count as stored, like the unique association index: the archived edges of
-                    // an archived entity must not block the edges of its re-import.
                     var combinedFilter = Builders<TDocument>.Filter.And(
-                        Builders<TDocument>.Filter.Or(filterConditions), ActiveStateFilter());
-                    existingAssociations = (await _documentCollection
+                        Builders<TDocument>.Filter.Or(chunk), ActiveStateFilter());
+                    existingAssociations.AddRange((await _documentCollection
                             .Find(((IOctoSessionInternal)session).SessionHandle, combinedFilter).ToListAsync())
-                        .OfType<RtAssociation>().ToList();
+                        .OfType<RtAssociation>());
                 }
             }
 
@@ -1206,6 +1208,9 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             throw OperationFailedException.BulkImportError(e);
         }
     }
+
+    /// <summary>Incoming associations per existence lookup of a bulk import (one $or clause each, bounded command size).</summary>
+    internal const int AssociationLookupChunkSize = 1000;
 
     private const string RtStateField = "rtState";
 
