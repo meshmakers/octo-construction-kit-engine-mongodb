@@ -484,6 +484,21 @@ public interface ITenantContext
     Task UpgradeTiebreakIndexesAsync(IOctoAdminSession adminSession, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This tenant context does not support the tiebreak index upgrade.");
 
+    /// <summary>
+    ///     Removes the surplus copies of every association (origin, role, target) the tenant stores more than once and
+    ///     then builds the unique association index, so no writer can store a second copy again. The oldest document of
+    ///     each association is kept; only active documents count (archived ones are left alone). Logs the number of
+    ///     surplus documents per role and in total, never attribute values. With <paramref name="dryRun" /> it only
+    ///     counts and removes nothing. Idempotent: a second run finds nothing to remove. A normal index update never
+    ///     removes duplicates; it builds the index only in a tenant without them.
+    /// </summary>
+    /// <param name="adminSession">An admin session to perform the operation</param>
+    /// <param name="dryRun">Only count, remove nothing and build no index.</param>
+    /// <param name="cancellationToken">Stops between the delete batches.</param>
+    Task<RtAssociationDeduplicationResult> DeduplicateRtAssociationsAsync(IOctoAdminSession adminSession,
+        bool dryRun, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This tenant context does not support the association deduplication.");
+
     #endregion Database Maintenance
 
     #region Construction Kits

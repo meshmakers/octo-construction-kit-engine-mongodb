@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- AB#10148 Fix (security): an association is stored once. Unique index `RtAssociation_uniqueActiveEdge_1` on
+  (originRtId, originCkTypeId, associationRoleId, targetRtId, targetCkTypeId) of the active association documents
+  (partial filter `{rtState: {$in: [null, 0]}}`, like `UniqueNotDeleted`; archived copies are not indexed), so concurrent
+  writers and imports can no longer store a second copy that would keep a revoked role or permission effective. The
+  full index update builds it only in a tenant without duplicates; otherwise it logs a warning with tenant and counts and
+  deletes nothing. New explicit, idempotent `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)`: keeps
+  the oldest copy, logs surplus counts per role, then builds the index (default interface method, other implementations
+  throw `NotSupportedException`). `BulkImportAsync` skips stored associations with `InsertOnly` too and writes an
+  association named twice in one import once; only active copies count as stored, so the archived edges of an
+  archived entity no longer block the edges of its re-import (also with Upsert). A CK model migration that rewrites
+  association role or ck type ids first removes the old-version copy of an association already stored under the new
+  id (logged per tenant and field), so it cannot fail on the index; a rewrite to the same normalized id deletes
+  nothing. The import's existence lookup runs in chunks of 1000 (16 MiB command limit), and the index update counts
+  duplicates without loading document ids. Needs the engine fix of the same work item (a delete removes every copy).
+  No CK model change; data changes only through the explicit deduplication and, in a CK model migration, the removal
+  of old-version twins of an edge already stored under the new id. Tests: `AssociationDuplicateTests`,
+  `AssociationUniqueIndexTests`; docs: `docs/runtime-write-semantics.md`.
 - AB#9763 Fix: the gap report (second review of #292) reads a number whose `{yyyy}` and `{yy}` show two different
   years as irregular instead of skipping it as one of another fiscal year; locates the year between a repeated
   counter (`{counter}{yyyy}{counter}`); reads the documents of the duplicate values in batches of at most 10,000 per
