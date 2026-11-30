@@ -6,8 +6,9 @@ applies_to: src/Runtime.Engine.MongoDb/Repositories/Entities/**, src/Runtime.Con
 ### CkType.ownerAttributePath Round-Trip + OwnedOnly Owner Attribute
 
 `CkTypeDto.OwnerAttributePath` (the CK-model-declared owner attribute for owned-only data
-permissions — a top-level String attribute compared against the caller's subject id instead of the
-server-stamped `rtCreatedBy`) follows the same three-place Mongo round-trip rule as
+permissions — a String attribute, or a StringArray attribute holding an owner set, reached through
+single-valued records and compared against the caller's subject id instead of the server-stamped
+`rtCreatedBy`) follows the same three-place Mongo round-trip rule as
 `isRuntimeState` below: the `CkType` persistence entity declares the property, the import mapping
 (`ExecuteImport` → `new CkType {...}`) and the read-back mapping (`TryLookupCkModelAsync`) both
 copy it. Inheritance (nearest declared name wins along `derivedFromCkTypeId`) is resolved when the
@@ -22,10 +23,15 @@ Consumers in this layer:
   (`RtAttributeDictionarySerializer` — no `.value` wrapper) and each Record hop nests another
   `attributes` document (`Owner.UserId` → `attributes.owner.attributes.userId`, mirroring
   `MongoDbAttributePathResolver`). The CK compiler guarantees the shape: single-valued Record
-  segments (RecordArray rejected) with a String terminal. Types without a declaration stay on the
+  segments (RecordArray rejected) with a String or StringArray terminal. For a StringArray terminal
+  (an owner set) the same equality matches when any element of the stored array is the subject; the
+  renderer does not know the declared shape, so a value only a full-scope or system writer can store
+  (a list under a String owner, a list with a `null` element) is matched for its string elements while
+  the engine's by-id paths own nothing for it (engine `docs/data-permissions.md`, "Known limitation").
+  Pinned by `OwnerSetEnforcementTests` (`TestOwnerSet` model). Types without a declaration stay on the
   `rtCreatedBy` Eq-branch.
 - `MongoDbRepositoryDataSource.AnalyseIndex` synthesizes an implicit ascending index on the owner
-  attribute at the declaring type (appended after declared indexes so their uniqueIndexNumber-based
+  attribute at the declaring type (a multikey index when the owner attribute is a StringArray) (appended after declared indexes so their uniqueIndexNumber-based
   names stay stable; `PrepareAndCreateIndex` prepends `ckTypeId`/appends `rtState` as usual).
 - End-to-end enforcement (read filter, write-guard ownership via the attribute, inheritance to
   derived types) is pinned by `DataPermissionEnforcementTests.OwnerAttribute_ReplacesCreatedByForOwnedOnly`

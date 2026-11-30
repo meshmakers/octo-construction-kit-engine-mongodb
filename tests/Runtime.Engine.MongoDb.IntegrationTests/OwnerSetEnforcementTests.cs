@@ -14,7 +14,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
-///     AB#9436 against real MongoDB: TestOwnerSet/CaseFile (own test model, so the shared Test model keeps its
+///     Against real MongoDB: TestOwnerSet/CaseFile (own test model, so the shared Test model keeps its
 ///     minEngineVersion) declares the StringArray OwnerUserIds as its owner attribute, so a
 ///     case file is owned by every subject in the list. The read filter (one equality on the array field, which MongoDB
 ///     matches when any element equals the subject) serves queries by type, by id, counts and navigation, which every read
@@ -204,6 +204,7 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         try
         {
             await ApplyAsync(repository, T2, Update(shared, ("Name", "renamed by co-owner")));
+            Assert.Equal("renamed by co-owner", (await StoredAsync(repository, shared)).GetAttributeValueOrDefault("Name"));
 
             var addT3 = await RefusalAsync(() =>
                 ApplyAsync(repository, T1, Update(shared, ("OwnerUserIds", Owners(T1, T2, T3)))));
@@ -217,6 +218,9 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
 
             // Same list, other order: no change of the owner set, accepted.
             await ApplyAsync(repository, T1, Update(shared, ("OwnerUserIds", Owners(T2, T1))));
+            var stored = await StoredAsync(repository, shared);
+            Assert.Equal(Owners(T1, T2), StoredOwners(stored));
+            Assert.Equal("renamed by co-owner", stored.GetAttributeValueOrDefault("Name"));
 
             Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T2));
             Assert.Empty(await VisibleAsync(repository, T3));
@@ -361,7 +365,23 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         var operationResult = new OperationResult();
         await repository.ApplyChangesAsync(session, [change], [], operationResult);
         await session.CommitTransactionAsync();
+        // An accepted change must have been applied, not only passed with a message (refusals throw above).
+        Assert.False(operationResult.HasErrors);
     }
+
+    private static async Task<RtEntity> StoredAsync(ITenantRepository repository, OctoObjectId rtId)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var result = await repository.GetRtEntitiesByIdAsync(session, CaseFileType, [rtId],
+            RtEntityQueryOptions.Create());
+        await session.CommitTransactionAsync();
+        return Assert.Single(result.Items);
+    }
+
+    private static List<string> StoredOwners(RtEntity entity) =>
+        ((IEnumerable<object?>)entity.GetAttributeValueOrDefault("OwnerUserIds")!).OfType<string>()
+        .OrderBy(o => o, StringComparer.Ordinal).ToList();
 
     private static async Task<string> RefusalAsync(Func<Task> write)
     {

@@ -1,6 +1,6 @@
 "$schema": "https://schemas.meshmakers.cloud/construction-kit-elements.schema.json"
 types:
-# AB#9436: owned-only data permissions with a multi-valued owner attribute (owner set). A CaseFile (the Ordi patient)
+# Owned-only data permissions with a multi-valued owner attribute (owner set). A CaseFile (a clinic's patient)
 # is owned by every subject in OwnerUserIds; the list is derived from the TreatedBy links to TherapistAccount records by
 # a maintenance handler with service rights. Asserted by OwnerSetEnforcementTests.
 - typeId: CaseFile

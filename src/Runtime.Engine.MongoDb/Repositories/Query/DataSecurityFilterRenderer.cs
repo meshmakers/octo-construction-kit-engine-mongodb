@@ -97,7 +97,7 @@ internal static class DataSecurityFilterRenderer
     ///     attributes document, mirroring MongoDbAttributePathResolver ("Owner.UserId" →
     ///     "attributes.owner.attributes.userId"). CK compile-time validation guarantees the shape:
     ///     single-valued Record segments with a String terminal, or a StringArray terminal (an owner set,
-    ///     AB#9436), for which the equality matches when any element is the subject.
+    ///     ), for which the equality matches when any element is the subject.
     /// </summary>
     private static string ToMongoFieldPath(string ownerAttributePath)
     {
