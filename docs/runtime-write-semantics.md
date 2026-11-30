@@ -135,17 +135,27 @@ sure no copy is written again.
   built in tenant '<tenant>': <n> association(s) are stored more than once (<m> surplus document(s)); ...`. Search that
   text in the logs to find the tenants that need the deduplication.
 - **Deduplication** `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)` keeps the oldest document
-  (smallest `_id`) of every association stored more than once, deletes the other active copies by `_id` (only while they
+  (smallest `_id`; an ObjectId orders by second first) of every association stored more than once, deletes the other active copies by `_id` (only while they
   are still active), logs the surplus count per role and in total (ids and counts, no attribute values) and then builds
   the index. `dryRun: true` only counts. Idempotent: a second run removes nothing and reports the index as present. The
   result (`RtAssociationDeduplicationResult`) holds the counts per role and the index state. It runs only when an
   operator calls it for a tenant; no deployment and no index update deletes data.
-- **Bulk import** (`BulkImportAsync`): a stored association is skipped with both strategies - `InsertOnly` inserted every
-  edge before and so stored copies - and an import that names an association twice writes it once.
+- **Bulk import** (`BulkImportAsync`): a stored active association is skipped with both strategies - `InsertOnly`
+  inserted every edge before and so stored copies - and an import that names an association twice writes it once. Only
+  active copies count as stored, like the index: the archived edges of an archived entity do not block the edges of its
+  re-import (they were skipped by `Upsert` before).
+- An index under this name with another definition (key, `unique`, partial filter) is rebuilt with a warning.
+- **CK model migrations**: association ids are stored with their model version. Before a migration rewrites the ck type
+  or role ids of associations (`UpdateAssociationCkTypeIdsForMigrationAsync`, `UpdateAssociationRoleIdsForMigrationAsync`)
+  it deletes each active old-version copy whose association is already stored under the new id, and logs the number per
+  tenant and field (warning `CK migration of tenant ...`). Without that the rewrite would store the association twice
+  and fail on the unique index.
 - Tests: `AssociationDuplicateTests` (delete of a duplicated association, create of it, a batch naming it twice, an
   InsertOnly import naming it twice), `AssociationUniqueIndexTests` (index shape and filter, a second active copy
   rejected and an archived one accepted, the index kept by a second update, skipped with a warning while duplicates
-  exist, the deduplication with dry run and its second run, archived copies left alone, InsertOnly of a stored edge).
+  exist, the deduplication with dry run and its second run keeping the oldest copy, archived copies left alone, an index
+  with another definition rebuilt, InsertOnly of a stored edge and of an edge whose only copy is archived, a role id
+  and a ck type id migration of an edge already stored under the new id).
 
 ## Atomic update of one RecordArray item
 

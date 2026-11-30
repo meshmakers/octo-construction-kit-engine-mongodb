@@ -10,7 +10,10 @@
   deletes nothing. New explicit, idempotent `ITenantContext.DeduplicateRtAssociationsAsync(adminSession, dryRun)`: keeps
   the oldest copy, logs surplus counts per role, then builds the index (default interface method, other implementations
   throw `NotSupportedException`). `BulkImportAsync` skips stored associations with `InsertOnly` too and writes an
-  association named twice in one import once. Needs the engine fix of the same work item (a delete removes every copy).
+  association named twice in one import once; only active copies count as stored, so the archived edges of an
+  archived entity no longer block the edges of its re-import (also with Upsert). A CK model migration that rewrites
+  association role or ck type ids first removes the old-version copy of an association already stored under the new
+  id (logged per tenant and field), so it cannot fail on the index. Needs the engine fix of the same work item (a delete removes every copy).
   No CK model change; data change only through the explicit deduplication. Tests: `AssociationDuplicateTests`,
   `AssociationUniqueIndexTests`; docs: `docs/runtime-write-semantics.md`.
 - AB#9763 Fix: the gap report (second review of #292) reads a number whose `{yyyy}` and `{yy}` show two different

@@ -36,16 +36,46 @@ internal static class RtAssociationUniqueIndex
 
     /// <summary>The documents the index holds: active ones (no state or state 0).</summary>
     internal static FilterDefinition<RtAssociation> ActiveFilter =>
-        Builders<RtAssociation>.Filter.In(RtStateField, new int?[] { null, (int)RtState.Active });
+        new BsonDocumentFilterDefinition<RtAssociation>(PartialFilterDocument);
 
-    /// <summary>Whether the association collection has the index.</summary>
-    internal static async Task<bool> ExistsAsync(IMongoCollection<RtAssociation> collection,
+    /// <summary>The keys of the index, in order.</summary>
+    internal static BsonDocument KeyDocument => new()
+    {
+        { OriginRtId, 1 }, { OriginCkTypeId, 1 }, { AssociationRoleId, 1 }, { TargetRtId, 1 }, { TargetCkTypeId, 1 }
+    };
+
+    /// <summary>The partial filter of the index as the server stores it.</summary>
+    internal static BsonDocument PartialFilterDocument =>
+        new(RtStateField, new BsonDocument("$in", new BsonArray { BsonNull.Value, (int)RtState.Active }));
+
+    /// <summary>Whether the association collection has the index, and with this definition.</summary>
+    internal static async Task<IndexPresence> FindAsync(IMongoCollection<RtAssociation> collection,
         CancellationToken cancellationToken)
     {
         using var cursor = await collection.Indexes.ListAsync(cancellationToken);
         var indexes = await cursor.ToListAsync(cancellationToken);
-        return indexes.Any(i => string.Equals(i["name"].AsString, IndexName, StringComparison.OrdinalIgnoreCase));
+        var index = indexes.FirstOrDefault(i =>
+            string.Equals(i["name"].AsString, IndexName, StringComparison.OrdinalIgnoreCase));
+        if (index == null)
+        {
+            return IndexPresence.Missing;
+        }
+
+        var sameDefinition = index.TryGetValue("unique", out var unique) && unique.ToBoolean() &&
+                             index.TryGetValue("key", out var key) && SameKeys(key) &&
+                             index.TryGetValue("partialFilterExpression", out var filter) &&
+                             filter == PartialFilterDocument;
+        return sameDefinition ? IndexPresence.Matching : IndexPresence.OtherDefinition;
     }
+
+    /// <summary>Whether the association collection has the index with this definition.</summary>
+    internal static async Task<bool> ExistsAsync(IMongoCollection<RtAssociation> collection,
+        CancellationToken cancellationToken) =>
+        await FindAsync(collection, cancellationToken) == IndexPresence.Matching;
+
+    private static bool SameKeys(BsonValue key) =>
+        key is BsonDocument document && document.Names.SequenceEqual(KeyDocument.Names) &&
+        document.Values.All(v => v.IsNumeric && v.ToDouble() == 1);
 
     /// <summary>
     ///     Builds the index when it is missing and the tenant holds no duplicate active association. With duplicates
@@ -54,7 +84,8 @@ internal static class RtAssociationUniqueIndex
     internal static async Task<RtAssociationUniqueIndexState> EnsureAsync(IMongoCollection<RtAssociation> collection,
         string tenantId, ILogger logger, CancellationToken cancellationToken)
     {
-        if (await ExistsAsync(collection, cancellationToken))
+        var presence = await FindAsync(collection, cancellationToken);
+        if (presence == IndexPresence.Matching)
         {
             return RtAssociationUniqueIndexState.Present;
         }
@@ -66,13 +97,22 @@ internal static class RtAssociationUniqueIndex
             return RtAssociationUniqueIndexState.SkippedDuplicates;
         }
 
+        if (presence == IndexPresence.OtherDefinition)
+        {
+            // Only this code builds an index under this name; another definition is left from an earlier build of it.
+            logger.LogWarning(
+                "Unique association index '{IndexName}' of tenant '{TenantId}' has another definition; rebuilding it",
+                IndexName, tenantId);
+            await collection.Indexes.DropOneAsync(IndexName, cancellationToken);
+        }
+
         return await CreateAsync(collection, tenantId, logger, cancellationToken);
     }
 
     /// <summary>
-    ///     Removes the surplus copies of every association stored more than once (keeps the oldest document, the
-    ///     smallest <c>_id</c>), logs the counts per role, then builds the index. With <paramref name="dryRun" /> it only
-    ///     counts. Running it again finds nothing to remove.
+    ///     Removes the surplus copies of every association stored more than once (keeps the document with the smallest
+    ///     <c>_id</c>, the oldest to the second), logs the counts per role, then builds the index. With
+    ///     <paramref name="dryRun" /> it only counts. Running it again finds nothing to remove.
     /// </summary>
     internal static async Task<RtAssociationDeduplicationResult> DeduplicateAsync(
         IMongoCollection<RtAssociation> collection, string tenantId, bool dryRun, ILogger logger,
@@ -127,15 +167,12 @@ internal static class RtAssociationUniqueIndex
     private static async Task<RtAssociationUniqueIndexState> CreateAsync(IMongoCollection<RtAssociation> collection,
         string tenantId, ILogger logger, CancellationToken cancellationToken)
     {
-        var keys = Builders<RtAssociation>.IndexKeys.Combine(
-            Builders<RtAssociation>.IndexKeys.Ascending(OriginRtId),
-            Builders<RtAssociation>.IndexKeys.Ascending(OriginCkTypeId),
-            Builders<RtAssociation>.IndexKeys.Ascending(AssociationRoleId),
-            Builders<RtAssociation>.IndexKeys.Ascending(TargetRtId),
-            Builders<RtAssociation>.IndexKeys.Ascending(TargetCkTypeId));
+        var keys = new BsonDocumentIndexKeysDefinition<RtAssociation>(KeyDocument);
         var options = new CreateIndexOptions<RtAssociation>
         {
-            Name = IndexName, Unique = true, PartialFilterExpression = ActiveFilter
+            Name = IndexName,
+            Unique = true,
+            PartialFilterExpression = new BsonDocumentFilterDefinition<RtAssociation>(PartialFilterDocument)
         };
 
         try
@@ -173,7 +210,6 @@ internal static class RtAssociationUniqueIndex
     {
         var match = new BsonDocument("$match",
             new BsonDocument(RtStateField, new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 })));
-        var sort = new BsonDocument("$sort", new BsonDocument("_id", 1));
         var group = new BsonDocument("$group", new BsonDocument
         {
             {
@@ -187,24 +223,35 @@ internal static class RtAssociationUniqueIndex
                 }
             },
             { "ids", new BsonDocument("$push", "$_id") },
+            { "keep", new BsonDocument("$min", "$_id") },
             { "count", new BsonDocument("$sum", 1) }
         });
         var onlyDuplicates = new BsonDocument("$match", new BsonDocument("count", new BsonDocument("$gt", 1)));
 
-        var pipeline = PipelineDefinition<RtAssociation, BsonDocument>.Create(match, sort, group, onlyDuplicates);
+        var pipeline = PipelineDefinition<RtAssociation, BsonDocument>.Create(match, group, onlyDuplicates);
         var cursor = await collection.AggregateAsync(pipeline, new AggregateOptions { AllowDiskUse = true },
             cancellationToken);
         var result = new List<DuplicateGroup>();
         foreach (var document in await cursor.ToListAsync(cancellationToken))
         {
-            var ids = document["ids"].AsBsonArray;
+            // The document with the smallest _id - the oldest, to the second of its ObjectId - is kept; every other
+            // copy is surplus.
+            var keep = document["keep"];
+            var surplus = document["ids"].AsBsonArray.Where(id => id != keep).ToList();
             var roleValue = document["_id"].AsBsonDocument.GetValue(AssociationRoleId, BsonNull.Value);
-            result.Add(new DuplicateGroup(roleValue.IsBsonNull ? "(none)" : roleValue.ToString()!,
-                ids.Skip(1).ToList()));
+            result.Add(new DuplicateGroup(roleValue.IsBsonNull ? "(none)" : roleValue.ToString()!, surplus));
         }
 
         return result;
     }
 
     private sealed record DuplicateGroup(string RoleId, IReadOnlyList<BsonValue> SurplusIds);
+
+    /// <summary>Whether the index exists, and with this definition.</summary>
+    internal enum IndexPresence
+    {
+        Missing,
+        Matching,
+        OtherDefinition
+    }
 }

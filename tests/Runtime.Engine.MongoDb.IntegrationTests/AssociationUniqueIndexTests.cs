@@ -71,6 +71,8 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
     public async Task UniqueIndex_SurvivesASecondIndexUpdate()
     {
         await fixture.ClearCollectionAsync();
+        await UpdateIndexesAsync();
+        Assert.Single(await AssociationRawMongo.UniqueIndexesAsync(fixture));
 
         await UpdateIndexesAsync();
 
@@ -114,6 +116,7 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         var secondTarget = new RtEntityId(TestCkIds.RtCkCustomerTypeId,
             await InsertCustomerAsync(repository, "Second-Target"));
         await ApplyAsync(repository, AssociationUpdateInfo.CreateInsert(origin, secondTarget, ReferencesRoleId));
+        var original = Assert.Single(await AssociationRawMongo.IdsAsync(fixture, origin, target, ReferencesRoleId));
         await AssociationRawMongo.PlantCopiesAsync(fixture, origin, target, ReferencesRoleId, 2);
         await AssociationRawMongo.PlantCopiesAsync(fixture, origin, secondTarget, ReferencesRoleId, 1);
         var totalBefore = await AssociationRawMongo.CountAllAsync(fixture);
@@ -130,7 +133,9 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         Assert.Equal(2, run.DuplicateGroups);
         Assert.Equal(3, run.RemovedDocuments);
         Assert.Equal(RtAssociationUniqueIndexState.Created, run.IndexState);
-        Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+        // The oldest copy - the one the repository wrote - is the one kept.
+        Assert.Equal(original,
+            Assert.Single(await AssociationRawMongo.IdsAsync(fixture, origin, target, ReferencesRoleId)));
         Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, secondTarget, ReferencesRoleId));
         Assert.Equal(totalBefore - 3, await AssociationRawMongo.CountAllAsync(fixture));
         Assert.Single(await AssociationRawMongo.UniqueIndexesAsync(fixture));
@@ -155,6 +160,92 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         Assert.Equal(0, run.RemovedDocuments);
         Assert.Equal(RtAssociationUniqueIndexState.Created, run.IndexState);
         Assert.Equal(2, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+    }
+
+    [Fact]
+    public async Task EnsureIndex_UnderItsNameWithAnotherDefinition_RebuildsIt()
+    {
+        await fixture.ClearCollectionAsync();
+        await AssociationRawMongo.DropUniqueIndexesAsync(fixture);
+        var collection = await AssociationRawMongo.OpenTypedAsync(fixture);
+        await collection.Indexes.CreateOneAsync(new CreateIndexModel<RtAssociation>(
+                new BsonDocumentIndexKeysDefinition<RtAssociation>(new BsonDocument("originRtId", 1)),
+                new CreateIndexOptions { Name = RtAssociationUniqueIndex.IndexName }),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Empty(await AssociationRawMongo.UniqueIndexesAsync(fixture));
+
+        var state = await RtAssociationUniqueIndex.EnsureAsync(collection, fixture.GetSystemContext().TenantId,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, TestContext.Current.CancellationToken);
+
+        Assert.Equal(RtAssociationUniqueIndexState.Created, state);
+        var index = Assert.Single(await AssociationRawMongo.UniqueIndexesAsync(fixture));
+        Assert.Equal(RtAssociationUniqueIndex.KeyDocument, index["key"].AsBsonDocument);
+    }
+
+    [Fact]
+    public async Task InsertOnlyBulkImport_OfAnAssociationWhoseOnlyCopyIsArchived_StoresAnActiveCopy()
+    {
+        var (repository, origin, target) = await SeedReferenceAsync();
+        await AssociationRawMongo.SetStateAsync(fixture, origin, target, ReferencesRoleId, (int)RtState.Archived);
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var edge = repository.CreateTransientRtAssociation(origin, ReferencesRoleId, target);
+            await repository.BulkRtAssociationsAsync(session, [edge],
+                new BulkOperationOptions { InsertStrategy = BulkInsertStrategies.InsertOnly });
+            await session.CommitTransactionAsync();
+        }
+
+        Assert.Equal(2, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+        Assert.Equal(1, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
+    }
+
+    [Fact]
+    public async Task RoleIdMigration_OfAnAssociationAlsoStoredUnderTheNewRoleId_KeepsOneCopy()
+    {
+        var (repository, origin, target) = await SeedReferenceAsync();
+        await UpdateIndexesAsync();
+        var newRoleId = new RtCkId<CkAssociationRoleId>("Test/ReferencesRenamed");
+        await AssociationRawMongo.PlantCopyWithFieldAsync(fixture, origin, target, ReferencesRoleId,
+            "associationRoleId", newRoleId.SemanticVersionedFullName);
+        Assert.Equal(2, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var updated = await repository.UpdateAssociationRoleIdsForMigrationAsync(session, ReferencesRoleId,
+                newRoleId);
+            await session.CommitTransactionAsync();
+            // The old-version copy was removed as a duplicate of its twin, so no document is left to rewrite.
+            Assert.Equal(0, updated);
+        }
+
+        var stored = Assert.Single(await AssociationRawMongo.DocumentsAsync(fixture, origin, target));
+        Assert.Equal(newRoleId.SemanticVersionedFullName, stored["associationRoleId"].AsString);
+    }
+
+    [Fact]
+    public async Task CkTypeIdMigration_OfAnAssociationAlsoStoredUnderTheNewTypeId_KeepsOneCopy()
+    {
+        var (repository, origin, target) = await SeedReferenceAsync();
+        await UpdateIndexesAsync();
+        var newTypeId = new RtCkId<CkTypeId>("Test/CustomerRenamed");
+        // The twin carries the new type id on both ends, as the rewrite of a self-association would leave it.
+        await AssociationRawMongo.PlantCopyWithFieldAsync(fixture, origin, target, ReferencesRoleId,
+            "originCkTypeId", newTypeId.SemanticVersionedFullName, "targetCkTypeId");
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.UpdateAssociationCkTypeIdsForMigrationAsync(session, TestCkIds.RtCkCustomerTypeId,
+                newTypeId);
+            await session.CommitTransactionAsync();
+        }
+
+        var stored = Assert.Single(await AssociationRawMongo.DocumentsAsync(fixture, origin, target));
+        Assert.Equal(newTypeId.SemanticVersionedFullName, stored["originCkTypeId"].AsString);
+        Assert.Equal(newTypeId.SemanticVersionedFullName, stored["targetCkTypeId"].AsString);
     }
 
     [Fact]

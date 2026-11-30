@@ -30,6 +30,72 @@ internal static class AssociationRawMongo
         return documents.Count(d => IsRole(d, roleId));
     }
 
+    /// <summary>The active (rtState missing, null or 0) stored documents of the association.</summary>
+    internal static async Task<long> CountActiveAsync(SystemFixture fixture, RtEntityId origin, RtEntityId target,
+        RtCkId<CkAssociationRoleId> roleId)
+    {
+        var collection = await OpenAsync(fixture);
+        var documents = await collection.Find(EdgeFilter(origin, target))
+            .ToListAsync(TestContext.Current.CancellationToken);
+        return documents.Count(d => IsRole(d, roleId) &&
+                                    (!d.TryGetValue("rtState", out var state) || state.IsBsonNull ||
+                                     state.ToDouble() == 0));
+    }
+
+    /// <summary>The <c>_id</c> values of the stored documents of the association.</summary>
+    internal static async Task<IReadOnlyList<string>> IdsAsync(SystemFixture fixture, RtEntityId origin,
+        RtEntityId target, RtCkId<CkAssociationRoleId> roleId)
+    {
+        var collection = await OpenAsync(fixture);
+        var documents = await collection.Find(EdgeFilter(origin, target))
+            .ToListAsync(TestContext.Current.CancellationToken);
+        return documents.Where(d => IsRole(d, roleId)).Select(d => d["_id"].ToString()!).ToList();
+    }
+
+    /// <summary>Sets the raw <c>rtState</c> of every stored document of the association (as an entity archive does).</summary>
+    internal static async Task SetStateAsync(SystemFixture fixture, RtEntityId origin, RtEntityId target,
+        RtCkId<CkAssociationRoleId> roleId, int rtState)
+    {
+        var collection = await OpenAsync(fixture);
+        foreach (var document in (await collection.Find(EdgeFilter(origin, target))
+                     .ToListAsync(TestContext.Current.CancellationToken)).Where(d => IsRole(d, roleId)))
+        {
+            await collection.UpdateOneAsync(new BsonDocument("_id", document["_id"]),
+                new BsonDocument("$set", new BsonDocument("rtState", rtState)),
+                cancellationToken: TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>Every stored document from <paramref name="origin" /> to <paramref name="target" />, any role.</summary>
+    internal static async Task<IReadOnlyList<BsonDocument>> DocumentsAsync(SystemFixture fixture, RtEntityId origin,
+        RtEntityId target)
+    {
+        var collection = await OpenAsync(fixture);
+        return await collection.Find(EdgeFilter(origin, target)).ToListAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    ///     Inserts a copy of the stored association with <paramref name="value" /> in <paramref name="field" /> (and in
+    ///     <paramref name="secondField" />, if given) - the same association stored under another id version.
+    /// </summary>
+    internal static async Task PlantCopyWithFieldAsync(SystemFixture fixture, RtEntityId origin, RtEntityId target,
+        RtCkId<CkAssociationRoleId> roleId, string field, string value, string? secondField = null)
+    {
+        var collection = await OpenAsync(fixture);
+        var source = (await collection.Find(EdgeFilter(origin, target))
+                .ToListAsync(TestContext.Current.CancellationToken))
+            .First(d => IsRole(d, roleId));
+        var copy = source.DeepClone().AsBsonDocument;
+        copy["_id"] = ObjectId.GenerateNewId();
+        copy[field] = value;
+        if (secondField != null)
+        {
+            copy[secondField] = value;
+        }
+
+        await collection.InsertOneAsync(copy, cancellationToken: TestContext.Current.CancellationToken);
+    }
+
     /// <summary>All stored association documents of the collection.</summary>
     internal static async Task<long> CountAllAsync(SystemFixture fixture)
     {
@@ -54,7 +120,9 @@ internal static class AssociationRawMongo
         for (var i = 0; i < copies; i++)
         {
             var copy = source.DeepClone().AsBsonDocument;
-            copy["_id"] = ObjectId.GenerateNewId();
+            // Later than the stored document by its timestamp: an ObjectId orders by second first, and within one
+            // second by its random part, so a copy made in the same second could sort before the original.
+            copy["_id"] = LaterId(source["_id"], i + 1);
             await collection.InsertOneAsync(copy, cancellationToken: TestContext.Current.CancellationToken);
         }
     }
@@ -99,6 +167,9 @@ internal static class AssociationRawMongo
             return e;
         }
     }
+
+    private static ObjectId LaterId(BsonValue sourceId, int seconds) =>
+        ObjectId.GenerateNewId(sourceId.AsObjectId.CreationTime.AddSeconds(seconds));
 
     private static async Task DropUniqueIndexesAsync(IMongoCollection<BsonDocument> collection)
     {

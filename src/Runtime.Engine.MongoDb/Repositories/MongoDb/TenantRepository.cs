@@ -1814,12 +1814,19 @@ internal class TenantRepository(
         var associations = mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations;
         int totalUpdated = 0;
 
+        // The rewrite must not store an association twice: an active copy that already carries the new id would
+        // collide on the unique association index, so the old-version copy of it goes first (logged).
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "originCkTypeId", oldValue, newValue)
+            .ConfigureAwait(false);
+
         // Count matches before updating so the returned count reflects actually targeted rows
         var originFilter = Builders<RtAssociation>.Filter.Eq("originCkTypeId", oldValue);
         var originCount = await associations.GetTotalCountAsync(session, originFilter).ConfigureAwait(false);
         var originUpdate = Builders<RtAssociation>.Update.Set("originCkTypeId", newValue);
         await associations.UpdateManyAsync(session, originFilter, originUpdate).ConfigureAwait(false);
 
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "targetCkTypeId", oldValue, newValue)
+            .ConfigureAwait(false);
         var targetFilter = Builders<RtAssociation>.Filter.Eq("targetCkTypeId", oldValue);
         var targetCount = await associations.GetTotalCountAsync(session, targetFilter).ConfigureAwait(false);
         var targetUpdate = Builders<RtAssociation>.Update.Set("targetCkTypeId", newValue);
@@ -1844,12 +1851,70 @@ internal class TenantRepository(
 
         // Count before updating so the returned count reflects actually targeted rows, matching
         // UpdateAssociationCkTypeIdsForMigrationAsync above.
+        await RemoveActiveCopiesStoredUnderNewIdAsync(session, "associationRoleId", oldValue, newValue)
+            .ConfigureAwait(false);
         var roleFilter = Builders<RtAssociation>.Filter.Eq("associationRoleId", oldValue);
         var roleCount = await associations.GetTotalCountAsync(session, roleFilter).ConfigureAwait(false);
         var roleUpdate = Builders<RtAssociation>.Update.Set("associationRoleId", newValue);
         await associations.UpdateManyAsync(session, roleFilter, roleUpdate).ConfigureAwait(false);
 
         return (int)roleCount;
+    }
+
+    /// <summary>
+    ///     Before a migration rewrites <paramref name="field" /> of the associations from <paramref name="oldValue" /> to
+    ///     <paramref name="newValue" />: deletes every active association document with the old value whose twin - the
+    ///     same association with the new value in that field and the same values in the other key fields - is already
+    ///     stored and active. After the rewrite the two would be one association stored twice, which the unique
+    ///     association index refuses (the migration would fail) and which would keep a revoked edge alive. The twin
+    ///     with the new id is kept. Logs the number per tenant and field; ids and counts only.
+    /// </summary>
+    private async Task RemoveActiveCopiesStoredUnderNewIdAsync(IOctoSession session, string field, string oldValue,
+        string newValue)
+    {
+        string[] keyFields = ["originRtId", "originCkTypeId", "associationRoleId", "targetRtId", "targetCkTypeId"];
+        var otherFields = keyFields.Where(k => k != field).ToArray();
+        var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
+        var mongoCollection = mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations.GetMongoCollection();
+        var collection = mongoCollection.Database.GetCollection<BsonDocument>(
+            mongoCollection.CollectionNamespace.CollectionName);
+        var active = new BsonDocument("rtState", new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 }));
+        var projection = Builders<BsonDocument>.Projection.Include("_id");
+        projection = otherFields.Aggregate(projection, (current, name) => current.Include(name));
+
+        string KeyOf(BsonDocument document) =>
+            string.Join("|", otherFields.Select(name => document.GetValue(name, BsonNull.Value).ToString()));
+
+        var withNewValue = await collection
+            .Find(sessionHandle, new BsonDocument { { field, newValue } }.AddRange(active))
+            .Project(projection).ToListAsync().ConfigureAwait(false);
+        if (withNewValue.Count == 0)
+        {
+            return;
+        }
+
+        var newKeys = withNewValue.Select(KeyOf).ToHashSet(StringComparer.Ordinal);
+        var withOldValue = await collection
+            .Find(sessionHandle, new BsonDocument { { field, oldValue } }.AddRange(active))
+            .Project(projection).ToListAsync().ConfigureAwait(false);
+        var surplus = withOldValue.Where(d => newKeys.Contains(KeyOf(d))).Select(d => d["_id"]).ToList();
+        if (surplus.Count == 0)
+        {
+            return;
+        }
+
+        long removed = 0;
+        foreach (var chunk in surplus.Chunk(1000))
+        {
+            var result = await collection.DeleteManyAsync(sessionHandle,
+                Builders<BsonDocument>.Filter.In("_id", chunk)).ConfigureAwait(false);
+            removed += result.DeletedCount;
+        }
+
+        _importLookupLogger?.LogWarning(
+            "CK migration of tenant '{TenantId}': {RemovedCount} association(s) were also stored with the new " +
+            "{Field} '{NewValue}'; their copies with '{OldValue}' were removed so the rewrite stores each association once",
+            TenantId, removed, field, newValue, oldValue);
     }
 
     /// <inheritdoc />

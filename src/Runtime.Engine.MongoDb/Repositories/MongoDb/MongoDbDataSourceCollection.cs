@@ -1122,7 +1122,10 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
 
                 if (filterConditions.Any())
                 {
-                    var combinedFilter = Builders<TDocument>.Filter.Or(filterConditions);
+                    // Only active copies count as stored, like the unique association index: the archived edges of
+                    // an archived entity must not block the edges of its re-import.
+                    var combinedFilter = Builders<TDocument>.Filter.And(
+                        Builders<TDocument>.Filter.Or(filterConditions), ActiveStateFilter());
                     existingAssociations = (await _documentCollection
                             .Find(((IOctoSessionInternal)session).SessionHandle, combinedFilter).ToListAsync())
                         .OfType<RtAssociation>().ToList();
