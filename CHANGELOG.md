@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AB#9436 New: owned-only reads on a type with a StringArray owner attribute (an owner set) match when the caller is in
+  the list: the renderer's equality on the owner field matches any array element and the implicit owner index becomes a
+  multikey index, so no query shape changes. Integration tests `OwnerSetEnforcementTests` (reads by type, id and count,
+  inbound navigation, owner-list writes refused for owner-scoped writers, relink without the maintenance handler stays
+  stale, the handler on a system session recomputes the list); test CK model: `Test/CaseFile`, `Test/TherapistAccount`,
+  role `Test/TreatedBy`.
+
 - AB#10065 Fix: a blueprint whose CK model needs a model the blueprint does not declare (System.Ai needs
   System.Communication, as in `System.Ai.Starter`) failed in the one-call create (`CreateChildTenantAsync` with a
   `BlueprintId`, POST tenants with `blueprintId`) with "CK model ... could not be installed; required CK model dependencies
