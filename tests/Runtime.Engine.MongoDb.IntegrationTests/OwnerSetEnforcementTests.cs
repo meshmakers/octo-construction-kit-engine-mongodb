@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -108,10 +109,33 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
 
         Assert.NotNull(collection);
         using var indexCursor = await collection.Indexes.ListAsync(TestContext.Current.CancellationToken);
-        var ownerField = (await indexCursor.ToListAsync(TestContext.Current.CancellationToken))
-            .SelectMany(index => index["key"].AsBsonDocument.Names)
-            .SingleOrDefault(field => field.EndsWith("OwnerUserIds", StringComparison.OrdinalIgnoreCase));
-        Assert.NotNull(ownerField);
+        var ownerIndex = (await indexCursor.ToListAsync(TestContext.Current.CancellationToken))
+            .SingleOrDefault(index => index["key"].AsBsonDocument.Names
+                .Any(field => field.EndsWith("OwnerUserIds", StringComparison.OrdinalIgnoreCase)));
+        Assert.NotNull(ownerIndex);
+        var ownerField = ownerIndex["key"].AsBsonDocument.Names
+            .Single(field => field.EndsWith("OwnerUserIds", StringComparison.OrdinalIgnoreCase));
+
+        // listIndexes carries no multikey flag; MongoDB reports it with the index in the query plan (isMultiKey and
+        // multiKeyPaths of the IXSCAN stage). Force the owner index and read that metadata: an array owner makes it
+        // multikey on exactly the owner field.
+        var explain = await database.RunCommandAsync<BsonDocument>(new BsonDocument
+        {
+            {
+                "explain", new BsonDocument
+                {
+                    { "find", collection.CollectionNamespace.CollectionName },
+                    { "filter", new BsonDocument(ownerField, T2.SubjectId) },
+                    { "hint", ownerIndex["name"].AsString }
+                }
+            },
+            { "verbosity", "queryPlanner" }
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        var indexScan = FindIndexScan(explain["queryPlanner"].AsBsonDocument);
+        Assert.NotNull(indexScan);
+        Assert.Equal(ownerIndex["name"].AsString, indexScan["indexName"].AsString);
+        Assert.True(indexScan["isMultiKey"].AsBoolean);
+        Assert.NotEmpty(indexScan["multiKeyPaths"].AsBsonDocument[ownerField].AsBsonArray);
 
         var forT2 = await collection.Find(new BsonDocument(ownerField, T2.SubjectId))
             .Project(new BsonDocument("_id", 1)).ToListAsync(TestContext.Current.CancellationToken);
@@ -212,6 +236,14 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
             var dropT2 = await RefusalAsync(() =>
                 ApplyAsync(repository, T1, Update(shared, ("OwnerUserIds", Owners(T1)))));
             Assert.Contains("10106", dropT2);
+            // An owner cannot clear the set either, as an empty list or as null (no owner-scoped writer removes the
+            // list; that would hide the record from every owner, or leave it to the full-access role only).
+            var clearEmpty = await RefusalAsync(() =>
+                ApplyAsync(repository, T1, Update(shared, ("OwnerUserIds", new List<string>()))));
+            Assert.Contains("10106", clearEmpty);
+            var clearNull = await RefusalAsync(() =>
+                ApplyAsync(repository, T1, Update(shared, ("OwnerUserIds", null))));
+            Assert.Contains("10106", clearNull);
             var plant = await RefusalAsync(() => ApplyAsync(repository, T1,
                 EntityUpdateInfo<RtEntity>.CreateInsert(CaseFile("Planted", Owners(T1, T3)))));
             Assert.Contains("10106", plant);
@@ -222,6 +254,49 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
             Assert.Equal(Owners(T1, T2), StoredOwners(stored));
             Assert.Equal("renamed by co-owner", stored.GetAttributeValueOrDefault("Name"));
 
+            Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T2));
+            Assert.Empty(await VisibleAsync(repository, T3));
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    [Fact]
+    public async Task Writes_ANonOwner_CannotUpdateDeleteOrClearTheOwnerSet_AndNothingChanges()
+    {
+        // T3 holds the same owner-scoped role but is not in [T1, T2]: every write on the shared record is refused,
+        // either as not found (the owned-only read hides it, AB#7126) or with 10106, and the stored record is intact.
+        var repository = await ResetAsync();
+        var shared = await InsertCaseFileAsync(repository, "Shared", T1.SubjectId!, T2.SubjectId!);
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            await AssertRefusedAsync(() => ApplyAsync(repository, T3, Update(shared, ("Name", "renamed by T3"))));
+            await AssertRefusedAsync(() => ApplyAsync(repository, T3,
+                EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(CaseFileType, shared))));
+            await AssertRefusedAsync(() =>
+                ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", new List<string>()))));
+            await AssertRefusedAsync(() => ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", null))));
+            await AssertRefusedAsync(() =>
+                ApplyAsync(repository, T3, Update(shared, ("OwnerUserIds", Owners(T3)))));
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+
+        // Read back on a system session: the record exists with its name and both owners unchanged.
+        var stored = await StoredAsync(repository, shared);
+        Assert.Equal("Shared", stored.GetAttributeValueOrDefault("Name"));
+        Assert.Equal(Owners(T1, T2), StoredOwners(stored));
+
+        fixture.Resolver.Table = Policies();
+        try
+        {
+            Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T1));
             Assert.Equal(new HashSet<OctoObjectId> { shared }, await VisibleAsync(repository, T2));
             Assert.Empty(await VisibleAsync(repository, T3));
         }
@@ -390,6 +465,51 @@ public class OwnerSetEnforcementTests(DataPermissionTestFixture fixture)
         return exception is RuntimeRepositoryException repositoryException
             ? string.Join(",", repositoryException.OperationResult.Messages.Select(m => m.MessageNumber))
             : exception.GetType().Name + ": " + exception.Message;
+    }
+
+    /// <summary>
+    ///     The first IXSCAN stage of an explain's queryPlanner, wherever the server nests it (FETCH inputStage,
+    ///     winningPlan.queryPlan on the slot-based engine).
+    /// </summary>
+    private static BsonDocument? FindIndexScan(BsonDocument node)
+    {
+        if (node.TryGetValue("stage", out var stage) && stage.IsString && stage.AsString == "IXSCAN")
+        {
+            return node;
+        }
+
+        foreach (var element in node.Elements)
+        {
+            IEnumerable<BsonDocument> children = element.Value.IsBsonDocument ? new[] { element.Value.AsBsonDocument }
+                : element.Value.IsBsonArray ? element.Value.AsBsonArray.Where(v => v.IsBsonDocument)
+                    .Select(v => v.AsBsonDocument)
+                : Enumerable.Empty<BsonDocument>();
+            foreach (var child in children)
+            {
+                if (FindIndexScan(child) is { } found)
+                {
+                    return found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     A refused write: not found (hidden equals missing) or a repository refusal carrying 10106.
+    /// </summary>
+    private static async Task AssertRefusedAsync(Func<Task> write)
+    {
+        var exception = await Record.ExceptionAsync(write);
+        Assert.NotNull(exception);
+        if (exception is EntityNotFoundException)
+        {
+            return;
+        }
+
+        var repositoryException = Assert.IsAssignableFrom<RuntimeRepositoryException>(exception);
+        Assert.Contains(repositoryException.OperationResult.Messages, m => m.MessageNumber.ToString() == "10106");
     }
 
     private static async Task<HashSet<OctoObjectId>> VisibleAsync(ITenantRepository repository,
