@@ -1,0 +1,9 @@
+"$schema": "https://schemas.meshmakers.cloud/construction-kit-elements.schema.json"
+# Links a case file to the therapists treating it; the owner set of the case file is derived from these links.
+associationRoles:
+  - id: TreatedBy
+    description: "A case file is treated by therapists (owner-set derivation)."
+    inboundName: Treats
+    inboundMultiplicity: N
+    outboundName: TreatedBy
+    outboundMultiplicity: N

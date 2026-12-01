@@ -39,6 +39,8 @@ public class DataPermissionTestFixture : ImportTestCkModelFixture
         Services.AddSingleton<IDataPermissionResolver>(Resolver);
         // AB#7279: the host sink the engine's AggregatingAuditEventSink wraps.
         Services.AddSingleton<IAuditEventSink>(AuditSink);
+        // The owner-set test model (StringArray owner attribute), imported by OwnerSetEnforcementTests.
+        Services.AddCkModelTestOwnerSetV1();
     }
 
     public TestDataPermissionResolver Resolver { get; } = new();

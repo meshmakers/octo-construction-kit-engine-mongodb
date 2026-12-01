@@ -96,7 +96,9 @@ internal static class DataSecurityFilterRenderer
     ///     (RtAttributeDictionarySerializer — no .value wrapper); each Record hop nests another
     ///     attributes document, mirroring MongoDbAttributePathResolver ("Owner.UserId" →
     ///     "attributes.owner.attributes.userId"). CK compile-time validation guarantees the shape:
-    ///     single-valued Record segments with a String terminal.
+    ///     single-valued Record segments ending in either a String terminal (a single owner) or a
+    ///     StringArray terminal (an owner set). For an owner set, MongoDB's equality on an array field
+    ///     matches when any element equals the subject.
     /// </summary>
     private static string ToMongoFieldPath(string ownerAttributePath)
     {

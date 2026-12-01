@@ -175,7 +175,7 @@ internal static class ImportAfterArchiveRawMongo
         throw new InvalidOperationException($"No entity collection holds '{rtIdInCollection}'.");
     }
 
-    private static IMongoDatabase TenantDatabase(ImportTestCkModelFixture fixture, string tenantId)
+    internal static IMongoDatabase TenantDatabase(ImportTestCkModelFixture fixture, string tenantId)
     {
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
         var urlBuilder = new MongoUrlBuilder

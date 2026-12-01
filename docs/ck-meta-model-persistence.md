@@ -6,8 +6,9 @@ applies_to: src/Runtime.Engine.MongoDb/Repositories/Entities/**, src/Runtime.Con
 ### CkType.ownerAttributePath Round-Trip + OwnedOnly Owner Attribute
 
 `CkTypeDto.OwnerAttributePath` (the CK-model-declared owner attribute for owned-only data
-permissions — a top-level String attribute compared against the caller's subject id instead of the
-server-stamped `rtCreatedBy`) follows the same three-place Mongo round-trip rule as
+permissions — a String attribute, or a StringArray attribute holding an owner set, reached through
+single-valued records and compared against the caller's subject id instead of the server-stamped
+`rtCreatedBy`) follows the same three-place Mongo round-trip rule as
 `isRuntimeState` below: the `CkType` persistence entity declares the property, the import mapping
 (`ExecuteImport` → `new CkType {...}`) and the read-back mapping (`TryLookupCkModelAsync`) both
 copy it. Inheritance (nearest declared name wins along `derivedFromCkTypeId`) is resolved when the
@@ -22,15 +23,42 @@ Consumers in this layer:
   (`RtAttributeDictionarySerializer` — no `.value` wrapper) and each Record hop nests another
   `attributes` document (`Owner.UserId` → `attributes.owner.attributes.userId`, mirroring
   `MongoDbAttributePathResolver`). The CK compiler guarantees the shape: single-valued Record
-  segments (RecordArray rejected) with a String terminal. Types without a declaration stay on the
+  segments (RecordArray rejected) with a String or StringArray terminal. For a StringArray terminal
+  (an owner set) the same equality matches when any element of the stored array is the subject; the
+  renderer does not know the declared shape, so a value only a full-scope or system writer can store
+  (a list under a String owner, a list with a `null` element) is matched for its string elements while
+  the engine's by-id paths own nothing for it (engine `docs/data-permissions.md`, "Known limitation").
+  Pinned by `OwnerSetEnforcementTests` (`TestOwnerSet` model). Types without a declaration stay on the
   `rtCreatedBy` Eq-branch.
 - `MongoDbRepositoryDataSource.AnalyseIndex` synthesizes an implicit ascending index on the owner
-  attribute at the declaring type (appended after declared indexes so their uniqueIndexNumber-based
+  attribute at the declaring type (a multikey index when the owner attribute is a StringArray) (appended after declared indexes so their uniqueIndexNumber-based
   names stay stable; `PrepareAndCreateIndex` prepends `ckTypeId`/appends `rtState` as usual).
 - End-to-end enforcement (read filter, write-guard ownership via the attribute, inheritance to
   derived types) is pinned by `DataPermissionEnforcementTests.OwnerAttribute_ReplacesCreatedByForOwnedOnly`
   using `Test/Ticket` (`ownerAttributePath: AssigneeId`), `Test/EscalationTicket` and the
   record-path case `Test/ReviewTask` (`ownerAttributePath: Owner.UserId`).
+- **Owner sets derived from links** (`TestOwnerSet`: `CaseFile` --`TreatedBy`--> `TherapistAccount`). The engine never
+  derives the list; a maintenance handler (CK method, system session) writes it from the stored links. A link is
+  therefore an owner change one step later, and the write funnel judges it as a write of its **origin** (the case file):
+  - A subject that is not in the list cannot add a link to the record: the generic association write is refused as
+    **not found** (the owned-only read hides the origin, AB#7126; never 4973 or 10106, which would reveal the record),
+    the inverted edge from the subject's own account is refused by the graph rule engine (messages 11/12: the role is
+    declared outbound on `CaseFile` only), and an `ImportRt` upsert of the record with the link is refused with 4973.
+    Nothing is stored, and the handler derives the same owners afterwards.
+  - **Known limitation, engine:** the write guard checks visibility only at the origin of an edge, and the graph rule
+    engine loads the target without the read filter. The inverted edge therefore answers 11/12 for a stored hidden
+    case file and 11/9 (target not found) for an id that does not exist, so a non-owner who knows or guesses an id
+    learns whether that record exists (nothing is linked either way). The ImportRt upsert answers 4973 for a stored
+    record of other owners, too. Pinned in `Links_ANonOwnerCannotLinkItself...` so an engine fix shows up there.
+  - **Known limitation, the app's duty:** a subject in the list (an owner) may link any account it can name, because
+    the target carries no data-permission check. A handler that derives owners from every link then adds that account
+    to the list. The engine does not judge link targets, and the policy table has no grant per association role (an
+    owner's Write grant on the record covers its links), so the policy alone cannot refuse that link. An app in which
+    owners must not add owners derives the list only from links the caller was allowed to create for that purpose:
+    for example from assignment data that only its own assignment method writes on a system session, or by
+    accepting links only from a full-scope role. Otherwise it accepts that an owner may add owners. Owner sets change
+    only through a full-scope grant or a system-session CK method that reads server-side data (AB#9436, decision A).
+  Pinned by `OwnerSetEnforcementTests.Links_*`.
 
 
 ### CkAttribute.isRuntimeState Round-Trip

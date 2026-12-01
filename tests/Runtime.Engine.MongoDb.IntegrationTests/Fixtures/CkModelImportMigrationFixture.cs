@@ -17,6 +17,8 @@ public class CkModelImportMigrationFixture : SystemFixture
         Services.AddCkModelTestV2();
         // CK v2 (AB#5667/5668/5669, AB#5915): MSBuild-compiled kitchen sink for the RoundTrip/ gate.
         Services.AddCkModelKitchenSinkV1();
+        // The owner-set test model joins the reflection round-trip gate.
+        Services.AddCkModelTestOwnerSetV1();
     }
 
     /// <summary>
