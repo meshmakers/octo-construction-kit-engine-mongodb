@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#9860 Fix: both paths of a nested direct association that split a batch of origins into dense and sparse ones -
+  the count-only form (take 0) and the sorted, limited page - decide it with one covered aggregate on the association
+  collection (`$match` on the origins, role and far-side types, `$group` by the connect field) instead of one capped
+  edge count per origin plus a full count per dense origin, so a nested `totalCount` or sorted page on a list of 1000
+  origins no longer makes 1000 sequential round trips. Dense/sparse split, totals, pages and the target-filter rules are
+  unchanged (count-only: with a security, id, field or geospatial filter always the exact count pipeline; sorted page:
+  no split with a geospatial filter, exact filtered totals with a field filter). Integration tests
+  `NestedAssociationCountOnlyTests.CountOnly_OfABatchOfOrigins_TakesTheSameRoundTripsForTwoOrEightOrigins` and
+  `MultipleOriginDirectAssociationsRtQueryTests.SortedPage_OfABatchOfOrigins_TakesTheSameRoundTripsForTwoOrEightOrigins`
+  count the database commands of a batch of two and of eight origins.
 - AB#9436 New: owned-only reads on a type with a StringArray owner attribute (an owner set) match when the caller is in
   the list: the renderer's equality on the owner field matches any array element and the implicit owner index becomes a
   multikey index, so no query shape changes. Integration tests `OwnerSetEnforcementTests` (reads by type, id and count,
