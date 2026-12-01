@@ -330,30 +330,24 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
         var (_, innerLocalFieldCkIdName, connectToFieldName) = GetDirectionFieldNames();
 
         // Dense origins: without a security, id, field or geospatial filter on the targets, an origin
-        // with more than EdgeThreshold edges is answered by the capped, index-only edge count - the same total the
+        // with more than EdgeThreshold edges is answered by its index-only edge count - the same total the
         // sorted item path reports for it - instead of one target probe per edge (650k random reads for a large
         // execution origin). The edge count includes edges whose target is archived or missing; that
         // approximation is the documented one of dense origins. With a target filter every origin is counted
-        // exactly by the pipeline below.
+        // exactly by the pipeline below. The dense/sparse decision takes one aggregate for all origins of the batch,
+        // not one round trip per origin.
         var countOrigins = _rtIds.ToList();
         var denseResults = new List<QueryMultipleResult<TTargetEntity>>();
-        if (_geospatialFilters.Count == 0 && RenderTargetFieldFilter() == null)
+        if (_geospatialFilters.Count == 0 && RenderTargetFieldFilter() == null && countOrigins.Count > 0)
         {
-            var allTargetCkIds = GetAllTargetCkIds();
-            var denseOrigins = new List<(OctoObjectId OriginRtId, long EdgeCount)>();
-            foreach (var originId in _rtIds)
-            {
-                var edgeCountFilter = BuildEdgeCountFilter(originId, connectToFieldName, innerLocalFieldCkIdName,
-                    allTargetCkIds);
-                var cappedCount = await _mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations
-                    .GetTotalCountAsync(session, edgeCountFilter, ReverseNavigationOptions.EdgeThreshold + 1);
-                if (cappedCount > ReverseNavigationOptions.EdgeThreshold)
-                {
-                    var edgeCount = await _mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations
-                        .GetTotalCountAsync(session, edgeCountFilter);
-                    denseOrigins.Add((originId, edgeCount));
-                }
-            }
+            var edgeCounts = await CountEdgesPerOriginAsync(session, countOrigins, connectToFieldName,
+                innerLocalFieldCkIdName, GetAllTargetCkIds());
+            var denseOrigins = countOrigins
+                .Distinct()
+                .Where(originId => edgeCounts.TryGetValue(originId, out var edgeCount) &&
+                                   edgeCount > ReverseNavigationOptions.EdgeThreshold)
+                .Select(originId => (OriginRtId: originId, EdgeCount: edgeCounts[originId]))
+                .ToList();
 
             if (denseOrigins.Count > 0)
             {
@@ -361,7 +355,7 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
                     denseOrigins.Select(d => d.OriginRtId).ToList());
                 foreach (var (originId, edgeCount) in denseOrigins)
                 {
-                    countOrigins.Remove(originId);
+                    countOrigins.RemoveAll(id => id == originId);
                     if (originCkTypeIds.TryGetValue(originId, out var originEntityCkTypeId))
                     {
                         denseResults.Add(new QueryMultipleResult<TTargetEntity>
@@ -462,21 +456,21 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
             var denseOrigins = new List<(OctoObjectId OriginRtId, long EdgeCount)>();
             var sparseOrigins = new List<OctoObjectId>();
 
+            // One covered, index-only aggregate counts the edges of every origin of the batch, instead of
+            // a capped count per origin plus a full count per dense one. Deliberately without the rtState filter —
+            // that would force a document fetch per index entry; the count is a routing signal (and, for dense
+            // origins without a field filter, the display totalCount, where stray archived edges are an acceptable
+            // approximation).
+            var edgeCounts = edgeDrivenOriginIds.Count > 0
+                ? await CountEdgesPerOriginAsync(session, edgeDrivenOriginIds, connectToFieldName,
+                    innerLocalFieldCkIdName, allTargetCkIds)
+                : new Dictionary<OctoObjectId, long>();
+
             foreach (var originId in edgeDrivenOriginIds)
             {
-                // Capped, index-only count: stops scanning at threshold+1. Deliberately without
-                // the rtState filter — that would force a document fetch per index entry; the
-                // count is a routing signal (and, for dense origins, the display totalCount,
-                // where stray archived edges are an acceptable approximation).
-                var edgeCountFilter = BuildEdgeCountFilter(originId, connectToFieldName,
-                    innerLocalFieldCkIdName, allTargetCkIds);
-                var cappedCount = await _mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations
-                    .GetTotalCountAsync(session, edgeCountFilter, ReverseNavigationOptions.EdgeThreshold + 1);
-
-                if (cappedCount > ReverseNavigationOptions.EdgeThreshold)
+                if (edgeCounts.TryGetValue(originId, out var totalEdgeCount) &&
+                    totalEdgeCount > ReverseNavigationOptions.EdgeThreshold)
                 {
-                    var totalEdgeCount = await _mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations
-                        .GetTotalCountAsync(session, edgeCountFilter);
                     denseOrigins.Add((originId, totalEdgeCount));
                 }
                 else
@@ -853,13 +847,37 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
             })));
     }
 
-    private FilterDefinition<RtAssociation> BuildEdgeCountFilter(OctoObjectId originRtId, string connectToFieldName,
-        string innerLocalFieldCkIdName, IReadOnlyList<RtCkId<CkTypeId>> allTargetCkIds)
+    /// <summary>
+    ///     The edges per origin of the batch in one aggregate on the association collection:
+    ///     <c>$match { &lt;connectTo&gt;: { $in: origins }, associationRoleId, &lt;far-side ckTypeId&gt;: { $in } }</c>,
+    ///     then <c>$group { _id: "$&lt;connectTo&gt;", n: { $sum: 1 } }</c>. Every field it reads is part of the index
+    ///     led by the connect field (targetRtId, associationRoleId, originCkTypeId for inbound; originRtId,
+    ///     associationRoleId, targetCkTypeId, targetRtId for outbound), so the aggregate is covered and fetches no
+    ///     edge document. Like the former per-origin edge count it has no rtState filter: the count is the routing
+    ///     signal and, for dense origins, the documented edge-count total. An origin without an edge has no entry.
+    /// </summary>
+    private async Task<Dictionary<OctoObjectId, long>> CountEdgesPerOriginAsync(IOctoSession session,
+        IReadOnlyList<OctoObjectId> originRtIds, string connectToFieldName, string innerLocalFieldCkIdName,
+        IReadOnlyList<RtCkId<CkTypeId>> allTargetCkIds)
     {
-        return Builders<RtAssociation>.Filter.And(
-            Builders<RtAssociation>.Filter.Eq(connectToFieldName, originRtId),
+        var filter = Builders<RtAssociation>.Filter.And(
+            Builders<RtAssociation>.Filter.In(connectToFieldName, originRtIds.Distinct()),
             Builders<RtAssociation>.Filter.Eq("associationRoleId", _roleId),
             Builders<RtAssociation>.Filter.In(innerLocalFieldCkIdName, allTargetCkIds));
+
+        var groups = await _mongoDbRepositoryDataSource.RtMongoDbDataSourceAssociations
+            .Aggregate(session)
+            .Match(filter)
+            .Group(new BsonDocument
+            {
+                { "_id", $"${connectToFieldName}" },
+                { "n", new BsonDocument("$sum", 1) }
+            })
+            .ToListAsync();
+
+        return groups.ToDictionary(
+            g => g["_id"].IsObjectId ? g["_id"].AsObjectId.ToOctoObjectId() : OctoObjectId.Parse(g["_id"].AsString),
+            g => g["n"].ToInt64());
     }
 
     private async Task<Dictionary<OctoObjectId, RtCkId<CkTypeId>>> LoadOriginCkTypeIdsAsync(IOctoSession session,

@@ -3,6 +3,9 @@ using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
 using TestCkModel.Generated.Test.v1;
@@ -530,6 +533,77 @@ public class MultipleOriginDirectAssociationsRtQueryTests
             Assert.Equal(3, salzburg.Items.Count());
             // Tirol has 4 districts, 2 archived -> 2 visible items on the edge-driven path
             Assert.Equal(2, tirol.Items.Count());
+        }
+        finally
+        {
+            ReverseNavigationOptions.EdgeThreshold = originalThreshold;
+        }
+    }
+
+    [Theory]
+    // Every origin sparse: the dense/sparse aggregate + the edge-driven pipeline.
+    [InlineData(10_000, false, 2)]
+    // Salzburg dense (six edges > 5): the aggregate + the origin type lookup + Salzburg's reversed page + the
+    // edge-driven pipeline for the sparse rest.
+    [InlineData(5, false, 4)]
+    // The same with a field filter: Salzburg's full reversed page adds its exact filtered count pass.
+    [InlineData(5, true, 5)]
+    public async Task SortedPage_OfABatchOfOrigins_TakesTheSameRoundTripsForTwoOrEightOrigins(int threshold,
+        bool fieldFilter, int expectedCommands)
+    {
+        // The dense/sparse decision of a sorted, limited page is one aggregate for the whole batch, so the
+        // number of database commands does not grow with the number of origins (it was one capped edge count per
+        // origin before, plus the full count for every dense one). Totals and pages are unchanged.
+        var tenantRepository = (TenantRepository)_fixture.GetSystemContext().GetTenantRepository();
+        using var session = await tenantRepository.GetSessionAsync();
+        session.StartTransaction();
+
+        var salzburgRtId = OctoObjectId.Parse("66803ecf4aa85720dda96a99");
+        var tirolRtId = OctoObjectId.Parse("68fded922b85e5d74c05a560");
+        OctoObjectId[] originsWithoutEdges =
+        [
+            OctoObjectId.Parse("6a000000000000000000ab01"), OctoObjectId.Parse("6a000000000000000000ab02"),
+            OctoObjectId.Parse("6a000000000000000000ab03"), OctoObjectId.Parse("6a000000000000000000ab04"),
+            OctoObjectId.Parse("6a000000000000000000ab05"), OctoObjectId.Parse("6a000000000000000000ab06")
+        ];
+
+        var queryOptions = RtEntityQueryOptions.Create().SortOrder("Name", SortOrders.Ascending);
+        if (fieldFilter)
+        {
+            queryOptions = queryOptions.FieldFilter("Name", FieldFilterOperator.NotEquals, "no-such-district");
+        }
+
+        var originalThreshold = ReverseNavigationOptions.EdgeThreshold;
+        ReverseNavigationOptions.EdgeThreshold = threshold;
+        try
+        {
+            var small = await RunAsync([salzburgRtId, tirolRtId]);
+            var large = await RunAsync([salzburgRtId, tirolRtId, .. originsWithoutEdges]);
+
+            await session.CommitTransactionAsync();
+
+            Assert.Equal(expectedCommands, small.Commands);
+            Assert.Equal(expectedCommands, large.Commands);
+            foreach (var result in new[] { small.Result, large.Result })
+            {
+                Assert.Equal(2, result.Count);
+                var salzburg = result.Single(r => r.Key.RtId == salzburgRtId).Value;
+                var tirol = result.Single(r => r.Key.RtId == tirolRtId).Value;
+                Assert.Equal(6, salzburg.TotalCount);
+                Assert.Equal(3, salzburg.Items.Count());
+                Assert.Equal(2, tirol.TotalCount);
+                Assert.Equal(2, tirol.Items.Count());
+            }
+
+            async Task<(int Commands, IMultipleOriginResultSet<RtEntity> Result)> RunAsync(OctoObjectId[] origins)
+            {
+                var query = await tenantRepository.CreateRtAssociationTargetsQueryAsync<RtEntity>(session, origins,
+                    TestCkIds.RtCkStateOrProvinceTypeId, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+                    null, [TestCkIds.RtCkDistrictTypeId], queryOptions);
+                using var scope = MongoRequestScope.Begin(out var stats);
+                var result = await query.ExecuteQuery(session, 0, 3);
+                return (stats.CommandCount, result);
+            }
         }
         finally
         {

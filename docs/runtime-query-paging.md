@@ -325,10 +325,12 @@ document (`CreateCountOnlyAssociationStages`):
   the unpaged item query with the same options (one per edge whose target exists and passes the filters). A sorted page
   (`take` above 0) without a field filter reports the number of non-archived edges instead, which also counts edges
   whose target is archived or missing, so it can be higher than the count.
-- **Dense origins**: when the targets carry no security, id, field or geospatial filter, each origin is first
-  counted on the edge index, capped at `ReverseNavigationOptions.EdgeThreshold` + 1. An origin above the threshold is
-  answered with its edge count (role and target types, on the index alone, like the dense path of a sorted page) and
-  gets no target probe; only the other origins run the sub-pipeline above. So the `totalCount` of a dense origin without
+- **Dense origins**: when the targets carry no security, id, field or geospatial filter, the edges of every origin of
+  the batch are counted in one aggregate on the association collection (`$match` on the origins, the role and the
+  target types, `$group` by the connect field; covered by the index led by `targetRtId` or `originRtId`), not
+  one round trip per origin; the dense path of a sorted, limited page decides the same way. An origin above
+  `ReverseNavigationOptions.EdgeThreshold` is answered with its edge count (role and target types, on the index alone,
+  like the dense path of a sorted page) and gets no target probe; only the other origins run the sub-pipeline above. So the `totalCount` of a dense origin without
   a field filter is the edge count and may include archived or missing targets; with a field filter (or a security or
   id filter) it stays exact. This holds with and without a sort order.
 - **Geospatial filters**: `take: 0` with a `NearGeospatialFilter` does not use the sub-pipeline above, which has no
@@ -338,7 +340,9 @@ document (`CreateCountOnlyAssociationStages`):
 
 Every other `take` keeps the item pipelines (edge-driven, optimized sorted and dense-origin paths). Tests:
 `NestedAssociationCountOnlyTests` (stage assertion, parity with the item query, archived targets, a geospatial filter on
-the item path, dense origins with and without a field filter, a batch of dense and sparse origins),
+the item path, dense origins with and without a field filter, a batch of dense and sparse origins, the database
+commands of a batch of two and of eight origins; `MultipleOriginDirectAssociationsRtQueryTests` counts them for the
+sorted page),
 `NestedAssociationCountOnlyDataPermissionTests` (a caller with a restricted data permission, sparse and dense origin),
 `NestedAssociationCountOnlyLargeAttributeTests` (targets that together exceed the document limit). The tests that change
 the static `ReverseNavigationOptions.EdgeThreshold` run in the collection `ReverseNavigationThreshold`

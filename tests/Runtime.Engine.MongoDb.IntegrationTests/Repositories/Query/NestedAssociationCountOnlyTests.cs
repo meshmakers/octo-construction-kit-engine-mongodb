@@ -7,6 +7,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
 using MongoDB.Bson;
@@ -317,6 +318,79 @@ public class NestedAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
             Assert.Equal(6, result.Single(r => r.Key.RtId == SalzburgRtId).Value.TotalCount);
             Assert.Equal(2, result.Single(r => r.Key.RtId == TirolRtId).Value.TotalCount);
             Assert.All(result, r => Assert.Empty(r.Value.Items));
+        }
+        finally
+        {
+            ReverseNavigationOptions.EdgeThreshold = originalThreshold;
+        }
+    }
+
+    /// <summary>
+    ///     Origin ids without an entity or an edge: they make a batch bigger without changing a
+    ///     total, so that a per-origin round trip would show in the command count.
+    /// </summary>
+    private static readonly OctoObjectId[] OriginsWithoutEdges =
+    [
+        OctoObjectId.Parse("6a000000000000000000ab01"),
+        OctoObjectId.Parse("6a000000000000000000ab02"),
+        OctoObjectId.Parse("6a000000000000000000ab03"),
+        OctoObjectId.Parse("6a000000000000000000ab04"),
+        OctoObjectId.Parse("6a000000000000000000ab05"),
+        OctoObjectId.Parse("6a000000000000000000ab06")
+    ];
+
+    [Theory]
+    // No target filter, every origin sparse: the dense/sparse aggregate + the count pipeline.
+    [InlineData(10_000, false, 2, 6L, 2L)]
+    // No target filter, Salzburg dense (six edges > 5): the aggregate + the origin type lookup of the dense origin
+    // + the count pipeline for the sparse rest; Salzburg is answered by its edge count.
+    [InlineData(5, false, 3, 6L, 2L)]
+    // A field filter on the targets: never the edge count, even at threshold 0 - only the exact count pipeline.
+    // Tirol's edge count would be 4; the exact count is 2 (two archived districts).
+    [InlineData(0, true, 1, 6L, 2L)]
+    public async Task CountOnly_OfABatchOfOrigins_TakesTheSameRoundTripsForTwoOrEightOrigins(int threshold,
+        bool fieldFilter, int expectedCommands, long expectedSalzburg, long expectedTirol)
+    {
+        // The dense/sparse decision of the count-only form is one aggregate for the whole batch, so the
+        // number of database commands does not grow with the number of origins (it was one capped edge count per
+        // origin before, plus the full count for every dense one).
+        var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+
+        var originalThreshold = ReverseNavigationOptions.EdgeThreshold;
+        ReverseNavigationOptions.EdgeThreshold = threshold;
+        try
+        {
+            var options = fieldFilter
+                ? RtEntityQueryOptions.Create().FieldFilter("Name", FieldFilterOperator.NotEquals, "no-such-district")
+                : RtEntityQueryOptions.Create();
+
+            var small = await CountCommandsAsync([SalzburgRtId, TirolRtId]);
+            var large = await CountCommandsAsync([SalzburgRtId, TirolRtId, .. OriginsWithoutEdges]);
+
+            await session.CommitTransactionAsync();
+
+            Assert.Equal(expectedCommands, small.Commands);
+            Assert.Equal(expectedCommands, large.Commands);
+            foreach (var result in new[] { small.Result, large.Result })
+            {
+                Assert.Equal(2, result.Count);
+                Assert.Equal(expectedSalzburg, result.Single(r => r.Key.RtId == SalzburgRtId).Value.TotalCount);
+                Assert.Equal(expectedTirol, result.Single(r => r.Key.RtId == TirolRtId).Value.TotalCount);
+                Assert.All(result, r => Assert.Empty(r.Value.Items));
+            }
+
+            async Task<(int Commands, IMultipleOriginResultSet<RtEntity> Result)> CountCommandsAsync(
+                OctoObjectId[] origins)
+            {
+                var query = await repository.CreateRtAssociationTargetsQueryAsync<RtEntity>(session, origins,
+                    TestCkIds.RtCkStateOrProvinceTypeId, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+                    null, [TestCkIds.RtCkDistrictTypeId], options);
+                using var scope = MongoRequestScope.Begin(out var stats);
+                var result = await query.ExecuteQuery(session, null, 0);
+                return (stats.CommandCount, result);
+            }
         }
         finally
         {
