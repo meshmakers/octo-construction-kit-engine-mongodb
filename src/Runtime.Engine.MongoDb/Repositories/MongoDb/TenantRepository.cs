@@ -961,6 +961,22 @@ internal class TenantRepository(
         RtCkId<CkTypeId> targetCkTypeId,
         RtEntityQueryOptions queryOptions, int? skip = null, int? take = null)
     {
+        var hierarchicalRtQuery = await CreateIndirectRtAssociationTargetsQueryAsync(session, originRtIds,
+            originCkTypeId, roleId, graphDirection, targetRtIds, targetCkTypeId, queryOptions);
+
+        return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
+            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(targetRtIds));
+    }
+
+    /// <summary>
+    ///     The indirect association query of the non-generic <c>GetIndirectRtAssociationTargetsAsync</c>
+    ///     with all its filters, not yet run (tests observe its stages).
+    /// </summary>
+    internal async Task<MultipleOriginIndirectAssociationsRtQuery<RtEntity>> CreateIndirectRtAssociationTargetsQueryAsync(
+        IOctoSession session, IEnumerable<OctoObjectId> originRtIds, RtCkId<CkTypeId> originCkTypeId,
+        RtCkId<CkAssociationRoleId> roleId, GraphDirections graphDirection, IReadOnlyList<OctoObjectId>? targetRtIds,
+        RtCkId<CkTypeId> targetCkTypeId, RtEntityQueryOptions queryOptions)
+    {
         var ckCacheService = await GetCkCacheServiceAsync();
         var originTypeGraph = await GetCkTypeGraphAsync(originCkTypeId);
         var targetTypeGraph = await GetCkTypeGraphAsync(targetCkTypeId);
@@ -983,8 +999,7 @@ internal class TenantRepository(
         hierarchicalRtQuery.SetSecurityPreFilter(
             DataSecurityFilterRenderer.Build<RtEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
-        return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
-            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(targetRtIds));
+        return hierarchicalRtQuery;
     }
 
     public async Task<IResultSet<RtDeepGraphQueryResult>> GetRtDeepGraphAsync(IOctoSession session,

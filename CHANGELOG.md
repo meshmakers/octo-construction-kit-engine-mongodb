@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#10286 Fix: the count-only form (take 0) of an indirect association read (`GetIndirectRtAssociationTargetsAsync`)
+  returns the total and no target: every matched target is reduced to its `_id` inside the lookup, so no target document
+  is grouped or returned. Before, take 0 ran into Mongo's refusal of `$slice: [x, skip, 0]`. Filters and totals are
+  unchanged. Integration tests `IndirectAssociationCountOnlyTests`.
 - AB#9860 Fix: both paths of a nested direct association that split a batch of origins into dense and sparse ones -
   the count-only form (take 0) and the sorted, limited page - decide it with one covered aggregate on the association
   collection (`$match` on the origins, role and far-side types, `$group` by the connect field) instead of one capped
