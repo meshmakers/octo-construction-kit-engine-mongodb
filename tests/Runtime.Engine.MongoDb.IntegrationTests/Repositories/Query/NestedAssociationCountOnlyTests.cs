@@ -137,10 +137,10 @@ public class NestedAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
     [InlineData(3)]
     public async Task ExecuteQuery_TakeZero_WithAGeospatialFilter_KeepsTheItemPath(int? skip)
     {
-        // The count-only pipeline has no $geoNear stage, so take 0 with a geospatial filter runs the item path for
+        // The count-only pipeline has no near stages, so take 0 with a geospatial filter runs the item path for
         // one item and drops the targets: its count is always the total the item query reports for the same filter.
         // (Test/TestPosition is the only test type with a geo attribute; Salzburg has no edge to one, so both totals
-        // are 0. That the item path itself ignores the filter is a known bug.)
+        // are 0. NestedAssociationNearFilterTests covers targets in range.)
         var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
         using var session = await repository.GetSessionAsync();
         session.StartTransaction();

@@ -15,7 +15,6 @@ using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
-using MongoDB.Driver.GeoJsonObjectModel;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
@@ -78,7 +77,7 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
     private readonly RtCkId<CkAssociationRoleId> _roleId;
     private readonly IEnumerable<OctoObjectId> _rtIds;
     private readonly IReadOnlyList<CkTypeGraph> _targetCkTypeGraphs;
-    private readonly List<IPipelineStageDefinition> _geospatialFilters;
+    private readonly List<NearDistanceStages> _geospatialFilters;
 
     internal MultipleOriginDirectAssociationsRtQuery(ICkCacheService ckCacheService, string tenantId,
         IMongoDbRepositoryDataSource mongoDbRepositoryDataSource,
@@ -102,12 +101,15 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
         _roleId = roleId;
         _graphDirection = graphDirection;
         _targetCkTypeGraphs = targetCkTypeGraphs;
-        _geospatialFilters = new List<IPipelineStageDefinition>();
+        _geospatialFilters = new List<NearDistanceStages>();
     }
 
     protected override void AddPreStagesToPipelines(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
-        _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
+        foreach (var stage in _geospatialFilters.SelectMany(nearFilter => nearFilter.Stages))
+        {
+            pipelineStageDefinitions.Add(new BsonDocumentPipelineStageDefinition<TTargetEntity, TTargetEntity>(stage));
+        }
 
         // Ensure that archived entities are not added to the result if defined.
         if (!_includeArchivedEntities)
@@ -141,10 +143,7 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
             if (geospatialFilter is NearGeospatialFilter nearGeospatialFilter)
             {
-                GeoJsonPoint<GeoJsonCoordinates> point = nearGeospatialFilter.Point.ToGeoJsonPoint();
-
-                _geospatialFilters.Add(OctoPipelineStageBuilder.GeoNear<RtEntity, GeoJsonCoordinates>(
-                    resolvedAttributeName, point, nearGeospatialFilter.MinDistance, nearGeospatialFilter.MaxDistance));
+                _geospatialFilters.Add(NearDistanceStages.Create(resolvedAttributeName, nearGeospatialFilter));
             }
         }
     }
@@ -711,10 +710,20 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
                 pipelineStages.Add(new BsonDocument("$match", renderedFieldFilter));
             }
 
+            pipelineStages.AddRange(_geospatialFilters.SelectMany(nearFilter => nearFilter.Stages));
+
             // Add sort stage if sort definitions are configured
             if (sortStage != null)
             {
                 pipelineStages.Add(sortStage);
+            }
+            else if (_geospatialFilters.Count > 0)
+            {
+                pipelineStages.Add(new BsonDocument("$sort", new BsonDocument
+                {
+                    { _geospatialFilters[0].DistanceFieldPath, 1 },
+                    { "_id", 1 }
+                }));
             }
 
             // When pagination is specified, limit results within the lookup pipeline

@@ -334,9 +334,8 @@ document (`CreateCountOnlyAssociationStages`):
   a field filter is the edge count and may include archived or missing targets; with a field filter (or a security or
   id filter) it stays exact. This holds with and without a sort order.
 - **Geospatial filters**: `take: 0` with a `NearGeospatialFilter` does not use the sub-pipeline above, which has no
-  `$geoNear` stage. It runs the item pipeline for one item and drops the targets (the earlier form of the count), so
-  its count is always the `totalCount` the item query reports for the same filter. The item pipeline of a nested direct
-  association does not apply the geospatial filter yet (a known bug, see `CHANGELOG.md`).
+  near stages. It runs the item pipeline for one item and drops the targets (the earlier form of the count), so
+  its count is always the `totalCount` the item query reports for the same filter (see the next section).
 
 Every other `take` keeps the item pipelines (edge-driven, optimized sorted and dense-origin paths). Tests:
 `NestedAssociationCountOnlyTests` (stage assertion, parity with the item query, archived targets, a geospatial filter on
@@ -347,3 +346,19 @@ sorted page),
 `NestedAssociationCountOnlyLargeAttributeTests` (targets that together exceed the document limit). The tests that change
 the static `ReverseNavigationOptions.EdgeThreshold` run in the collection `ReverseNavigationThreshold`
 (`DisableParallelization`), so no test of a parallel collection sees a lowered threshold.
+
+## Near filters on the targets of an association navigation
+
+A `NearGeospatialFilter` on a nested direct association (`GetRtAssociationTargetsAsync`, a GraphQL nested connection)
+returns and counts the targets the top-level near query returns for them: targets with a point position whose distance
+from the point lies in [minDistance, maxDistance] metres, nearest first unless the caller sorts. Such a query always
+runs the edge-driven item pipeline (no optimized or dense-origin path).
+
+`$geoNear` cannot do this inside the per-edge target `$lookup`: it must be the first stage of a pipeline, so the
+`localField` form refuses it, and with `let`/`$expr` in its `query` MongoDB 8.0 returned the same target for every
+edge. `NearDistanceStages` therefore filters after the targets are joined: `$match` on a GeoJSON point, `$addFields`
+of the distance into the field `$geoNear` writes (`<attribute>_distance`, haversine on the sphere `$geoNear` uses,
+radius 6378.1 km; it differed from the `$geoNear` distance by less than a micrometre on MongoDB 8.0), `$match` on the
+distance range. Without a caller sort the page is sorted by that distance, then `_id`. These stages need no 2dsphere
+index; the top-level `$geoNear` does. Tests: `NestedAssociationNearFilterTests` (max, min, both and neither distance
+against the top-level query, a page, `take: 0`, a caller sort).
