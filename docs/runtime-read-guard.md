@@ -20,6 +20,14 @@ list of at most `MaxTake` ids bounds it (reads by id). Covered reads of `TenantR
 (`GetRtAssociationTargetsAsync`, every overload), `IndirectAssociationTargets` and `DeepGraph`. Not covered: the
 interface query (its `take` is required and capped at 1000 by the engine), counts, CK reads and migration reads.
 
+**Multiple-origin reads** (`AssociationTargets`, `IndirectAssociationTargets`) apply their `take` per origin,
+and direction `Any` merges an inbound and an outbound read per origin. They count as unbounded only when they are
+unbounded per origin (no `take`, or a `take` above `MaxTake`, without a bounding key list). A batch that is bounded per
+origin is bounded: it raises no warning and no unbounded count, which stay the signals of a later Enforce mode.
+Its effective size - the per-origin bound (the `take`, or the key count when that is smaller) x origins, x2
+for `Any` - is recorded in the histogram `octo.engine.runtime_read.effective_take` when it exceeds `MaxTake`, so large
+batches stay visible (see below).
+
 ## Who called: `RuntimeReadScope`
 
 The caller comes from the ambient `RuntimeReadScope` (`Runtime.Contracts`, octo-construction-kit-engine): the pipeline
@@ -28,8 +36,9 @@ runtime (octo-communication-sdk) opens an execution scope (tenant, pipeline, dat
 per execution and node**, however often the node runs (a `ForEach` over 500 items is one report). A read outside an
 execution (the host's own reads) is reported with caller `unknown`, at most once per tenant, CK type and hour. The
 guard remembers at most 10,000 tenant and CK type pairs for this throttle; when the table is full it drops the expired
-pairs, and while it is still full of active pairs a new pair is neither remembered nor reported (counted internally as
-dropped), so the active pairs keep their throttle and do not warn again within the hour. Reads inside
+pairs, and while it is still full of active pairs a new pair is neither remembered nor reported (counted as dropped in
+the counter `octo.engine.runtime_read.unknown_caller_dropped`), so the active pairs keep their throttle and do
+not warn again within the hour. Reads inside
 `RuntimeReadScope.Suppress()` are deliberate batch work and not reported. A failure of the guard itself - also of the
 logger it reports the failure to - never reaches the read.
 
@@ -67,8 +76,10 @@ behind `TryGetChildTenantAsync` and the platform-wide tenant lookup, the tenant 
 (`GetConfigurationAsync`, the read in `SetConfigurationAsync`), the stream-data archive and rollup archive
 enumerations (`MongoArchiveRuntimeStore.EnumerateAsync`, `MongoRollupArchiveRuntimeStore.EnumerateAsync` and
 `CountActiveRollupsForSourceAsync`, read by series resolution and the stream-data hosted services), the recompute
-jobs of an archive (`MongoRecomputeJobStore`, read by the computed-column backfill drain every tick) and the
-data-policy table load. The mesh adapter chart sets the section from `runtimeReadGuard.mode` / `runtimeReadGuard.maxTake`.
+jobs of an archive (`MongoRecomputeJobStore`, read by the computed-column backfill drain every tick), the
+data-policy table load and the engine's whole-registry walks: the stale-row purge on tenant create and attach
+(the system registry and the registry rows of every owner) and the registry walk of
+`ISystemContext.ReconcileTenantRegistryAsync`. The mesh adapter chart sets the section from `runtimeReadGuard.mode` / `runtimeReadGuard.maxTake`.
 
 ## Warning and metric
 
@@ -76,11 +87,18 @@ data-policy table load. The mesh adapter chart sets the section from `runtimeRea
   `Unbounded runtime-entity read`, with the structured fields `ReadKind`, `CkTypeId`, `TenantId`, `Take` (`null`,
   the number or `int.MaxValue`), `ReturnedCount` (`unknown` when the result cannot be counted without enumerating it),
   `MaxTake`, `NodeType`, `NodePath`, `PipelineId`, `PipelineName` (only when the host knows it; the mesh adapter
-  passes only the ids), `DataFlowId`, `ExecutionId`.
+  passes only the ids), `DataFlowId`, `ExecutionId`. `ReturnedCount` is `unknown` by design for a lazy result: the
+  guard never enumerates a result, so it never runs a lazy query twice.
 - Metric: counter `octo.engine.runtime_read.unbounded` (Prometheus `octo_engine_runtime_read_unbounded_total`) on the
   meter `Meshmakers.Octo.MongoDb`, labels `tenant`, `ck_type`, `node_type` (`unknown` outside a node) and `mode`. It is
   observable: a new series is exported as 0 at the first collection after its first hit and with its value from the
-  next one, so the first hit is an increase. At most 2000 series; further combinations count under `other`.
+  next one, so the first hit is an increase. At most 2000 series, the overflow series included, also when many new
+  combinations arrive at the same time; further combinations count under `other`.
+- Metric: histogram `octo.engine.runtime_read.effective_take` (unit entities), labels `tenant`, `ck_type`,
+  `node_type` and `read_kind`: the effective size of a bounded multiple-origin read above `MaxTake` (see "What counts
+  as unbounded"). At most 2000 series, the overflow series (`other` in every label) included.
+- Metric: counter `octo.engine.runtime_read.unknown_caller_dropped`, no labels: reads without execution not
+  reported because the unknown-caller table was full of active pairs.
   Known limitation: the "0 first" mark is shared by all metric readers of the process. The mesh adapter registers a
   Prometheus exporter and an OTLP exporter, but the Prometheus endpoint is served only with
   `Observability:PrometheusPort` above 0 (chart default 0; the mesh adapter sets none), so in the clusters only the OTLP
@@ -89,4 +107,5 @@ data-policy table load. The mesh adapter chart sets the section from `runtimeRea
 
 Dash0 (logs of the mesh adapters): filter the log body for `Unbounded runtime-entity read` and group by the
 attributes `TenantId`, `PipelineId` and `NodeType`; metric: `increase(octo_engine_runtime_read_unbounded_total[1h])` by
-`tenant`, `node_type`, `ck_type`.
+`tenant`, `node_type`, `ck_type`; large batches: `increase(octo_engine_runtime_read_effective_take_count[1h])` and the
+buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`, `node_type`, `read_kind`.

@@ -92,13 +92,25 @@ internal class TenantRepository(
 
     /// <summary>
     ///     Reports a multiple-origin read (entities summed over the origins) to the <see cref="ReadGuard" /> (AB#9824)
-    ///     and returns its result unchanged.
+    ///     and returns its result unchanged. The take applies per origin: a read unbounded per origin is reported as
+    ///     unbounded, a bounded one records its effective size (take x <paramref name="originCount" /> x
+    ///     <paramref name="directions" />).
     /// </summary>
     private IMultipleOriginResultSet<TDocument> ObserveMultipleOriginRead<TDocument>(
-        IMultipleOriginResultSet<TDocument> result, string readKind, string ckTypeId, int? take, int? keyCount)
+        IMultipleOriginResultSet<TDocument> result, string readKind, string ckTypeId, int? take, int? keyCount,
+        int originCount, int directions = 1)
     {
         var guard = ReadGuard;
-        if (guard != null && guard.IsCandidate(take, keyCount))
+        if (guard == null)
+        {
+            return result;
+        }
+
+        if (!guard.IsCandidate(take, keyCount))
+        {
+            guard.ObserveBatch(TenantId, readKind, ckTypeId, take, keyCount, originCount, directions);
+        }
+        else
         {
             long? returned = 0;
             foreach (var resultSet in result.Values)
@@ -831,7 +843,7 @@ internal class TenantRepository(
         if (graphDirection != GraphDirections.Any)
         {
             return ObserveMultipleOriginRead(await RunAsync(graphDirection), RuntimeReadKinds.AssociationTargets,
-                associationCkTypeId, take, KeyCount(targetRtIds));
+                associationCkTypeId, take, KeyCount(targetRtIds), originRtIdList.Count);
         }
 
         // Any = Inbound | Outbound. Associations are stored directed (originRtId -> targetRtId), so a
@@ -843,7 +855,8 @@ internal class TenantRepository(
         var inboundResult = await RunAsync(GraphDirections.Inbound);
         var outboundResult = await RunAsync(GraphDirections.Outbound);
         return ObserveMultipleOriginRead(MergeAssociationResultSets(inboundResult, outboundResult),
-            RuntimeReadKinds.AssociationTargets, associationCkTypeId, take, KeyCount(targetRtIds));
+            RuntimeReadKinds.AssociationTargets, associationCkTypeId, take, KeyCount(targetRtIds),
+            originRtIdList.Count, 2);
     }
 
     private static IMultipleOriginResultSet<TTargetEntity> MergeAssociationResultSets<TTargetEntity>(
@@ -932,12 +945,13 @@ internal class TenantRepository(
         var ckCacheService = await GetCkCacheServiceAsync();
         var originTypeGraph = await GetCkTypeGraphAsync(originCkTypeId);
         var targetTypeGraph = await GetCkTypeGraphAsync(targetCkTypeId);
+        var originRtIdList = originRtIds as IReadOnlyCollection<OctoObjectId> ?? originRtIds.ToList();
 
         var hierarchicalRtQuery =
             new MultipleOriginIndirectAssociationsRtQuery<TTargetEntity>(ckCacheService, TenantId,
                 mongoDbRepositoryDataSource,
                 queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false,
-                originRtIds,
+                originRtIdList,
                 originTypeGraph, roleId, graphDirection, targetTypeGraph);
 
         hierarchicalRtQuery.AddFieldFilterCriteria(queryOptions);
@@ -952,7 +966,8 @@ internal class TenantRepository(
             DataSecurityFilterRenderer.Build<TTargetEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
         return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
-            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(rtIds));
+            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(rtIds),
+            originRtIdList.Count);
     }
 
     public async Task<IMultipleOriginResultSet<RtEntity>> GetIndirectRtAssociationTargetsAsync(IOctoSession session,
@@ -961,11 +976,13 @@ internal class TenantRepository(
         RtCkId<CkTypeId> targetCkTypeId,
         RtEntityQueryOptions queryOptions, int? skip = null, int? take = null)
     {
-        var hierarchicalRtQuery = await CreateIndirectRtAssociationTargetsQueryAsync(session, originRtIds,
+        var originRtIdList = originRtIds as IReadOnlyCollection<OctoObjectId> ?? originRtIds.ToList();
+        var hierarchicalRtQuery = await CreateIndirectRtAssociationTargetsQueryAsync(session, originRtIdList,
             originCkTypeId, roleId, graphDirection, targetRtIds, targetCkTypeId, queryOptions);
 
         return ObserveMultipleOriginRead(await hierarchicalRtQuery.ExecuteQuery(session, skip, take),
-            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(targetRtIds));
+            RuntimeReadKinds.IndirectAssociationTargets, targetCkTypeId.ToString(), take, KeyCount(targetRtIds),
+            originRtIdList.Count);
     }
 
     /// <summary>

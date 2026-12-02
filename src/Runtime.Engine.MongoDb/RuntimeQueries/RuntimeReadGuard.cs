@@ -18,6 +18,12 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 ///         tenant, CK type and <see cref="UnknownCallerInterval" />. Reads inside <see cref="RuntimeReadScope.Suppress" />
 ///         are deliberate and not reported.
 ///     </para>
+///     <para>
+///         A multiple-origin association read applies its take per origin. It counts as unbounded only when it is
+///         unbounded per origin; its effective size (take x origins, x2 for <c>Any</c>) is recorded by
+///         <see cref="ObserveBatch" /> instead. The returned count is <c>unknown</c> for a lazy result by
+///         design: the guard never enumerates a result, so it never runs a lazy query twice.
+///     </para>
 /// </summary>
 internal sealed class RuntimeReadGuard
 {
@@ -42,13 +48,13 @@ internal sealed class RuntimeReadGuard
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerReported = new();
     private readonly ConcurrentDictionary<string, byte> _reportedConfigurationErrors = new();
-    private long _droppedUnknownCallerReports;
 
     /// <summary>
     ///     How many reads without execution were not reported because the unknown-caller table was full of active
-    ///     keys (<see cref="MaxUnknownCallerKeys" />).
+    ///     keys (<see cref="MaxUnknownCallerKeys" />); exported as
+    ///     <see cref="RuntimeReadGuardMetrics.DroppedUnknownCallerMetricName" />.
     /// </summary>
-    internal long DroppedUnknownCallerReports => Interlocked.Read(ref _droppedUnknownCallerReports);
+    internal long DroppedUnknownCallerReports => _metrics.DroppedUnknownCallerReports;
 
     public RuntimeReadGuard(IOptionsMonitor<RuntimeReadGuardOptions> options, RuntimeReadGuardMetrics metrics,
         ILogger<RuntimeReadGuard> logger)
@@ -233,6 +239,76 @@ internal sealed class RuntimeReadGuard
         }
     }
 
+    /// <summary>
+    ///     Records the effective size of a bounded multiple-origin association read. Such a read applies its
+    ///     <paramref name="take" /> per origin, so it may return up to take x <paramref name="originCount" /> x
+    ///     <paramref name="directions" /> entities. That batch is bounded: it raises no warning and is not counted as
+    ///     unbounded (those are the signals of a later Enforce mode). When its effective size exceeds
+    ///     <c>MaxTake</c>, it is recorded in <see cref="RuntimeReadGuardMetrics.EffectiveTakeMetricName" /> so large
+    ///     batches stay visible. A read that is unbounded per origin is left to <see cref="Observe" />; suppressed
+    ///     reads and mode Off record nothing. Never throws.
+    /// </summary>
+    /// <param name="tenantId">The tenant of the repository.</param>
+    /// <param name="readKind">The read method (<see cref="RuntimeReadKinds" />).</param>
+    /// <param name="ckTypeId">The target CK type.</param>
+    /// <param name="take">The per-origin take, or null.</param>
+    /// <param name="keyCount">The number of target ids the read is limited to, or null.</param>
+    /// <param name="originCount">The number of origins.</param>
+    /// <param name="directions">2 for direction <c>Any</c> (two directed reads merged per origin), otherwise 1.</param>
+    public void ObserveBatch(string tenantId, string readKind, string ckTypeId, int? take, int? keyCount,
+        int originCount, int directions)
+    {
+        try
+        {
+            var (mode, maxTake) = ResolveSettings();
+            if (mode == RuntimeReadGuardMode.Off || IsUnbounded(take, keyCount, maxTake))
+            {
+                return;
+            }
+
+            var caller = RuntimeReadScope.Current;
+            if (caller is { Suppressed: true })
+            {
+                return;
+            }
+
+            var effective = EffectiveTake(take, keyCount, originCount, directions);
+            if (effective > maxTake)
+            {
+                _metrics.RecordEffectiveTake(tenantId, ckTypeId, caller?.NodeType, readKind, effective);
+            }
+        }
+        catch (Exception e)
+        {
+            // Observability only: a failure here must never fail the read.
+            try
+            {
+                _logger.LogDebug(e, "Runtime read guard failed for CK type {CkTypeId} in tenant {TenantId}", ckTypeId,
+                    tenantId);
+            }
+            catch
+            {
+                // Nothing left to report to.
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The most entities a bounded multiple-origin read can return: the per-origin bound (the take, or the key
+    ///     count when that is smaller or the take is missing) x origins x directions.
+    /// </summary>
+    internal static long EffectiveTake(int? take, int? keyCount, int originCount, int directions)
+    {
+        long perOrigin = (take, keyCount) switch
+        {
+            ({ } t, { } k) => Math.Min(t, k),
+            ({ } t, null) => t,
+            (null, { } k) => k,
+            _ => 0
+        };
+        return perOrigin * Math.Max(originCount, 0) * Math.Max(directions, 1);
+    }
+
     private bool ShouldReport(RuntimeReadCaller? caller, string tenantId, string ckTypeId)
     {
         if (caller?.Execution is { } execution)
@@ -266,7 +342,7 @@ internal sealed class RuntimeReadGuard
                 {
                     // Full of active keys: keep their throttle (clearing them would report every one of them again)
                     // and leave the new key out.
-                    Interlocked.Increment(ref _droppedUnknownCallerReports);
+                    _metrics.RecordDroppedUnknownCallerReport();
                     return false;
                 }
             }

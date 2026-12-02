@@ -9,8 +9,12 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Query;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 
 using TestCkModel.Generated.Test.v1;
+
+using TenantRepository = Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.TenantRepository;
 
 using Xunit;
 
@@ -304,6 +308,45 @@ public class DeepGraphDataPermissionTests(DataPermissionTestFixture fixture)
             var page = await DeepGraphAsync(seed, Employee1, directed, 0, 1);
             Assert.Single(page.Items);
             Assert.Equal(full.TotalCount, page.TotalCount);
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    /// <summary>
+    ///     The prune path (a restricted caller, paged after pruning) reports an unbounded deep graph to the
+    ///     runtime read guard with the number of rows left after pruning; a bounded page stays silent.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrunePath_IsReportedToTheReadGuard_WithThePrunedCount(bool directed)
+    {
+        var seed = await SeedAsync();
+        fixture.Resolver.Table = CountryManagementOnlyTable();
+        using var probe = new ReadGuardProbe(new(),
+            (TenantRepository)seed.Repository);
+        try
+        {
+            using var execution = ReadGuardProbe.Execution();
+            IResultSet<RtDeepGraphQueryResult> pruned;
+            using (ReadGuardProbe.Node("DeepGraph@1", 0))
+            {
+                pruned = await DeepGraphAsync(seed, Employee1, directed);
+            }
+
+            using (ReadGuardProbe.Node("DeepGraphPage@1", 1))
+            {
+                await DeepGraphAsync(seed, Employee1, directed, 0, 1);
+            }
+
+            Assert.Equal(3, pruned.TotalCount);
+            var warning = Assert.Single(probe.UnboundedWarnings);
+            Assert.Equal("DeepGraph@1", warning["NodeType"]);
+            Assert.Equal(RuntimeReadKinds.DeepGraph, warning["ReadKind"]);
+            Assert.Equal((long)RowIds(pruned).Count, warning["ReturnedCount"]);
         }
         finally
         {

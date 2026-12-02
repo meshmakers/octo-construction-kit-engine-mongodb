@@ -452,8 +452,8 @@ public class SystemContext : TenantContext, ISystemContext
                 var context = CreateDetachedTenantContext(parentId, parentDatabase);
                 using var session = await context.GetAdminSessionAsync();
                 session.StartTransaction();
-                localRows = (await context.GetTenantRepositoryAsAdmin()
-                    .GetRtEntitiesByTypeAsync<RtTenant>(session, RtEntityQueryOptions.Create())).Items.ToList();
+                localRows = (await ReadRegistryAsync(() => context.GetTenantRepositoryAsAdmin()
+                    .GetRtEntitiesByTypeAsync<RtTenant>(session, RtEntityQueryOptions.Create()))).Items.ToList();
                 await session.CommitTransactionAsync();
             }
             catch (Exception ex)
