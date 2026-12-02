@@ -16,7 +16,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Query;
 
 /// <summary>
-///     AB#10286: the count-only form (take 0) of an indirect association navigation (<c>includeIndirect: true</c>):
+///     The count-only form (take 0) of an indirect association navigation (<c>includeIndirect: true</c>):
 ///     the asset repository asks for it when a connection selects <c>totalCount</c> and/or <c>pageInfo</c> alone. It
 ///     returns the same total as the item query, no target, and reduces every matched target to its id inside the
 ///     lookup, so no target document is carried through the group or returned. Mongo rejects
@@ -27,6 +27,9 @@ public class IndirectAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
 {
     private static readonly OctoObjectId SalzburgRtId = OctoObjectId.Parse(KnownRtIds.SalzburgStateOrProvince);
     private static readonly OctoObjectId TirolRtId = OctoObjectId.Parse("68fded922b85e5d74c05a560");
+
+    // A municipality of a district below Salzburg (testData/sampleRtModel.yaml).
+    private const string FilteredOutMunicipality = "Fusch";
 
     public static TheoryData<string> OptionShapes => ["Plain", "Sorted", "FieldFilter", "IncludeArchived"];
 
@@ -41,6 +44,7 @@ public class IndirectAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
         var unpaged = await RunAsync(repository, session, Options(shape), null, null);
         var countOnly = await RunAsync(repository, session, Options(shape), null, 0);
         var countOnlyWithSkip = await RunAsync(repository, session, Options(shape), 1, 0);
+        var plainCountOnly = await RunAsync(repository, session, Options("Plain"), null, 0);
 
         await session.CommitTransactionAsync();
 
@@ -58,7 +62,16 @@ public class IndirectAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
         }
 
         // The fixture has indirect municipalities below Salzburg; a total of 0 would prove nothing.
-        Assert.True(unpaged.Single(r => r.Key.RtId == SalzburgRtId).Value.TotalCount > 0);
+        var salzburgTotal = unpaged.Single(r => r.Key.RtId == SalzburgRtId).Value.TotalCount;
+        Assert.True(salzburgTotal > 0);
+
+        // The field filter leaves out one municipality below Salzburg: a count-only form that ignored the filter
+        // would report the plain total.
+        if (shape == "FieldFilter")
+        {
+            var plainSalzburgTotal = plainCountOnly.Single(r => r.Key.RtId == SalzburgRtId).Value.TotalCount;
+            Assert.Equal(plainSalzburgTotal - 1, salzburgTotal);
+        }
     }
 
     [Theory]
@@ -85,7 +98,7 @@ public class IndirectAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
     [Fact]
     public async Task SkipWithoutTake_IsRefusedOnTheItemPath_ButNotInTheCountOnlyForm()
     {
-        // The documented difference of AB#10286 AC2 (docs/runtime-query-guard.md of the asset repository): the item
+        // The documented difference (docs/runtime-query-guard.md of the asset repository): the item
         // path needs 'first' with 'after', the count-only form answers the total whatever the paging arguments say.
         var repository = fixture.GetSystemContext().GetTenantRepository();
         using var session = await repository.GetSessionAsync();
@@ -129,7 +142,7 @@ public class IndirectAssociationCountOnlyTests(SampleRtModelDataFixture fixture)
     {
         "Sorted" => RtEntityQueryOptions.Create().SortOrder("Name", SortOrders.Ascending),
         "FieldFilter" => RtEntityQueryOptions.Create()
-            .FieldFilter("Name", FieldFilterOperator.NotEquals, "no-such-municipality"),
+            .FieldFilter("Name", FieldFilterOperator.NotEquals, FilteredOutMunicipality),
         "IncludeArchived" => RtEntityQueryOptions.Create().Global(true),
         _ => RtEntityQueryOptions.Create()
     };

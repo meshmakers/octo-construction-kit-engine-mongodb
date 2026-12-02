@@ -96,7 +96,10 @@ data-policy table load and the engine's whole-registry walks: the stale-row purg
   combinations arrive at the same time; further combinations count under `other`.
 - Metric: histogram `octo.engine.runtime_read.effective_take` (unit entities), labels `tenant`, `ck_type`,
   `node_type` and `read_kind`: the effective size of a bounded multiple-origin read above `MaxTake` (see "What counts
-  as unbounded"). At most 2000 series, the overflow series (`other` in every label) included.
+  as unbounded"). At most 2000 series, the overflow series (`other` in every label) included. Bucket boundaries
+  (advised to the SDK): 1,000, 2,000, 5,000, 10,000, 20,000, 50,000, 100,000, 200,000, 500,000 and 1,000,000 entities;
+  a `MaxTake` above 1,000 leaves the lower buckets empty. Unlike the unbounded counter the histogram is not
+  observable: a new series starts with its first batch, so `increase()` over its `_count` shows 0 for that batch.
 - Metric: counter `octo.engine.runtime_read.unknown_caller_dropped`, no labels: reads without execution not
   reported because the unknown-caller table was full of active pairs.
   Known limitation: the "0 first" mark is shared by all metric readers of the process. The mesh adapter registers a
@@ -107,5 +110,8 @@ data-policy table load and the engine's whole-registry walks: the stale-row purg
 
 Dash0 (logs of the mesh adapters): filter the log body for `Unbounded runtime-entity read` and group by the
 attributes `TenantId`, `PipelineId` and `NodeType`; metric: `increase(octo_engine_runtime_read_unbounded_total[1h])` by
-`tenant`, `node_type`, `ck_type`; large batches: `increase(octo_engine_runtime_read_effective_take_count[1h])` and the
-buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`, `node_type`, `read_kind`.
+`tenant`, `node_type`, `ck_type`; large batches: `increase(octo_engine_runtime_read_effective_take_count[1h])` for the
+series that existed before, plus the series that started within the hour
+(`octo_engine_runtime_read_effective_take_count unless octo_engine_runtime_read_effective_take_count offset 1h`, whose
+value is the number of their batches), and the buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`,
+`node_type`, `read_kind`.

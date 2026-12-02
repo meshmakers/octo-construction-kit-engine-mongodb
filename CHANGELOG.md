@@ -5,8 +5,9 @@
 - AB#9959 Fix: the runtime read guard keeps its warning for reads that are unbounded per origin and makes large bounded
   batches visible without counting them as unbounded: a multiple-origin association read (direct, indirect, `Any`)
   bounded per origin records its effective size (take x origins, x2 for `Any`) above `MaxTake` in the new histogram
-  `octo.engine.runtime_read.effective_take`. The engine's whole-registry walks (stale-row purge on tenant create and
-  attach, the registry-row lookup, the reconcile walk) run suppressed and raise no unknown-caller warning. Both labelled
+  `octo.engine.runtime_read.effective_take` (bucket boundaries 1,000 to 1,000,000 advised to the SDK; a new series misses
+  its first batch in `increase()`, the doc names the query for new series). The engine's whole-registry walks
+  (stale-row purge on tenant create and attach, the registry-row lookup, the reconcile walk) run suppressed and raise no unknown-caller warning. Both labelled
   instruments never exceed 2000 series, also under concurrent first hits; the unknown-caller reports left out because
   the table is full are exported as `octo.engine.runtime_read.unknown_caller_dropped`. Known limitations documented:
   the "0 first" mark is shared by all metric readers, `ReturnedCount` is `unknown` for lazy results by design. Unit

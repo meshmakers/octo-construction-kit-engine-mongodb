@@ -149,8 +149,8 @@ public sealed class RuntimeReadGuardWiringTests(RuntimeReadGuardWiringFixture fi
     public async Task RegistryWalksOutsideAPipeline_RaiseNoUnknownCallerWarning()
     {
         var systemContext = (SystemContext)fixture.GetSystemContext();
-        var first = $"ab9959a{Guid.NewGuid():N}"[..20];
-        var second = $"ab9959b{Guid.NewGuid():N}"[..20];
+        var first = $"rrgwalka{Guid.NewGuid():N}"[..20];
+        var second = $"rrgwalkb{Guid.NewGuid():N}"[..20];
         Assert.Null(RuntimeReadScope.Current);
         try
         {

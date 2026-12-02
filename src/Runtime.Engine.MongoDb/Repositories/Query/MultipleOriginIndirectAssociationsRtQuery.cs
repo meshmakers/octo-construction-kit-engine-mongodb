@@ -152,7 +152,7 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
 
         AddPostStagesToPipeline(pipelineStageDefinitions);
 
-        // AB#10286: take 0 is the count-only form (a selection of totalCount and/or pageInfo alone, first: 0). The
+        // Take 0 is the count-only form (a selection of totalCount and/or pageInfo alone, first: 0). The
         // targets are still matched in the lookup (security, id, field and geospatial filters decide the total), but
         // each one is reduced to its _id there, so no target document is carried through the group or returned.
         var countOnly = take == 0;

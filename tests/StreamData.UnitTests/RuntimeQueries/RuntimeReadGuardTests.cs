@@ -548,6 +548,33 @@ public sealed class RuntimeReadGuardTests : IDisposable
         Assert.Equal(2, CollectDropped());
     }
 
+    /// <summary>
+    ///     The effective-take histogram advises buckets from MaxTake upwards: the SDK default ends at 10,000 and would
+    ///     put every large batch into two or three buckets.
+    /// </summary>
+    [Fact]
+    public void EffectiveTakeHistogram_AdvisesBucketsAboveMaxTake()
+    {
+        Histogram<long>? histogram = null;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, _) =>
+        {
+            if (instrument.Name == RuntimeReadGuardMetrics.EffectiveTakeMetricName &&
+                _meterFactory.Owns(instrument.Meter))
+            {
+                histogram = instrument as Histogram<long>;
+            }
+        };
+        listener.Start();
+
+        Assert.NotNull(histogram);
+        var boundaries = histogram.Advice?.HistogramBucketBoundaries;
+        Assert.NotNull(boundaries);
+        Assert.Equal(RuntimeReadGuardOptions.DefaultMaxTake, boundaries[0]);
+        Assert.Equal(boundaries.OrderBy(b => b), boundaries);
+        Assert.True(boundaries[^1] >= 1_000_000);
+    }
+
     private long CollectDropped()
     {
         long? value = null;

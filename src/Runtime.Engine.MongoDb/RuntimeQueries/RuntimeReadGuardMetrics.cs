@@ -35,7 +35,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 ///         or <c>increase()</c> over a series that starts at 1 shows 0 for that first hit. The unbounded counter is
 ///         observable: a series is exported as 0 at the first collection after its first hit and with its real value
 ///         from the next collection on, so every hit appears as an increase. The value lags one export interval behind
-///         the log line.
+///         the log line. The effective-take histogram is not observable: a new series starts with its first
+///         recording, so <c>increase()</c> over its <c>_count</c> misses the first batch of a series. Query new
+///         series separately (<c>..._count unless ..._count offset 1h</c>, see docs/runtime-read-guard.md).
 ///     </para>
 ///     <para>
 ///         <b>Known limitation:</b> the "exported as 0 first" mark is kept per series, not per metric reader. A host
@@ -51,6 +53,14 @@ internal sealed class RuntimeReadGuardMetrics
 
     /// <summary>Histogram name of the effective size of a large bounded batch.</summary>
     public const string EffectiveTakeMetricName = "octo.engine.runtime_read.effective_take";
+
+    /// <summary>
+    ///     Bucket boundaries advised for <see cref="EffectiveTakeMetricName" />. Every recorded value is above
+    ///     <c>MaxTake</c> (default 1000); the default OpenTelemetry boundaries end at 10,000 and spend most of their
+    ///     buckets below 1000, so they would put every large batch into two or three buckets.
+    /// </summary>
+    public static readonly IReadOnlyList<long> EffectiveTakeBucketBoundaries =
+        [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000];
 
     /// <summary>Counter name of the unknown-caller reports left out because the table was full.</summary>
     public const string DroppedUnknownCallerMetricName = "octo.engine.runtime_read.unknown_caller_dropped";
@@ -100,7 +110,9 @@ internal sealed class RuntimeReadGuardMetrics
             EffectiveTakeMetricName,
             unit: "{entity}",
             description: "Effective size (per-origin take x origins, x2 for direction Any) of a bounded " +
-                         "multiple-origin association read above RuntimeReadGuard:MaxTake. Not an unbounded read.");
+                         "multiple-origin association read above RuntimeReadGuard:MaxTake. Not an unbounded read.",
+            tags: null,
+            advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = EffectiveTakeBucketBoundaries });
         meter.CreateObservableCounter(
             DroppedUnknownCallerMetricName,
             () => Interlocked.Read(ref _droppedUnknownCallerReports),
