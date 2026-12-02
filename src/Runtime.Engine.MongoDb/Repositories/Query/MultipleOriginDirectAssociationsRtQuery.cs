@@ -106,11 +106,6 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
     protected override void AddPreStagesToPipelines(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
-        foreach (var stage in _geospatialFilters.SelectMany(nearFilter => nearFilter.Stages))
-        {
-            pipelineStageDefinitions.Add(new BsonDocumentPipelineStageDefinition<TTargetEntity, TTargetEntity>(stage));
-        }
-
         // Ensure that archived entities are not added to the result if defined.
         if (!_includeArchivedEntities)
         {

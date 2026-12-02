@@ -50,28 +50,23 @@ public class NestedAssociationNearFilterTests(ImportTestCkModelFixture fixture)
         double? maxDistance, string[] expectedNames)
     {
         var repository = fixture.GetSystemContext().GetTenantRepository();
-        await EnsureGeoIndexAsync(repository);
-        using var session = await repository.GetSessionAsync();
-        session.StartTransaction();
-        var seeded = await SeedAsync(repository, session);
-        var options = NearOptions(minDistance, maxDistance);
+        var positionCollection = TestPositionCollection(repository);
+        var geoIndexName = await positionCollection.Indexes.CreateOneAsync(
+            new CreateIndexModel<BsonDocument>(new BsonDocument("attributes.geoPosition", "2dsphere")),
+            cancellationToken: TestContext.Current.CancellationToken);
+        try
+        {
+            var (nestedNames, nestedTotal, topLevelNamesOfTheTargets) =
+                await QueryNestedAndTopLevelAsync(repository, minDistance, maxDistance);
 
-        var nested = await repository.GetRtAssociationTargetsAsync(session, seeded.OriginRtId,
-            TestCkIds.RtCkCustomerTypeId, ReferencesRoleId, TestCkIds.RtCkTestPositionTypeId,
-            GraphDirections.Outbound, null, options);
-        var topLevel = await repository.GetRtEntitiesByTypeAsync(session, TestCkIds.RtCkTestPositionTypeId,
-            NearOptions(minDistance, maxDistance));
-
-        var associatedRtIds = seeded.AssociatedRtIds.ToHashSet();
-        var topLevelNamesOfTheTargets = topLevel.Items
-            .Where(entity => associatedRtIds.Contains(entity.RtId))
-            .Select(entity => entity.GetAttributeStringValue("Name"))
-            .ToList();
-        var nestedNames = nested.Items.Select(entity => entity.GetAttributeStringValue("Name")).ToList();
-
-        Assert.Equal(expectedNames, nestedNames);
-        Assert.Equal(expectedNames.Length, nested.TotalCount);
-        Assert.Equal(topLevelNamesOfTheTargets, nestedNames);
+            Assert.Equal(expectedNames, nestedNames);
+            Assert.Equal(expectedNames.Length, nestedTotal);
+            Assert.Equal(topLevelNamesOfTheTargets, nestedNames);
+        }
+        finally
+        {
+            await positionCollection.Indexes.DropOneAsync(geoIndexName, TestContext.Current.CancellationToken);
+        }
     }
 
     [Theory]
@@ -120,17 +115,39 @@ public class NestedAssociationNearFilterTests(ImportTestCkModelFixture fixture)
         RtEntityQueryOptions.Create().NearGeospatialFilter("GeoPosition", SearchPoint, minDistance, maxDistance);
 
     /// <summary>
-    ///     The top-level near query runs <c>$geoNear</c>, which needs a 2dsphere index on the position.
+    ///     Runs in its own session, which ends before the caller drops the 2dsphere index the top-level
+    ///     <c>$geoNear</c> needs.
     /// </summary>
-    private static async Task EnsureGeoIndexAsync(ITenantRepository repository)
+    private static async Task<(List<string> NestedNames, long NestedTotal, List<string> TopLevelNamesOfTheTargets)>
+        QueryNestedAndTopLevelAsync(ITenantRepository repository, double? minDistance, double? maxDistance)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var seeded = await SeedAsync(repository, session);
+
+        var nested = await repository.GetRtAssociationTargetsAsync(session, seeded.OriginRtId,
+            TestCkIds.RtCkCustomerTypeId, ReferencesRoleId, TestCkIds.RtCkTestPositionTypeId,
+            GraphDirections.Outbound, null, NearOptions(minDistance, maxDistance));
+        var topLevel = await repository.GetRtEntitiesByTypeAsync(session, TestCkIds.RtCkTestPositionTypeId,
+            NearOptions(minDistance, maxDistance));
+        await session.AbortTransactionAsync();
+
+        var associatedRtIds = seeded.AssociatedRtIds.ToHashSet();
+        var topLevelNamesOfTheTargets = topLevel.Items
+            .Where(entity => associatedRtIds.Contains(entity.RtId))
+            .Select(entity => entity.GetAttributeStringValue("Name"))
+            .ToList();
+        var nestedNames = nested.Items.Select(entity => entity.GetAttributeStringValue("Name")).ToList();
+        return (nestedNames, nested.TotalCount, topLevelNamesOfTheTargets);
+    }
+
+    private static IMongoCollection<BsonDocument> TestPositionCollection(ITenantRepository repository)
     {
         var typedCollection = ((TenantRepository)repository).DataSource
             .GetRtDatabaseCollectionByTypeId<RtEntity>(TestCkIds.RtCkTestPositionTypeId)
             .GetMongoCollection();
-        var collection = typedCollection.Database.GetCollection<BsonDocument>(
+        return typedCollection.Database.GetCollection<BsonDocument>(
             typedCollection.CollectionNamespace.CollectionName);
-        await collection.Indexes.CreateOneAsync(
-            new CreateIndexModel<BsonDocument>(new BsonDocument("attributes.geoPosition", "2dsphere")));
     }
 
     private static async Task<(OctoObjectId OriginRtId, IReadOnlyList<OctoObjectId> AssociatedRtIds)> SeedAsync(
