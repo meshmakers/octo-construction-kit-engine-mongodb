@@ -17,8 +17,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 /// <summary>
 ///     AB#10489 on MongoDB: <c>Test/Country</c> and <c>Test/Continent</c> share the collection of their root
 ///     <c>Test/Location</c>. A non-system write that names <c>Country</c> never reaches a stored <c>Continent</c> - not
-///     through the write funnel (update, delete by id; answered like a missing entity) and not through a filter write
-///     (the filter matches only the named type's subtree, as a read does) - on a tenant without data-policy rules.
+///     through the write funnel (update, delete by id; answered like a missing entity), not through a filter write (the filter
+///     matches only the named type's subtree, as a read does) and not through a bulk upsert over an archived record (the
+///     raw read returns it with its stored type) - on a tenant without data-policy rules.
 /// </summary>
 [Collection(ImportTestCkModelCollection.Name)]
 public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture fixture)
@@ -104,13 +105,15 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
             update.SetAttributeValue("Name", ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String,
                 "rewritten");
             await repository.UpdateManyRtEntityAsync(session, filter, update);
-            // The single-entity writes need exactly one match; the continent is no match of the named type.
-            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
-                repository.UpdateOneRtEntityAsync(session, filter, update));
-            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
-                repository.ReplaceOneRtEntityAsync(session, filter, update));
-            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
-                repository.DeleteOneRtEntityAsync(session, SiblingType, filter, DeleteOptions.Erase));
+            // The single-entity writes need exactly one match; the continent is no match of the named type. The
+            // message pins the reason: no match of the named type, not a match that failed later.
+            var noMatch = TenantRepositoryException.EntityFilterReturnNotExactlyOne().Message;
+            Assert.Equal(noMatch, (await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.UpdateOneRtEntityAsync(session, filter, update))).Message);
+            Assert.Equal(noMatch, (await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.ReplaceOneRtEntityAsync(session, filter, update))).Message);
+            Assert.Equal(noMatch, (await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.DeleteOneRtEntityAsync(session, SiblingType, filter, DeleteOptions.Erase))).Message);
             await repository.DeleteManyRtEntitiesAsync(session, SiblingType, filter, DeleteOptions.Erase);
         }
 
@@ -170,6 +173,83 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
                 StoredType, FieldFilterCriteria.Create(), DeleteOptions.Erase));
         }
 
+        Assert.NotNull(await ReadContinentAsync(repository, storedRtId));
+    }
+
+    [Fact]
+    public async Task RawReads_ReturnAnArchivedRecordWithItsStoredType_SoAnUpsertNamedAsTheSiblingIsRefused()
+    {
+        // The engine's stored-type step (octo-construction-kit-engine PR 411) reads the stored records raw: no type,
+        // state or permission filter. On MongoDB an archived Continent is still returned, with its stored type, so a
+        // caller-scoped bulk upsert under the sibling type cannot replace it (an InsertOnly bulk replaces an archived
+        // record by id).
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-g");
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.DeleteOneRtEntityByRtIdAsync(session, StoredType, storedRtId,
+                new DeleteOptions { Strategy = DeleteStrategies.Archive });
+            await session.CommitTransactionAsync();
+        }
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            var raw = Assert.Single(await repository.GetRawRtEntitiesByRtIdAsync(session, SiblingType, [storedRtId]));
+            Assert.Equal(StoredType.FullName, raw.CkTypeId!.FullName);
+            Assert.Equal(RtState.Archived, raw.RtState);
+        }
+
+        // No transaction: a replace that got through would stay, so the raw read-back below can fail.
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.BulkInsertRtEntitiesAsync(session,
+                [new RtEntity(SiblingType, storedRtId, new Dictionary<string, object?> { ["Name"] = "replaced" })],
+                new BulkOperationOptions()));
+        }
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            var raw = Assert.Single(await repository.GetRawRtEntitiesByRtIdAsync(session, StoredType, [storedRtId]));
+            Assert.Equal(StoredType.FullName, raw.CkTypeId!.FullName);
+            Assert.Equal("Europe-10489-g", raw.GetAttributeValueOrDefault("Name"));
+        }
+    }
+
+    [Fact]
+    public async Task AssociationToAnEndStoredAsTheSibling_IsAnsweredExactlyLikeAMissingEnd()
+    {
+        // The real graph validation refuses a missing association end (message 9); the engine's stored-type step must
+        // give a sibling-stored end exactly that answer (engine PR 411), so the answer tells nothing about existence.
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-h");
+        var customerType = new RtCkId<CkTypeId>("Test/Customer");
+        var customerRtId = OctoObjectId.GenerateNewId();
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.ApplyChangesAsync(session,
+                [EntityUpdateInfo<RtEntity>.CreateInsert(new RtEntity(customerType, customerRtId))],
+                new OperationResult());
+            await session.CommitTransactionAsync();
+        }
+
+        async Task<string> AnswerAsync(OctoObjectId targetRtId)
+        {
+            // No transaction: an association that got through would stay.
+            using var session = await repository.GetSessionAsync(Caller);
+            var exception = await Record.ExceptionAsync(() => repository.ApplyChangesAsync(session,
+                [
+                    // References (N:M) targets System/Entity, so the sibling Country is a valid target type.
+                    AssociationUpdateInfo.CreateInsert(new RtEntityId(customerType, customerRtId),
+                        new RtEntityId(SiblingType, targetRtId), new RtCkId<CkAssociationRoleId>("Test/References"))
+                ], new OperationResult()));
+            Assert.NotNull(exception);
+            return $"{exception.GetType().Name}: {exception.Message.Replace(targetRtId.ToString(), "<rtId>")}";
+        }
+
+        var siblingAnswer = await AnswerAsync(storedRtId);
+        var missingAnswer = await AnswerAsync(OctoObjectId.GenerateNewId());
+
+        Assert.Equal(missingAnswer, siblingAnswer);
         Assert.NotNull(await ReadContinentAsync(repository, storedRtId));
     }
 }

@@ -6,7 +6,11 @@
   `UpdateManyRtEntityAsync`, `ReplaceOneRtEntityAsync`, `DeleteOneRtEntityAsync` and `DeleteManyRtEntitiesAsync` with a
   filter now carry the `ckTypeId` pre-filter of the named type and its derived types, exactly as a read of that type
   does. Before, a filter write that named a type matched every record of its collection root, so a sibling type could
-  update or delete entities of a guarded type. A record without a stored type never matches.
+  update or delete entities of a guarded type. A record without a stored type never matches. Ships with
+  octo-construction-kit-engine PR 411 (the stored-type step of the write funnel, bulk import and RT import); release
+  both together. A MongoDB integration test pins the raw reads that step relies on: an archived record is read with its
+  stored type, so an upsert over it under a sibling type is refused. Another one, on the real graph validation, shows
+  that an association end stored as a sibling type gets exactly the answer of a missing end.
 
 - AB#9959 Fix: the runtime read guard keeps its warning for reads that are unbounded per origin and makes large bounded
   batches visible without counting them as unbounded: a multiple-origin association read (direct, indirect, `Any`)
