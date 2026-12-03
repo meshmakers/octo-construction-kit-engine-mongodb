@@ -110,8 +110,8 @@ data-policy table load and the engine's whole-registry walks: the stale-row purg
 
 Dash0 (logs of the mesh adapters): filter the log body for `Unbounded runtime-entity read` and group by the
 attributes `TenantId`, `PipelineId` and `NodeType`; metric: `increase(octo_engine_runtime_read_unbounded_total[1h])` by
-`tenant`, `node_type`, `ck_type`; large batches: `increase(octo_engine_runtime_read_effective_take_count[1h])` for the
-series that existed before, plus the series that started within the hour
-(`octo_engine_runtime_read_effective_take_count unless octo_engine_runtime_read_effective_take_count offset 1h`, whose
-value is the number of their batches), and the buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`,
-`node_type`, `read_kind`.
+`tenant`, `node_type`, `ck_type`; large batches: the series that existed an hour ago plus the series that started
+within the hour, whose value is the number of their batches (an `increase()` over all series would count the later batches of a new
+series twice):
+`sum(increase(octo_engine_runtime_read_effective_take_count[1h]) and octo_engine_runtime_read_effective_take_count offset 1h) + sum(octo_engine_runtime_read_effective_take_count unless octo_engine_runtime_read_effective_take_count offset 1h)`,
+and the buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`, `node_type`, `read_kind`.
