@@ -276,17 +276,23 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
                         new Dictionary<string, object?> { ["Name"] = "inserted" }))
                 ], new OperationResult()));
             Assert.NotNull(exception);
-            return $"{exception.GetType().Name}: " + exception.Message.Replace(rtId.ToString(), "<rtId>");
+            // The outer message names the operation; the inner MongoDB write error names the collection, the index and
+            // the key, so both are compared (the rtId masked).
+            var bulkWrite = Assert.IsAssignableFrom<MongoDB.Driver.MongoBulkWriteException>(exception.InnerException);
+            var writeError = Assert.Single(bulkWrite.WriteErrors);
+            Assert.Equal(MongoDB.Driver.ServerErrorCategory.DuplicateKey, writeError.Category);
+            return $"{exception.GetType().Name}: {exception.Message} | {writeError.Message}"
+                .Replace(rtId.ToString(), "<rtId>");
         }
 
         var overTheCountry = await InsertContinentAsync(countryRtId);
         var overAContinent = await InsertContinentAsync(continentRtId);
 
         Assert.True(overAContinent == overTheCountry, $"over the Country: {overTheCountry} | over a Continent: {overAContinent}");
-        Assert.Contains("DuplicateKey", overTheCountry);
+        Assert.Contains("index: _id_", overTheCountry);
         using var readSession = await repository.GetSessionAsync();
         var raw = Assert.Single(await repository.GetRawRtEntitiesByRtIdAsync(readSession, countryType, [countryRtId]));
-        Assert.StartsWith(countryType.FullName, raw.CkTypeId!.FullName);
+        Assert.Equal(countryType.FullName, raw.CkTypeId!.FullName);
         Assert.Equal("Austria-10499", raw.GetAttributeValueOrDefault("Name"));
         Assert.Equal(archived, raw.RtState == RtState.Archived);
 
