@@ -26,6 +26,7 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
     // The stored type: Continent. The named sibling: Country.
     private static readonly RtCkId<CkTypeId> StoredType = new("Test/Continent");
     private static readonly RtCkId<CkTypeId> SiblingType = new("Test/Country");
+    private static readonly RtCkId<CkTypeId> RootType = new("Test/Location");
 
     private static readonly RtSecurityContext Caller =
         RtSecurityContext.ForUser("caller-10489", ["TenantManagement"], RtPrincipalKind.Client);
@@ -134,5 +135,39 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
 
         var stored = await ReadContinentAsync(repository, storedRtId);
         Assert.Equal("Europe-10489-d-renamed", stored!.GetAttributeValueOrDefault("Name"));
+    }
+
+    [Fact]
+    public async Task FilterWritesNamedAsTheBaseType_StillReachTheDerivedStoredType()
+    {
+        // A base type names its whole subtree (identity deletes sessions and tokens this way, CK migrations delete by
+        // base type): the type clause is the subtree, never only the named type.
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-e");
+        var filter = FieldFilterCriteria.Create().FieldEquals("Name", "Europe-10489-e");
+
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            session.StartTransaction();
+            await repository.DeleteManyRtEntitiesAsync(session, RootType, filter, DeleteOptions.Erase);
+            await session.CommitTransactionAsync();
+        }
+
+        Assert.Null(await ReadContinentAsync(repository, storedRtId));
+    }
+
+    [Fact]
+    public async Task FilterWriteWithoutAnyFilter_IsRefused_AndSelectsNothing()
+    {
+        // The type clause alone must never turn an empty filter into "every entity of the type".
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-f");
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await Assert.ThrowsAsync<TenantRepositoryException>(() => repository.DeleteManyRtEntitiesAsync(session,
+                StoredType, FieldFilterCriteria.Create(), DeleteOptions.Erase));
+        }
+
+        Assert.NotNull(await ReadContinentAsync(repository, storedRtId));
     }
 }

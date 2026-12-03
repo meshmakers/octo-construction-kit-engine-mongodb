@@ -35,17 +35,23 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
     }
 
     /// <summary>
-    ///     AB#10489: a filter write matches only entities stored as the named type or a type derived from it, exactly as a
-    ///     read of that type does. Several types share one collection, so without it a filter write that names an
-    ///     unguarded sibling type would update, replace or delete entities of a guarded type, past the type write
-    ///     restriction and the default writer rule that judge the named type's subtree. A record without a stored type
-    ///     never matches (fail closed).
+    ///     The selection of a filter write: the caller's filter (security, id and field filters; none at all is refused,
+    ///     as before, so an empty filter never selects a whole type), narrowed to entities stored as the named type or a
+    ///     type derived from it, exactly as a read of that type is (AB#10489). Several types share one collection, so
+    ///     without the type clause a filter write that names an unguarded sibling type would update, replace or delete
+    ///     entities of a guarded type, past the type write restriction and the default writer rule that judge the named
+    ///     type's subtree. A record without a stored type never matches (fail closed).
     /// </summary>
-    protected override void AddPreFieldFilters(List<FilterDefinition<TEntity>> filters)
+    private FilterDefinition<TEntity> CreateWriteFilter()
     {
-        base.AddPreFieldFilters(filters);
+        var filterDefinitions = CreateFilterDefinitions();
+        if (filterDefinitions == null)
+        {
+            throw TenantRepositoryException.NoFilterDefinitions();
+        }
+
         var ckTypeIds = _ckTypeGraph.GetAllDerivedTypes(true).Select(t => t.ToRtCkId()).ToList();
-        filters.Add(Builders<TEntity>.Filter.In(f => f.CkTypeId, ckTypeIds));
+        return Builders<TEntity>.Filter.And(filterDefinitions, Builders<TEntity>.Filter.In(f => f.CkTypeId, ckTypeIds));
     }
 
     /// <summary>
@@ -66,11 +72,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
 
     public async Task ReplaceOneAsync(IOctoSession session, TEntity rtEntity)
     {
-        var filterDefinitions = CreateFilterDefinitions();
-        if (filterDefinitions == null)
-        {
-            throw TenantRepositoryException.NoFilterDefinitions();
-        }
+        var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
         var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
@@ -88,11 +90,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
 
     public async Task UpdateOneAsync(IOctoSession session, TEntity rtEntity)
     {
-        var filterDefinitions = CreateFilterDefinitions();
-        if (filterDefinitions == null)
-        {
-            throw TenantRepositoryException.NoFilterDefinitions();
-        }
+        var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
         var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
@@ -110,11 +108,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
 
     public async Task DeleteOneAsync(IOctoSession session)
     {
-        var filterDefinitions = CreateFilterDefinitions();
-        if (filterDefinitions == null)
-        {
-            throw TenantRepositoryException.NoFilterDefinitions();
-        }
+        var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
         var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
@@ -132,11 +126,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
 
     public async Task DeleteManyAsync(IOctoSession session)
     {
-        var filterDefinitions = CreateFilterDefinitions();
-        if (filterDefinitions == null)
-        {
-            throw TenantRepositoryException.NoFilterDefinitions();
-        }
+        var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
         var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
@@ -150,11 +140,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
 
     public async Task UpdateManyAsync(IOctoSession session, TEntity rtEntity)
     {
-        var filterDefinitions = CreateFilterDefinitions();
-        if (filterDefinitions == null)
-        {
-            throw TenantRepositoryException.NoFilterDefinitions();
-        }
+        var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
         var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
