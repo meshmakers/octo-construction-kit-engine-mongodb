@@ -18,29 +18,10 @@ internal sealed record NearDistanceStages(IReadOnlyList<BsonDocument> Stages, st
     internal static NearDistanceStages Create(string attributePath, NearGeospatialFilter nearFilter)
     {
         var distanceFieldPath = attributePath + "_distance";
-        var coordinatesPath = $"${attributePath}.coordinates";
 
         var pointLatitude = DegreesToRadians(nearFilter.Point.Coordinates.Latitude);
         var pointLongitude = DegreesToRadians(nearFilter.Point.Coordinates.Longitude);
-        var targetLongitude = CoordinateInRadians(coordinatesPath, 0);
-        var targetLatitude = CoordinateInRadians(coordinatesPath, 1);
-
-        var haversine = new BsonDocument("$add", new BsonArray
-        {
-            SquaredSineOfHalf(new BsonDocument("$subtract", new BsonArray { targetLatitude, pointLatitude })),
-            new BsonDocument("$multiply", new BsonArray
-            {
-                Math.Cos(pointLatitude),
-                new BsonDocument("$cos", targetLatitude),
-                SquaredSineOfHalf(new BsonDocument("$subtract", new BsonArray { targetLongitude, pointLongitude }))
-            })
-        });
-
-        var distanceInMetres = new BsonDocument("$multiply", new BsonArray
-        {
-            2 * EarthRadiusInMetres,
-            new BsonDocument("$asin", new BsonDocument("$sqrt", new BsonDocument("$min", new BsonArray { 1, haversine })))
-        });
+        var nearestDistanceInMetres = NearestDistanceInMetres($"${attributePath}", pointLatitude, pointLongitude);
 
         var distanceRange = new BsonDocument("$type", "number");
         if (nearFilter.MinDistance.HasValue)
@@ -56,11 +37,85 @@ internal sealed record NearDistanceStages(IReadOnlyList<BsonDocument> Stages, st
         var stages = new List<BsonDocument>
         {
             new("$match", new BsonDocument($"{attributePath}.type", "Point")),
-            new("$addFields", new BsonDocument(distanceFieldPath, distanceInMetres)),
+            new("$addFields", new BsonDocument(distanceFieldPath, nearestDistanceInMetres)),
             new("$match", new BsonDocument(distanceFieldPath, distanceRange))
         };
 
         return new NearDistanceStages(stages, distanceFieldPath);
+    }
+
+    /// <summary>
+    ///     A path through a record array resolves to an array of positions, as for <c>$geoNear</c> on a multikey
+    ///     index; the distance is that of the nearest point, the distance <c>$geoNear</c> reports. A value that is no
+    ///     point with two numeric coordinates gives no distance (null), so its target is dropped instead of failing the
+    ///     aggregation.
+    /// </summary>
+    private static BsonDocument NearestDistanceInMetres(string attributeValuePath, double pointLatitude,
+        double pointLongitude)
+    {
+        var positionsAsArray = new BsonDocument("$cond", new BsonArray
+        {
+            new BsonDocument("$isArray", attributeValuePath),
+            attributeValuePath,
+            new BsonArray { attributeValuePath }
+        });
+
+        var distanceOfOnePosition = new BsonDocument("$cond", new BsonArray
+        {
+            IsPointWithNumericCoordinates("$$position"),
+            DistanceInMetres("$$position.coordinates", pointLatitude, pointLongitude),
+            BsonNull.Value
+        });
+
+        var distancesOfAllPositions = new BsonDocument("$map", new BsonDocument
+        {
+            { "input", positionsAsArray },
+            { "as", "position" },
+            { "in", distanceOfOnePosition }
+        });
+
+        return new BsonDocument("$min", distancesOfAllPositions);
+    }
+
+    private static BsonDocument IsPointWithNumericCoordinates(string positionVariable)
+    {
+        var coordinatesPath = positionVariable + ".coordinates";
+        var coordinatesOrEmpty = new BsonDocument("$cond", new BsonArray
+        {
+            new BsonDocument("$isArray", coordinatesPath),
+            coordinatesPath,
+            new BsonArray()
+        });
+
+        return new BsonDocument("$and", new BsonArray
+        {
+            new BsonDocument("$eq", new BsonArray { positionVariable + ".type", "Point" }),
+            new BsonDocument("$isNumber", new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 0 })),
+            new BsonDocument("$isNumber", new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 1 }))
+        });
+    }
+
+    private static BsonDocument DistanceInMetres(string coordinatesPath, double pointLatitude, double pointLongitude)
+    {
+        var targetLongitude = CoordinateInRadians(coordinatesPath, 0);
+        var targetLatitude = CoordinateInRadians(coordinatesPath, 1);
+
+        var haversine = new BsonDocument("$add", new BsonArray
+        {
+            SquaredSineOfHalf(new BsonDocument("$subtract", new BsonArray { targetLatitude, pointLatitude })),
+            new BsonDocument("$multiply", new BsonArray
+            {
+                Math.Cos(pointLatitude),
+                new BsonDocument("$cos", targetLatitude),
+                SquaredSineOfHalf(new BsonDocument("$subtract", new BsonArray { targetLongitude, pointLongitude }))
+            })
+        });
+
+        return new BsonDocument("$multiply", new BsonArray
+        {
+            2 * EarthRadiusInMetres,
+            new BsonDocument("$asin", new BsonDocument("$sqrt", new BsonDocument("$min", new BsonArray { 1, haversine })))
+        });
     }
 
     private static double DegreesToRadians(double degrees) => degrees * Math.PI / 180;

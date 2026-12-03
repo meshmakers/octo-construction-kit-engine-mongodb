@@ -30,6 +30,7 @@ public class NestedAssociationNearFilterTests(ImportTestCkModelFixture fixture)
     private const string AtThePoint = "a-at-the-point";
     private const string FiveKilometres = "b-five-kilometres";
     private const string FiftyKilometres = "c-fifty-kilometres";
+    private const string WithoutPosition = "d-without-position";
     private const string OneKilometreNotAssociated = "e-one-kilometre-not-associated";
 
     private static readonly Point SearchPoint = new(new Position(47.8, 13.0));
@@ -162,7 +163,8 @@ public class NestedAssociationNearFilterTests(ImportTestCkModelFixture fixture)
         {
             await InsertPositionAsync(repository, session, FiftyKilometres, new Position(48.25, 13.0)),
             await InsertPositionAsync(repository, session, AtThePoint, new Position(47.8, 13.0)),
-            await InsertPositionAsync(repository, session, FiveKilometres, new Position(47.845, 13.0))
+            await InsertPositionAsync(repository, session, FiveKilometres, new Position(47.845, 13.0)),
+            await InsertTargetWhosePositionWasRemovedAsync(repository, session)
         };
         await InsertPositionAsync(repository, session, OneKilometreNotAssociated, new Position(47.809, 13.0));
 
@@ -188,5 +190,21 @@ public class NestedAssociationNearFilterTests(ImportTestCkModelFixture fixture)
 
         await repository.InsertOneRtEntityAsync(session, testPosition);
         return testPosition.RtId;
+    }
+
+    /// <summary>
+    ///     GeoPosition is mandatory in the test model, so the repository refuses a target without one; a stored
+    ///     document can still lack it (written before the attribute became mandatory), so it is removed in the store.
+    /// </summary>
+    private static async Task<OctoObjectId> InsertTargetWhosePositionWasRemovedAsync(ITenantRepository repository,
+        IOctoSession session)
+    {
+        var targetRtId = await InsertPositionAsync(repository, session, WithoutPosition, new Position(47.8, 13.0));
+        var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
+        var updateResult = await TestPositionCollection(repository).UpdateOneAsync(sessionHandle,
+            new BsonDocument("_id", targetRtId.ToObjectId()),
+            new BsonDocument("$unset", new BsonDocument("attributes.geoPosition", "")));
+        Assert.Equal(1, updateResult.ModifiedCount);
+        return targetRtId;
     }
 }

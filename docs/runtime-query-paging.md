@@ -360,5 +360,11 @@ edge. `NearDistanceStages` therefore filters after the targets are joined: `$mat
 of the distance into the field `$geoNear` writes (`<attribute>_distance`, haversine on the sphere `$geoNear` uses,
 radius 6378.1 km; it differed from the `$geoNear` distance by less than a micrometre on MongoDB 8.0), `$match` on the
 distance range. Without a caller sort the page is sorted by that distance, then `_id`. These stages need no 2dsphere
-index; the top-level `$geoNear` does. Tests: `NestedAssociationNearFilterTests` (max, min, both and neither distance
-against the top-level query, a page, `take: 0`, a caller sort).
+index; the top-level `$geoNear` does.
+
+A path through a record array resolves to an array of positions (as for `$geoNear` on a multikey index); the distance
+is that of the nearest point, and the range is applied to it. A value that is no point with two numeric coordinates
+(no position, an empty array, another geometry, text coordinates) gives no distance and drops the target; it never
+fails the aggregation. Tests: `NestedAssociationNearFilterTests` (max, min, both and neither distance against the
+top-level query, a page, `take: 0`, a caller sort, an associated target without a position) and
+`NearDistanceStagesTests` (the stages on a single point, a record array and values that are no point).
