@@ -58,16 +58,21 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
     public async Task FunnelUpdateNamedAsTheSibling_IsRefusedLikeAMissingEntity_AndTheContinentIsUnchanged()
     {
         var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-a");
-        var update = new RtEntity(SiblingType, storedRtId,
-            new Dictionary<string, object?> { ["Name"] = "rewritten" });
-
         // No transaction: a write that got through would stay, so the read-back below can fail.
-        using (var session = await repository.GetSessionAsync(Caller))
+        async Task<string> AnswerAsync(OctoObjectId rtId)
         {
-            await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.ApplyChangesAsync(session,
-                [EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(SiblingType, storedRtId), update)],
+            using var session = await repository.GetSessionAsync(Caller);
+            var exception = await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.ApplyChangesAsync(
+                session,
+                [
+                    EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(SiblingType, rtId),
+                        new RtEntity(SiblingType, rtId, new Dictionary<string, object?> { ["Name"] = "rewritten" }))
+                ],
                 new OperationResult()));
+            return exception.Message.Replace(rtId.ToString(), "<rtId>");
         }
+
+        Assert.Equal(await AnswerAsync(OctoObjectId.GenerateNewId()), await AnswerAsync(storedRtId));
 
         var stored = await ReadContinentAsync(repository, storedRtId);
         Assert.NotNull(stored);
@@ -82,11 +87,16 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-b");
 
         // No transaction: a delete or archive that got through would stay, so the read-back below can fail.
-        using (var session = await repository.GetSessionAsync(Caller))
+        async Task<string> AnswerAsync(OctoObjectId rtId)
         {
-            await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.DeleteOneRtEntityByRtIdAsync(session,
-                SiblingType, storedRtId, new DeleteOptions { Strategy = strategy }));
+            using var session = await repository.GetSessionAsync(Caller);
+            var exception = await Assert.ThrowsAsync<EntityNotFoundException>(() =>
+                repository.DeleteOneRtEntityByRtIdAsync(session, SiblingType, rtId,
+                    new DeleteOptions { Strategy = strategy }));
+            return exception.Message.Replace(rtId.ToString(), "<rtId>");
         }
+
+        Assert.Equal(await AnswerAsync(OctoObjectId.GenerateNewId()), await AnswerAsync(storedRtId));
 
         var stored = await ReadContinentAsync(repository, storedRtId);
         Assert.NotNull(stored);
@@ -169,8 +179,10 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         // No transaction: an erase that got through would stay, so the read-back below can fail.
         using (var session = await repository.GetSessionAsync())
         {
-            await Assert.ThrowsAsync<TenantRepositoryException>(() => repository.DeleteManyRtEntitiesAsync(session,
-                StoredType, FieldFilterCriteria.Create(), DeleteOptions.Erase));
+            var refused = await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.DeleteManyRtEntitiesAsync(session, StoredType, FieldFilterCriteria.Create(),
+                    DeleteOptions.Erase));
+            Assert.Equal(TenantRepositoryException.NoFilterDefinitions().Message, refused.Message);
         }
 
         Assert.NotNull(await ReadContinentAsync(repository, storedRtId));
@@ -249,6 +261,10 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         var siblingAnswer = await AnswerAsync(storedRtId);
         var missingAnswer = await AnswerAsync(OctoObjectId.GenerateNewId());
 
+        // The answer comes from the graph validation (message 9, EntityNotFound for the named Country), not from an
+        // earlier refusal that would hit both calls alike.
+        Assert.Contains("Entity 'Test/Country", missingAnswer);
+        Assert.Contains("does not exist", missingAnswer);
         Assert.Equal(missingAnswer, siblingAnswer);
         Assert.NotNull(await ReadContinentAsync(repository, storedRtId));
     }
