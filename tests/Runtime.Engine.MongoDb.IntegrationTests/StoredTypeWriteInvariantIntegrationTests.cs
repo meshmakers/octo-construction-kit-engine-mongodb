@@ -60,9 +60,9 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         var update = new RtEntity(SiblingType, storedRtId,
             new Dictionary<string, object?> { ["Name"] = "rewritten" });
 
+        // No transaction: a write that got through would stay, so the read-back below can fail.
         using (var session = await repository.GetSessionAsync(Caller))
         {
-            session.StartTransaction();
             await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.ApplyChangesAsync(session,
                 [EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(SiblingType, storedRtId), update)],
                 new OperationResult()));
@@ -80,9 +80,9 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
     {
         var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-b");
 
+        // No transaction: a delete or archive that got through would stay, so the read-back below can fail.
         using (var session = await repository.GetSessionAsync(Caller))
         {
-            session.StartTransaction();
             await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.DeleteOneRtEntityByRtIdAsync(session,
                 SiblingType, storedRtId, new DeleteOptions { Strategy = strategy }));
         }
@@ -100,16 +100,18 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
 
         using (var session = await repository.GetSessionAsync(Caller))
         {
-            session.StartTransaction();
             var update = await repository.CreateTransientRtEntityByRtCkIdAsync(SiblingType);
             update.SetAttributeValue("Name", ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String,
                 "rewritten");
             await repository.UpdateManyRtEntityAsync(session, filter, update);
-            // Exactly one match is required; the continent is no match of the named type.
+            // The single-entity writes need exactly one match; the continent is no match of the named type.
             await Assert.ThrowsAsync<TenantRepositoryException>(() =>
                 repository.UpdateOneRtEntityAsync(session, filter, update));
+            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.ReplaceOneRtEntityAsync(session, filter, update));
+            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.DeleteOneRtEntityAsync(session, SiblingType, filter, DeleteOptions.Erase));
             await repository.DeleteManyRtEntitiesAsync(session, SiblingType, filter, DeleteOptions.Erase);
-            await session.CommitTransactionAsync();
         }
 
         var stored = await ReadContinentAsync(repository, storedRtId);
@@ -161,9 +163,9 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         // The type clause alone must never turn an empty filter into "every entity of the type".
         var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-f");
 
+        // No transaction: an erase that got through would stay, so the read-back below can fail.
         using (var session = await repository.GetSessionAsync())
         {
-            session.StartTransaction();
             await Assert.ThrowsAsync<TenantRepositoryException>(() => repository.DeleteManyRtEntitiesAsync(session,
                 StoredType, FieldFilterCriteria.Create(), DeleteOptions.Erase));
         }

@@ -279,12 +279,14 @@ effects: GridFS deletes and replaces happen at once outside a transaction (insid
 refusal after them would leave a copy without its bytes. The `attributes: null` repair statement (AB#5148) carries the
 same write filter as the update it heals, so it neither heals nor counts a document the session may not write. A filter write (`UpdateOne`,
 `UpdateMany`, `ReplaceOne`, `DeleteOne`, `DeleteMany` by field filter, `Mutation`) adds the same clause to its selection,
-so it simply does not select a copy the session may not touch - silently and without a read. Every filter write also
-carries the `ckTypeId` clause of the named type and its derived types, exactly like a read of that type (AB#10489): a
-filter write that names a type never selects a record of a sibling type sharing the collection, nor one without a
-stored type; a filter write without an id, field or data-permission filter is still refused (`NoFilterDefinitions`). The scope is set and
+so it simply does not select a copy the session may not touch - silently and without a read. The scope is set and
 restored in `try`/`finally` inside the funnel call only (AsyncLocal): a concurrent session never sees it, and nothing
 after the call runs with it.
+
+Independently of the sync origin, every filter write (`Mutation`, every session) carries the `ckTypeId` clause of the
+named type and its derived types, exactly like a read of that type (AB#10489): a filter write that names a type never
+selects a record of a sibling type sharing the collection, nor one without a stored type; a filter write without an id,
+field or data-permission filter is still refused (`NoFilterDefinitions`).
 
 **Not covered** (known limitations):
 
