@@ -26,6 +26,8 @@ public class NearDistanceStagesTests(ImportTestCkModelFixture fixture)
 {
     private const string PositionPath = "attributes.locations.attributes.position";
 
+    private const double OutOfRangeLongitudeAtTheSearchPoint = 13.0 + 360.0;
+
     private static readonly Point SearchPoint = new(new Position(47.8, 13.0));
 
     [Fact]
@@ -67,7 +69,7 @@ public class NearDistanceStagesTests(ImportTestCkModelFixture fixture)
     }
 
     [Fact]
-    public async Task NearStages_IgnorePositionsWithNonFiniteCoordinates_AndKeepTheirValidSiblings()
+    public async Task NearStages_IgnorePositionsWithInvalidCoordinates_AndKeepTheirValidSiblings()
     {
         var scratchCollection = await CreateScratchCollectionAsync();
         try
@@ -79,18 +81,25 @@ public class NearDistanceStagesTests(ImportTestCkModelFixture fixture)
                     LocationArray(Point(double.PositiveInfinity, 47.8), Point(13.0, 47.845))),
                 Document("array-nan-and-five-kilometres",
                     LocationArray(Point(double.NaN, 47.8), Point(13.0, 47.845))),
+                Document("array-out-of-range-and-five-kilometres",
+                    LocationArray(Point(OutOfRangeLongitudeAtTheSearchPoint, 47.8), Point(13.0, 47.845))),
                 Document("single-point-positive-infinity", SingleLocation(Point(double.PositiveInfinity, 47.8))),
                 Document("single-point-negative-infinity", SingleLocation(Point(13.0, double.NegativeInfinity))),
-                Document("single-point-nan", SingleLocation(Point(13.0, double.NaN)))
+                Document("single-point-nan", SingleLocation(Point(13.0, double.NaN))),
+                Document("single-point-longitude-out-of-range",
+                    SingleLocation(Point(OutOfRangeLongitudeAtTheSearchPoint, 47.8)))
             ], cancellationToken: TestContext.Current.CancellationToken);
 
             var matchedDocuments = await RunNearStagesWithinTenKilometresAsync(scratchCollection);
 
             Assert.Equal(
-                ["single-point-at-the-point", "array-infinity-and-five-kilometres", "array-nan-and-five-kilometres"],
+                [
+                    "single-point-at-the-point", "array-infinity-and-five-kilometres",
+                    "array-nan-and-five-kilometres", "array-out-of-range-and-five-kilometres"
+                ],
                 matchedDocuments.Select(document => document["name"].AsString));
-            Assert.InRange(NearestDistanceOfArrayDocument(matchedDocuments[1]), 4_900, 5_100);
-            Assert.InRange(NearestDistanceOfArrayDocument(matchedDocuments[2]), 4_900, 5_100);
+            Assert.All(matchedDocuments.Skip(1),
+                arrayDocument => Assert.InRange(NearestDistanceOfArrayDocument(arrayDocument), 4_900, 5_100));
         }
         finally
         {
