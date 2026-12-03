@@ -139,6 +139,78 @@ public sealed class RuntimeReadGuardWiringTests(RuntimeReadGuardWiringFixture fi
         Assert.Equal(allBefore + 1, AllUnboundedWarnings());
     }
 
+    /// <summary>
+    ///     The engine's own whole-registry reads outside a pipeline - the stale-row purge on tenant create
+    ///     (system registry and every owner's registry rows) and the reconcile walk over the child registries - run
+    ///     suppressed and raise no unknown-caller warning. The throttle of every tenant involved is cleared first, so a
+    ///     read that was not suppressed would be reported.
+    /// </summary>
+    [Fact]
+    public async Task RegistryWalksOutsideAPipeline_RaiseNoUnknownCallerWarning()
+    {
+        var systemContext = (SystemContext)fixture.GetSystemContext();
+        var first = $"rrgwalka{Guid.NewGuid():N}"[..20];
+        var second = $"rrgwalkb{Guid.NewGuid():N}"[..20];
+        Assert.Null(RuntimeReadScope.Current);
+        try
+        {
+            systemContext.InvalidateTenantResolveImportGuards(systemContext.TenantId);
+            var before = AllUnboundedWarnings();
+
+            // The second create purges stale rows: it reads the system registry and the first tenant's registry rows.
+            foreach (var tenantId in new[] { first, second })
+            {
+                using var session = await systemContext.GetAdminSessionAsync();
+                session.StartTransaction();
+                await systemContext.CreateChildTenantAsync(session, tenantId, tenantId);
+                await session.CommitTransactionAsync();
+            }
+
+            // The dry-run reconcile walks the registry of every child.
+            using (var adminSession = await systemContext.GetAdminSessionAsync())
+            {
+                await systemContext.ReconcileTenantRegistryAsync(adminSession);
+            }
+
+            Assert.Equal(before, AllUnboundedWarnings());
+
+            // The guard is live for these tenants: an unsuppressed whole-registry read outside a pipeline is reported.
+            systemContext.InvalidateTenantResolveImportGuards(systemContext.TenantId);
+            var repository = systemContext.GetTenantRepository();
+            using (var session = await repository.GetSessionAsync())
+            {
+                await repository
+                    .GetRtEntitiesByTypeAsync<Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2.RtTenant>(
+                        session, RtEntityQueryOptions.Create());
+            }
+
+            Assert.Equal(before + 1, AllUnboundedWarnings());
+        }
+        finally
+        {
+            foreach (var tenantId in new[] { second, first })
+            {
+                await DeleteTenantQuietlyAsync(systemContext, tenantId);
+            }
+        }
+    }
+
+    private static async Task DeleteTenantQuietlyAsync(SystemContext systemContext, string tenantId)
+    {
+        try
+        {
+            using var session = await systemContext.GetAdminSessionAsync();
+            session.StartTransaction();
+            var handle = await systemContext.DeleteChildTenantMetadataAsync(session, tenantId);
+            await session.CommitTransactionAsync();
+            await systemContext.DropTenantDatabaseAsync(handle, tenantId);
+        }
+        catch
+        {
+            // The tenant was not created.
+        }
+    }
+
     private int AllUnboundedWarnings() => fixture.Logs.Entries.Count(e =>
         e.Level == LogLevel.Warning && e.Category == typeof(RuntimeReadGuard).FullName &&
         e.Message.StartsWith("Unbounded runtime-entity read", StringComparison.Ordinal));

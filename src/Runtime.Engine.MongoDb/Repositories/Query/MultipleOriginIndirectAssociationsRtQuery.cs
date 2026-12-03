@@ -10,6 +10,7 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic.Builders;
 
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using MongoDB.Driver.GeoJsonObjectModel;
 
@@ -151,6 +152,18 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
 
         AddPostStagesToPipeline(pipelineStageDefinitions);
 
+        // Take 0 is the count-only form (a selection of totalCount and/or pageInfo alone, first: 0). The
+        // targets are still matched in the lookup (security, id, field and geospatial filters decide the total), but
+        // each one is reduced to its _id there, so no target document is carried through the group or returned.
+        var countOnly = take == 0;
+        if (countOnly)
+        {
+            pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Project<TTargetEntity, TTargetEntity>(
+                new BsonDocument("_id", 1)));
+        }
+
+        LookupPipelineObserver?.Invoke(RenderLookupStages(pipelineStageDefinitions));
+
         var projectDefinition = (ProjectionDefinition<BsonDocument, BsonDocument>)
             new BsonDocument
             {
@@ -217,7 +230,14 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
             (AggregateExpressionDefinition<BsonDocument, QueryMultipleResult<TTargetEntity>>)
             "{ _id: '$_id', totalCount: {$size: '$_associations' }, 'targets': '$_associations'}");
 
-        if (skip.HasValue)
+        if (countOnly)
+        {
+            // Mongo rejects "$slice: [x, skip, 0]"; the count-only form returns the total and no target.
+            aggregate2 = aggregate.ReplaceWith(
+                (AggregateExpressionDefinition<BsonDocument, QueryMultipleResult<TTargetEntity>>)
+                "{ _id: '$_id', totalCount: {$size: '$_associations' }, 'targets': []}");
+        }
+        else if (skip.HasValue)
         {
             var query =
                 "{ _id: '$_id', totalCount: {$size: '$_associations' }, 'targets': {'$slice': ['$_associations', " +
@@ -244,6 +264,24 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         }
 
         return new MultipleOriginResultSet<TTargetEntity>(result);
+    }
+
+    /// <summary>
+    ///     Test hook: receives the rendered stages of the lookup sub-pipeline over the target collection, once per
+    ///     <see cref="ExecuteQuery" />.
+    /// </summary>
+    internal Action<IReadOnlyList<BsonDocument>>? LookupPipelineObserver { get; set; }
+
+    private IReadOnlyList<BsonDocument> RenderLookupStages(IList<IPipelineStageDefinition> stages)
+    {
+        if (LookupPipelineObserver == null || stages.Count == 0)
+        {
+            return [];
+        }
+
+        var renderArgs = new RenderArgs<TTargetEntity>(
+            BsonSerializer.SerializerRegistry.GetSerializer<TTargetEntity>(), BsonSerializer.SerializerRegistry);
+        return PipelineDefinition<TTargetEntity, TTargetEntity>.Create(stages).Render(renderArgs).Documents.ToList();
     }
 
     private SecretAttributeReadNormalizer? _secretAttributeReadNormalizer;

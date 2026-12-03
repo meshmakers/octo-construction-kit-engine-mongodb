@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- AB#9959 Fix: the runtime read guard keeps its warning for reads that are unbounded per origin and makes large bounded
+  batches visible without counting them as unbounded: a multiple-origin association read (direct, indirect, `Any`)
+  bounded per origin records its effective size (take x origins, x2 for `Any`) above `MaxTake` in the new histogram
+  `octo.engine.runtime_read.effective_take` (bucket boundaries 1,000 to 1,000,000 advised to the SDK; a new series misses
+  its first batch in `increase()`, the doc names the query for new series). The engine's whole-registry walks
+  (stale-row purge on tenant create and attach, the registry-row lookup, the reconcile walk) run suppressed and raise no unknown-caller warning. Both labelled
+  instruments never exceed 2000 series, also under concurrent first hits; the unknown-caller reports left out because
+  the table is full are exported as `octo.engine.runtime_read.unknown_caller_dropped`. Known limitations documented:
+  the "0 first" mark is shared by all metric readers, `ReturnedCount` is `unknown` for lazy results by design. Unit
+  tests `RuntimeReadGuardTests`, integration tests `RuntimeReadGuardCoverageTests` (indirect targets, both deep-graph
+  overloads, graph by id, the cached graph-by-type page, direction `Any`), `DeepGraphDataPermissionTests` (prune path)
+  and `RuntimeReadGuardWiringTests` (registry walks). Docs `docs/runtime-read-guard.md`.
+- AB#10286 Fix: the count-only form (take 0) of an indirect association read (`GetIndirectRtAssociationTargetsAsync`)
+  returns the total and no target: every matched target is reduced to its `_id` inside the lookup, so no target document
+  is grouped or returned. Before, take 0 ran into Mongo's refusal of `$slice: [x, skip, 0]`. Filters and totals are
+  unchanged. Integration tests `IndirectAssociationCountOnlyTests`.
 - AB#9860 Fix: both paths of a nested direct association that split a batch of origins into dense and sparse ones -
   the count-only form (take 0) and the sorted, limited page - decide it with one covered aggregate on the association
   collection (`$match` on the origins, role and far-side types, `$group` by the connect field) instead of one capped

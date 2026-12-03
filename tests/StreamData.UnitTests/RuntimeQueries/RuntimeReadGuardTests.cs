@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 using Microsoft.Extensions.Logging;
@@ -395,6 +397,230 @@ public sealed class RuntimeReadGuardTests : IDisposable
 
         Assert.Equal(0, collections[0].Single().Value);
         Assert.Equal(1, collections[1].Single().Value);
+    }
+
+    // ── Batches, series cap, dropped unknown-caller reports ─────────────────────────────────
+
+    [Theory]
+    [InlineData(100, null, 50, 1, 5000)]
+    [InlineData(100, null, 50, 2, 10000)]
+    [InlineData(100, 3, 50, 1, 150)]
+    [InlineData(null, 20, 10, 1, 200)]
+    [InlineData(int.MaxValue, 5, 1000, 2, 10000)]
+    [InlineData(1000, null, int.MaxValue, 2, 1000L * int.MaxValue * 2)]
+    [InlineData(10, null, 0, 1, 0)]
+    public void EffectiveTake_IsThePerOriginBound_TimesOrigins_TimesDirections(int? take, int? keyCount,
+        int originCount, int directions, long expected)
+    {
+        Assert.Equal(expected, RuntimeReadGuard.EffectiveTake(take, keyCount, originCount, directions));
+    }
+
+    [Fact]
+    public void ObserveBatch_BoundedPerOrigin_OverManyOrigins_RecordsTheEffectiveSize_AndNoWarningOrUnboundedCount()
+    {
+        using var execution = RuntimeReadScope.BeginExecution(new RuntimeReadExecution(Tenant, "p", null, "f", "e"));
+        using var node = RuntimeReadScope.BeginNode("GetAssociations@1", "GetAssociations@1");
+
+        var recorded = CollectEffectiveTakes(() =>
+        {
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 100, null, 50, 1);
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 100, null, 50, 2);
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.IndirectAssociationTargets, CkType, 1000, null, 2, 1);
+        });
+
+        Assert.Empty(_logger.Warnings);
+        Assert.Equal(0, CollectCount(Tenant, CkType, "GetAssociations@1"));
+        Assert.Equal(new long[] { 5000, 10000, 2000 }, recorded.Select(r => r.Value));
+        Assert.All(recorded, r =>
+        {
+            Assert.Equal(Tenant, r.Tags["tenant"]);
+            Assert.Equal(CkType, r.Tags["ck_type"]);
+            Assert.Equal("GetAssociations@1", r.Tags["node_type"]);
+        });
+        Assert.Equal(RuntimeReadKinds.IndirectAssociationTargets, recorded[2].Tags["read_kind"]);
+    }
+
+    [Fact]
+    public void ObserveBatch_EffectiveSizeWithinTheLimit_RecordsNothing()
+    {
+        var recorded = CollectEffectiveTakes(() =>
+        {
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 10, null, 100, 1);
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 250, null, 2, 2);
+        });
+
+        Assert.Empty(recorded);
+        Assert.Empty(_logger.Warnings);
+    }
+
+    [Fact]
+    public void ObserveBatch_UnboundedPerOrigin_IsLeftToObserve_WhichStillWarns()
+    {
+        // take null per origin is truly unbounded: the batch path records nothing, the unbounded path warns.
+        using var execution = RuntimeReadScope.BeginExecution(new RuntimeReadExecution(Tenant, "p", null, "f", "e"));
+        using var node = RuntimeReadScope.BeginNode("GetAssociations@1", "GetAssociations@1");
+
+        var recorded = CollectEffectiveTakes(() =>
+        {
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, null, null, 50, 2);
+            _guard.Observe(Tenant, RuntimeReadKinds.AssociationTargets, CkType, null, null, 5000);
+        });
+
+        Assert.Empty(recorded);
+        Assert.Single(_logger.Warnings);
+        Assert.Equal(1, CollectCount(Tenant, CkType, "GetAssociations@1"));
+    }
+
+    [Fact]
+    public void ObserveBatch_SuppressedOrModeOff_RecordsNothing()
+    {
+        var recorded = CollectEffectiveTakes(() =>
+        {
+            using (RuntimeReadScope.Suppress())
+            {
+                _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 100, null, 50, 1);
+            }
+
+            _options.Mode = "Off";
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 100, null, 50, 1);
+        });
+
+        Assert.Empty(recorded);
+    }
+
+    [Fact]
+    public void ObserveBatch_OutsideAnExecution_IsRecordedWithNodeTypeUnknown_WithoutWarning()
+    {
+        var recorded = CollectEffectiveTakes(() =>
+            _guard.ObserveBatch(Tenant, RuntimeReadKinds.AssociationTargets, CkType, 500, null, 3, 1));
+
+        Assert.Equal("unknown", Assert.Single(recorded).Tags["node_type"]);
+        Assert.Empty(_logger.Warnings);
+    }
+
+    /// <summary>
+    ///     Concurrent first hits of more label combinations than the cap never create more than
+    ///     <see cref="RuntimeReadGuardMetrics.MaxSeries" /> series (overflow series included), and no hit is lost.
+    /// </summary>
+    [Fact]
+    public async Task Metrics_ConcurrentFirstHits_NeverExceedMaxSeries_AndLoseNoHit()
+    {
+        var metrics = new RuntimeReadGuardMetrics(_meterFactory);
+        const int keys = RuntimeReadGuardMetrics.MaxSeries * 3;
+        const int rounds = 4;
+        using var start = new ManualResetEventSlim();
+        var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            start.Wait();
+            for (var round = 0; round < rounds; round++)
+            {
+                for (var i = worker; i < keys; i += 8)
+                {
+                    metrics.RecordUnbounded(Tenant, "Test-1.0.0/T" + i, "A@1", "warn");
+                    metrics.RecordEffectiveTake(Tenant, "Test-1.0.0/T" + i, "A@1",
+                        RuntimeReadKinds.AssociationTargets, 5000);
+                }
+            }
+        })).ToArray();
+        start.Set();
+        await Task.WhenAll(workers);
+
+        Assert.Equal(RuntimeReadGuardMetrics.MaxSeries, metrics.UnboundedSeriesCount);
+        Assert.Equal(RuntimeReadGuardMetrics.MaxSeries, metrics.EffectiveTakeSeriesCount);
+
+        var collections = CollectSeries(2);
+        Assert.Equal(RuntimeReadGuardMetrics.MaxSeries, collections[1].Count);
+        Assert.Equal((long)keys * rounds, collections[1].Sum(m => m.Value));
+        Assert.Contains(collections[1], m => Equals(m.Tags["tenant"], RuntimeReadGuardMetrics.OtherLabelValue));
+    }
+
+    [Fact]
+    public void DroppedUnknownCallerReports_AreExportedAsACounter()
+    {
+        Assert.Equal(0, CollectDropped());
+
+        for (var i = 0; i <= RuntimeReadGuard.MaxUnknownCallerKeys + 1; i++)
+        {
+            _guard.Observe(Tenant, "ByType", "Test-1.0.0/T" + i, null, null, 1);
+        }
+
+        Assert.Equal(2, _guard.DroppedUnknownCallerReports);
+        Assert.Equal(2, CollectDropped());
+    }
+
+    /// <summary>
+    ///     The effective-take histogram advises buckets from MaxTake upwards: the SDK default ends at 10,000 and would
+    ///     put every large batch into two or three buckets.
+    /// </summary>
+    [Fact]
+    public void EffectiveTakeHistogram_AdvisesBucketsAboveMaxTake()
+    {
+        Histogram<long>? histogram = null;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, _) =>
+        {
+            if (instrument.Name == RuntimeReadGuardMetrics.EffectiveTakeMetricName &&
+                _meterFactory.Owns(instrument.Meter))
+            {
+                histogram = instrument as Histogram<long>;
+            }
+        };
+        listener.Start();
+
+        Assert.NotNull(histogram);
+        var boundaries = histogram.Advice?.HistogramBucketBoundaries;
+        Assert.NotNull(boundaries);
+        Assert.Equal(RuntimeReadGuardOptions.DefaultMaxTake, boundaries[0]);
+        Assert.Equal(boundaries.OrderBy(b => b), boundaries);
+        Assert.True(boundaries[^1] >= 1_000_000);
+    }
+
+    private long CollectDropped()
+    {
+        long? value = null;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == RuntimeReadGuardMetrics.DroppedUnknownCallerMetricName &&
+                _meterFactory.Owns(instrument.Meter))
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, v, _, _) => value = (value ?? 0) + v);
+        listener.Start();
+        listener.RecordObservableInstruments();
+        return Assert.NotNull(value);
+    }
+
+    private List<(long Value, Dictionary<string, object?> Tags)> CollectEffectiveTakes(Action action)
+    {
+        var result = new List<(long, Dictionary<string, object?>)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == RuntimeReadGuardMetrics.EffectiveTakeMetricName &&
+                _meterFactory.Owns(instrument.Meter))
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            var dict = new Dictionary<string, object?>();
+            foreach (var tag in tags)
+            {
+                dict[tag.Key] = tag.Value;
+            }
+
+            lock (result)
+            {
+                result.Add((value, dict));
+            }
+        });
+        listener.Start();
+        action();
+        return result;
     }
 
     private long CollectCount(string tenant, string ckType, string nodeType)

@@ -1764,8 +1764,8 @@ public class TenantContext : ITenantContext
         using (var registrySession = await GetAdminSessionAsync())
         {
             registrySession.StartTransaction();
-            var registered = await GetSystemTenantRepositoryAsAdmin()
-                .GetRtEntitiesByTypeAsync<RtTenant>(registrySession, RtEntityQueryOptions.Create());
+            var registered = await ReadRegistryAsync(() => GetSystemTenantRepositoryAsAdmin()
+                .GetRtEntitiesByTypeAsync<RtTenant>(registrySession, RtEntityQueryOptions.Create()));
             await registrySession.CommitTransactionAsync();
             owners = registered.Items
                 .Where(t => t.TenantId.NormalizeString() != systemTenantId)
@@ -1838,7 +1838,8 @@ public class TenantContext : ITenantContext
     {
         var queryOptions = RtEntityQueryOptions.Create()
             .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, childTenantId.NormalizeString());
-        var rows = await repository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions);
+        var rows = await ReadRegistryAsync(() =>
+            repository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
         return rows.Items.ToList();
     }
 
@@ -4032,7 +4033,9 @@ public class TenantContext : ITenantContext
     /// <summary>
     ///     Runs an engine-internal registry or configuration lookup (filtered by an id, no take) outside the runtime
     ///     read guard's attribution: such a lookup runs inside a node when a node reads another tenant, and must not
-    ///     be reported as that node's unbounded read nor use up its one report per execution (AB#9824). Only these
+    ///     be reported as that node's unbounded read nor use up its one report per execution. The
+    ///     whole-registry walks of the engine (the stale-row purge on tenant create, the registry-row lookup and the
+    ///     system reconcile walk) run here too, so they raise no unknown-caller warning. Only these
     ///     lookups are suppressed, never a node's own read.
     /// </summary>
     private protected static async Task<TResult> ReadRegistryAsync<TResult>(Func<Task<TResult>> lookup)
