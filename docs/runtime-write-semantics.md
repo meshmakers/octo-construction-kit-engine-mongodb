@@ -282,7 +282,7 @@ same write filter as the update it heals, so it neither heals nor counts a docum
 so it simply does not select a copy the session may not touch - silently and without a read. Every filter write also
 carries the `ckTypeId` clause of the named type and its derived types, exactly like a read of that type (AB#10489): a
 filter write that names a type never selects a record of a sibling type sharing the collection, nor one without a
-stored type; a filter write without any filter is still refused (`NoFilterDefinitions`). The scope is set and
+stored type; a filter write without an id, field or data-permission filter is still refused (`NoFilterDefinitions`). The scope is set and
 restored in `try`/`finally` inside the funnel call only (AsyncLocal): a concurrent session never sees it, and nothing
 after the call runs with it.
 
