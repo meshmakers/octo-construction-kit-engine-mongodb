@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10489 Fix (security): filter writes match only the named type. `UpdateOneRtEntityAsync`,
+  `UpdateManyRtEntityAsync`, `ReplaceOneRtEntityAsync`, `DeleteOneRtEntityAsync` and `DeleteManyRtEntitiesAsync` with a
+  filter now carry the `ckTypeId` pre-filter of the named type and its derived types, exactly as a read of that type
+  does. Before, a filter write that named a type matched every record of its collection root, so a sibling type could
+  update or delete entities of a guarded type. A record without a stored type never matches.
+
 - AB#9959 Fix: the runtime read guard keeps its warning for reads that are unbounded per origin and makes large bounded
   batches visible without counting them as unbounded: a multiple-origin association read (direct, indirect, `Any`)
   bounded per origin records its effective size (take x origins, x2 for `Any`) above `MaxTake` in the new histogram

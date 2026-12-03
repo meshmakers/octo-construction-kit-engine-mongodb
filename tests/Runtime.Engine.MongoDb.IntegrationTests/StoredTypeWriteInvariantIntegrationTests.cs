@@ -1,0 +1,138 @@
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+
+using Xunit;
+
+using DeleteOptions = Meshmakers.Octo.Runtime.Contracts.Repositories.DeleteOptions;
+
+namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
+
+/// <summary>
+///     AB#10489 on MongoDB: <c>Test/Country</c> and <c>Test/Continent</c> share the collection of their root
+///     <c>Test/Location</c>. A non-system write that names <c>Country</c> never reaches a stored <c>Continent</c> - not
+///     through the write funnel (update, delete by id; answered like a missing entity) and not through a filter write
+///     (the filter matches only the named type's subtree, as a read does) - on a tenant without data-policy rules.
+/// </summary>
+[Collection(ImportTestCkModelCollection.Name)]
+public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture fixture)
+{
+    // The stored type: Continent. The named sibling: Country.
+    private static readonly RtCkId<CkTypeId> StoredType = new("Test/Continent");
+    private static readonly RtCkId<CkTypeId> SiblingType = new("Test/Country");
+
+    private static readonly RtSecurityContext Caller =
+        RtSecurityContext.ForUser("caller-10489", ["TenantManagement"], RtPrincipalKind.Client);
+
+    private async Task<(ITenantRepository Repository, OctoObjectId StoredRtId)> StoreContinentAsync(string name)
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+        var rtId = OctoObjectId.GenerateNewId();
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        await repository.ApplyChangesAsync(session,
+            [EntityUpdateInfo<RtEntity>.CreateInsert(new RtEntity(StoredType, rtId,
+                new Dictionary<string, object?> { ["Name"] = name }))], new OperationResult());
+        await session.CommitTransactionAsync();
+        return (repository, rtId);
+    }
+
+    private static async Task<RtEntity?> ReadContinentAsync(ITenantRepository repository, OctoObjectId rtId)
+    {
+        using var session = await repository.GetSessionAsync();
+        var result = await repository.GetRtEntitiesByIdAsync(session, StoredType, [rtId],
+            RtEntityQueryOptions.Create());
+        return result.Items.SingleOrDefault();
+    }
+
+    [Fact]
+    public async Task FunnelUpdateNamedAsTheSibling_IsRefusedLikeAMissingEntity_AndTheContinentIsUnchanged()
+    {
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-a");
+        var update = new RtEntity(SiblingType, storedRtId,
+            new Dictionary<string, object?> { ["Name"] = "rewritten" });
+
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            session.StartTransaction();
+            await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.ApplyChangesAsync(session,
+                [EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(SiblingType, storedRtId), update)],
+                new OperationResult()));
+        }
+
+        var stored = await ReadContinentAsync(repository, storedRtId);
+        Assert.NotNull(stored);
+        Assert.Equal("Europe-10489-a", stored.GetAttributeValueOrDefault("Name"));
+    }
+
+    [Theory]
+    [InlineData(DeleteStrategies.Archive)]
+    [InlineData(DeleteStrategies.Erase)]
+    public async Task DeleteByIdNamedAsTheSibling_IsRefused_AndTheContinentStays(DeleteStrategies strategy)
+    {
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-b");
+
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            session.StartTransaction();
+            await Assert.ThrowsAsync<EntityNotFoundException>(() => repository.DeleteOneRtEntityByRtIdAsync(session,
+                SiblingType, storedRtId, new DeleteOptions { Strategy = strategy }));
+        }
+
+        var stored = await ReadContinentAsync(repository, storedRtId);
+        Assert.NotNull(stored);
+        Assert.Equal(RtState.Active, stored.RtState ?? RtState.Active);
+    }
+
+    [Fact]
+    public async Task FilterWritesNamedAsTheSibling_MatchNoContinent()
+    {
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-c");
+        var filter = FieldFilterCriteria.Create().FieldEquals("Name", "Europe-10489-c");
+
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            session.StartTransaction();
+            var update = await repository.CreateTransientRtEntityByRtCkIdAsync(SiblingType);
+            update.SetAttributeValue("Name", ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String,
+                "rewritten");
+            await repository.UpdateManyRtEntityAsync(session, filter, update);
+            // Exactly one match is required; the continent is no match of the named type.
+            await Assert.ThrowsAsync<TenantRepositoryException>(() =>
+                repository.UpdateOneRtEntityAsync(session, filter, update));
+            await repository.DeleteManyRtEntitiesAsync(session, SiblingType, filter, DeleteOptions.Erase);
+            await session.CommitTransactionAsync();
+        }
+
+        var stored = await ReadContinentAsync(repository, storedRtId);
+        Assert.NotNull(stored);
+        Assert.Equal("Europe-10489-c", stored.GetAttributeValueOrDefault("Name"));
+    }
+
+    [Fact]
+    public async Task FilterUpdateNamedAsTheStoredType_StillWrites()
+    {
+        var (repository, storedRtId) = await StoreContinentAsync("Europe-10489-d");
+        var filter = FieldFilterCriteria.Create().FieldEquals("Name", "Europe-10489-d");
+
+        using (var session = await repository.GetSessionAsync(Caller))
+        {
+            session.StartTransaction();
+            var update = await repository.CreateTransientRtEntityByRtCkIdAsync(StoredType);
+            update.SetAttributeValue("Name", ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String,
+                "Europe-10489-d-renamed");
+            await repository.UpdateManyRtEntityAsync(session, filter, update);
+            await session.CommitTransactionAsync();
+        }
+
+        var stored = await ReadContinentAsync(repository, storedRtId);
+        Assert.Equal("Europe-10489-d-renamed", stored!.GetAttributeValueOrDefault("Name"));
+    }
+}
