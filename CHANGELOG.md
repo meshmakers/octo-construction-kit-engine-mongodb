@@ -25,8 +25,8 @@
   position between minDistance and maxDistance metres, nearest first unless the caller sorts, also for a page and for
   `take: 0`. The targets are filtered after the join with a computed distance (`NearDistanceStages`), because
   `$geoNear` cannot run per edge inside a `$lookup`; no 2dsphere index is needed there. A path through a record array
-  (an array of positions) is kept by its nearest point; a value that is no point with two numeric coordinates drops
-  the target instead of failing the aggregation. Integration tests `NestedAssociationNearFilterTests`,
+  (an array of positions) is kept by its nearest point; a position that is no point with valid coordinates (also NaN
+  or an infinity) is ignored, and a target without any is dropped instead of failing the aggregation. Integration tests `NestedAssociationNearFilterTests`,
   `NearDistanceStagesTests`.
 
 - AB#9860 Fix: both paths of a nested direct association that split a batch of origins into dense and sparse ones -

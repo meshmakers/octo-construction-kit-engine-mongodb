@@ -46,9 +46,9 @@ internal sealed record NearDistanceStages(IReadOnlyList<BsonDocument> Stages, st
 
     /// <summary>
     ///     A path through a record array resolves to an array of positions, as for <c>$geoNear</c> on a multikey
-    ///     index; the distance is that of the nearest point, the distance <c>$geoNear</c> reports. A value that is no
-    ///     point with two numeric coordinates gives no distance (null), so its target is dropped instead of failing the
-    ///     aggregation.
+    ///     index; the distance is that of the nearest point, the distance <c>$geoNear</c> reports. A position that is no
+    ///     point with valid coordinates is ignored; a target without any gives no distance (null) and is dropped
+    ///     instead of failing the aggregation.
     /// </summary>
     private static BsonDocument NearestDistanceInMetres(string attributeValuePath, double pointLatitude,
         double pointLongitude)
@@ -77,6 +77,10 @@ internal sealed record NearDistanceStages(IReadOnlyList<BsonDocument> Stages, st
         return new BsonDocument("$min", distancesOfAllPositions);
     }
 
+    /// <summary>
+    ///     True for a point whose longitude lies in [-180, 180] and latitude in [-90, 90]. The range also rejects NaN
+    ///     and the infinities, which <c>$sin</c> and <c>$cos</c> refuse or turn into a distance below every range.
+    /// </summary>
     private static BsonDocument IsPointWithNumericCoordinates(string positionVariable)
     {
         var coordinatesPath = positionVariable + ".coordinates";
@@ -86,14 +90,24 @@ internal sealed record NearDistanceStages(IReadOnlyList<BsonDocument> Stages, st
             coordinatesPath,
             new BsonArray()
         });
+        var longitude = new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 0 });
+        var latitude = new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 1 });
 
         return new BsonDocument("$and", new BsonArray
         {
             new BsonDocument("$eq", new BsonArray { positionVariable + ".type", "Point" }),
-            new BsonDocument("$isNumber", new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 0 })),
-            new BsonDocument("$isNumber", new BsonDocument("$arrayElemAt", new BsonArray { coordinatesOrEmpty, 1 }))
+            IsNumberWithin(longitude, 180),
+            IsNumberWithin(latitude, 90)
         });
     }
+
+    private static BsonDocument IsNumberWithin(BsonDocument coordinate, double maximumMagnitude) =>
+        new("$and", new BsonArray
+        {
+            new BsonDocument("$isNumber", coordinate),
+            new BsonDocument("$gte", new BsonArray { coordinate, -maximumMagnitude }),
+            new BsonDocument("$lte", new BsonArray { coordinate, maximumMagnitude })
+        });
 
     private static BsonDocument DistanceInMetres(string coordinatesPath, double pointLatitude, double pointLongitude)
     {

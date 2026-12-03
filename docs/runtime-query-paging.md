@@ -363,8 +363,10 @@ distance range. Without a caller sort the page is sorted by that distance, then 
 index; the top-level `$geoNear` does.
 
 A path through a record array resolves to an array of positions (as for `$geoNear` on a multikey index); the distance
-is that of the nearest point, and the range is applied to it. A value that is no point with two numeric coordinates
-(no position, an empty array, another geometry, text coordinates) gives no distance and drops the target; it never
-fails the aggregation. Tests: `NestedAssociationNearFilterTests` (max, min, both and neither distance against the
+is that of the nearest point, and the range is applied to it. A position that is no point with valid coordinates
+(another geometry, text coordinates, a longitude outside [-180, 180] or a latitude outside [-90, 90], NaN, an
+infinity) is ignored; a target without any such point (also no position or an empty array) gets no distance and is
+dropped. The aggregation never fails on a stored position. Tests: `NestedAssociationNearFilterTests` (max, min, both and neither distance against the
 top-level query, a page, `take: 0`, a caller sort, an associated target without a position) and
-`NearDistanceStagesTests` (the stages on a single point, a record array and values that are no point).
+`NearDistanceStagesTests` (the stages on a single point, a record array, values that are no point, and NaN or
+infinite coordinates next to a valid sibling).

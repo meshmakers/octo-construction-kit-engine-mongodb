@@ -54,28 +54,76 @@ public class NearDistanceStagesTests(ImportTestCkModelFixture fixture)
                 Document("point-without-coordinates", SingleLocation(new BsonDocument("type", "Point")))
             ], cancellationToken: TestContext.Current.CancellationToken);
 
-            var nearStages = NearDistanceStages.Create(PositionPath,
-                new NearGeospatialFilter("Locations.Position", SearchPoint, null, 10_000));
-            var pipelineStages = nearStages.Stages
-                .Append(new BsonDocument("$sort", new BsonDocument(nearStages.DistanceFieldPath, 1)))
-                .ToList();
-
-            var matchedDocuments = await scratchCollection
-                .Aggregate<BsonDocument>(pipelineStages, cancellationToken: TestContext.Current.CancellationToken)
-                .ToListAsync(TestContext.Current.CancellationToken);
+            var matchedDocuments = await RunNearStagesWithinTenKilometresAsync(scratchCollection);
 
             Assert.Equal(["single-point-at-the-point", "array-nearest-five-kilometres"],
                 matchedDocuments.Select(document => document["name"].AsString));
-            var locationsOfTheArrayDocument = matchedDocuments[1]["attributes"]["locations"].AsBsonArray;
-            var nearestDistanceOfTheArray = locationsOfTheArrayDocument[0]["attributes"]["position_distance"].AsDouble;
-            Assert.InRange(nearestDistanceOfTheArray, 4_900, 5_100);
+            Assert.InRange(NearestDistanceOfArrayDocument(matchedDocuments[1]), 4_900, 5_100);
         }
         finally
         {
-            await scratchCollection.Database.DropCollectionAsync(scratchCollection.CollectionNamespace.CollectionName,
-                TestContext.Current.CancellationToken);
+            await DropScratchCollectionAsync(scratchCollection);
         }
     }
+
+    [Fact]
+    public async Task NearStages_IgnorePositionsWithNonFiniteCoordinates_AndKeepTheirValidSiblings()
+    {
+        var scratchCollection = await CreateScratchCollectionAsync();
+        try
+        {
+            await scratchCollection.InsertManyAsync(
+            [
+                Document("single-point-at-the-point", SingleLocation(Point(13.0, 47.8))),
+                Document("array-infinity-and-five-kilometres",
+                    LocationArray(Point(double.PositiveInfinity, 47.8), Point(13.0, 47.845))),
+                Document("array-nan-and-five-kilometres",
+                    LocationArray(Point(double.NaN, 47.8), Point(13.0, 47.845))),
+                Document("single-point-positive-infinity", SingleLocation(Point(double.PositiveInfinity, 47.8))),
+                Document("single-point-negative-infinity", SingleLocation(Point(13.0, double.NegativeInfinity))),
+                Document("single-point-nan", SingleLocation(Point(13.0, double.NaN)))
+            ], cancellationToken: TestContext.Current.CancellationToken);
+
+            var matchedDocuments = await RunNearStagesWithinTenKilometresAsync(scratchCollection);
+
+            Assert.Equal(
+                ["single-point-at-the-point", "array-infinity-and-five-kilometres", "array-nan-and-five-kilometres"],
+                matchedDocuments.Select(document => document["name"].AsString));
+            Assert.InRange(NearestDistanceOfArrayDocument(matchedDocuments[1]), 4_900, 5_100);
+            Assert.InRange(NearestDistanceOfArrayDocument(matchedDocuments[2]), 4_900, 5_100);
+        }
+        finally
+        {
+            await DropScratchCollectionAsync(scratchCollection);
+        }
+    }
+
+    private static async Task<List<BsonDocument>> RunNearStagesWithinTenKilometresAsync(
+        IMongoCollection<BsonDocument> scratchCollection)
+    {
+        var nearStages = NearDistanceStages.Create(PositionPath,
+            new NearGeospatialFilter("Locations.Position", SearchPoint, null, 10_000));
+        var sortByDistanceThenName = new BsonDocument("$sort", new BsonDocument
+        {
+            { nearStages.DistanceFieldPath, 1 },
+            { "name", 1 }
+        });
+        var pipelineStages = nearStages.Stages.Append(sortByDistanceThenName).ToList();
+
+        return await scratchCollection
+            .Aggregate<BsonDocument>(pipelineStages, cancellationToken: TestContext.Current.CancellationToken)
+            .ToListAsync(TestContext.Current.CancellationToken);
+    }
+
+    private static double NearestDistanceOfArrayDocument(BsonDocument matchedDocument)
+    {
+        var locations = matchedDocument["attributes"]["locations"].AsBsonArray;
+        return locations[0]["attributes"]["position_distance"].AsDouble;
+    }
+
+    private static Task DropScratchCollectionAsync(IMongoCollection<BsonDocument> scratchCollection) =>
+        scratchCollection.Database.DropCollectionAsync(scratchCollection.CollectionNamespace.CollectionName,
+            TestContext.Current.CancellationToken);
 
     private async Task<IMongoCollection<BsonDocument>> CreateScratchCollectionAsync()
     {
