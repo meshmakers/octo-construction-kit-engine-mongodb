@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AB#10442 Docs: the integration test README says how to run the suite in WSL through octo-devstack on Windows
+  (no dropped container connections, faster than on Windows) and keeps `testHost: "windows"` as the fallback.
 - AB#9959 Fix: the runtime read guard keeps its warning for reads that are unbounded per origin and makes large bounded
   batches visible without counting them as unbounded: a multiple-origin association read (direct, indirect, `Any`)
   bounded per origin records its effective size (take x origins, x2 for `Any`) above `MaxTake` in the new histogram

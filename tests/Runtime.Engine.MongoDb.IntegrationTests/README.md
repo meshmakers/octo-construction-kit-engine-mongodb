@@ -96,6 +96,25 @@ suite in about 6 minutes.
    must each succeed within 3 s. A failed warm-up names the container
    and the slow connection setup. The cause is still open.
 
+### Running the suite in WSL through octo-devstack (Windows, recommended)
+
+On Windows, Docker Desktop's port forwarding drops container connections under load: full runs of this suite on Windows
+lost 41 to 308 tests to "connection closed by remote host" and MongoDB server-selection timeouts that all passed on a
+rerun. The same suite inside a WSL 2 distro talks to the same Docker engine from the Linux side and has none
+of them; on the same workstation it also ran faster (39 min including its build in WSL, against a median of
+49 min of ten Windows runs, 2026-12-03). Agents and developers who use octo-devstack therefore run it in WSL:
+
+1. **One-time setup** of the workstation: octo-tools `devstack/README.md`, section "Integration tests in WSL (Windows)"
+   (distro, .NET SDK in WSL, Docker Desktop WSL integration, MongoDB Database Tools for the `mongodump` backup tests,
+   rsync), then `tests.wsl.enabled: true` in the daemon's `devstack.yaml`. `setup_check` lists each item with its fix.
+2. **Commit, then run** `lane_test(lane, repo: "octo-construction-kit-engine-mongodb")`: `StreamData.UnitTests` runs on
+   Windows, `Runtime.Engine.MongoDb.IntegrationTests` in WSL on a snapshot of the committed `HEAD` (a work tree with
+   changes fails the job before any test). `job_status` names the host of each project (`wsl:<distro>`).
+3. **Fallback**: `testHost: "windows"` runs the suite on Windows as described above.
+
+The container memory and CPU limits, the machine-wide test lock and the "one heavy Docker job at a time" rule apply to a
+WSL run as well; it uses the same Docker VM.
+
 ## Container memory caps
 
 Every Testcontainer of this suite has a fixed memory footprint (`Fixtures/TestContainerLimits.cs`):
