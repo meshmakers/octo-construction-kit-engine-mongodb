@@ -1359,6 +1359,13 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                     mongoException.Message);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt));
             }
+            catch (Exception ex) when (attempt == maxAttempts && FindRetryableTransactionError(ex) != null)
+            {
+                // AB#9787: say that the retries are used up; the error itself reaches the caller unchanged.
+                _logger.LogWarning("Transient transaction error during {What} on the last attempt ({Attempt}/{MaxAttempts}), giving up",
+                    what, attempt, maxAttempts);
+                throw;
+            }
         }
     }
 
@@ -1642,13 +1649,28 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
         }
     }
 
+    /// <summary>
+    ///     AB#9787: records the overrides after the element rows are committed. A failure of the audit sink (it writes to
+    ///     the database and can fail under the same load) is logged and never fails the import: the elements are already
+    ///     committed, and a throw here would leave the model <c>Importing</c> without its index update and state flip.
+    /// </summary>
     private async Task RecordExtensibleEnumValueOverridesAsync(IEnumerable<ExtensibleEnumValueOverride> overrides,
         string? tenantId, CkModelId ckModelId)
     {
         foreach (var o in overrides)
         {
-            await _importAuditTrail.RecordExtensibleEnumValueOverrideAsync(tenantId, ckModelId, o.CkEnumId,
-                o.CkEnumValueName, o.ExtensionValueName, o.ExtensionValueKey);
+            try
+            {
+                await _importAuditTrail.RecordExtensibleEnumValueOverrideAsync(tenantId, ckModelId, o.CkEnumId,
+                    o.CkEnumValueName, o.ExtensionValueName, o.ExtensionValueKey);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex,
+                    "Audit of the extensible enum value override {CkEnumId}.{CkEnumValueName} -> {ExtensionValueName} " +
+                    "({ExtensionValueKey}) of CK model {CkModelId} could not be recorded; the import goes on",
+                    o.CkEnumId, o.CkEnumValueName, o.ExtensionValueName, o.ExtensionValueKey, ckModelId);
+            }
         }
     }
 

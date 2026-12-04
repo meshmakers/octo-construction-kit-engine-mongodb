@@ -338,6 +338,15 @@ Basic.Accounting stayed `ResolveFailed` after System went back to the version it
   (3 attempts on `TransientTransactionError` / `UnknownTransactionCommitResult` — parallel imports re-validate the same
   models). Logs and counters are emitted after the commit. Once the element rows of an import are committed, a failure
   of the post-work no longer deletes the `CkModel` row (it stays `Importing` and is replaced by the next import).
+- **Import transactions retried under cache pressure** (AB#9787): the `Importing` row insert, the element import and
+  the scoped index update go through `RunInTransactionWithRetryAsync` as well. mongod rolls a transaction back as
+  `WriteConflict` with `TransientTransactionError` when the WiredTiger cache is full; each retry is logged at Warning with
+  code and labels, and a last failed attempt says it gives up. Labels are read from the inner-exception chain (the
+  collections wrap some driver errors). `TransactionTooLargeForCache` and unlabelled errors are never retried. A re-run
+  is idempotent: extensible enum values are restored from a snapshot before each attempt, the enum override audit is
+  recorded after the commit (a failing audit sink is logged, not thrown), and the `CkModel` rows a failed import
+  restores are the ones the first attempt read (after `UnknownTransactionCommitResult` that attempt may have committed).
+  The restore transaction of a failed import is not retried.
 - **Collections and indexes of recovered models** (G-M2): `UpdateCollectionsAsync` no longer drops empty collection
   roots of `ResolveFailed` models, and every recovery runs `UpdateCollectionsAsync` + a scoped `UpdateIndexAsync` for the
   recovered models.
