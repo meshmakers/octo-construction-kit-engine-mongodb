@@ -1,3 +1,4 @@
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
@@ -9,12 +10,13 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
-///     AB#9787: the CK model import of a new tenant runs its element import in one transaction that is re-run as a whole
-///     when MongoDB aborts it as retryable. Under cache pressure mongod rolls a transaction back as WriteConflict (112)
-///     with the label <c>TransientTransactionError</c> (CI builds 137225, 70685, 67261); before the fix that turned
-///     tenant creation, and with it the release train, red. The abort is injected deterministically with the
-///     <c>failCommand</c> fail point (the shared container runs with <c>enableTestCommands=1</c>), filtered to the
-///     <c>CkAssociationRole</c> collection of the tenant the test creates, so no other test of the run is touched.
+///     AB#9787: the CK model import of a new tenant runs its two transactions (the <c>Importing</c> row and the element
+///     import) through one helper that re-runs a transaction as a whole when MongoDB aborts it as retryable. Under cache
+///     pressure mongod rolls a transaction back as WriteConflict (112) with the label <c>TransientTransactionError</c>
+///     (CI builds 137225, 70685, 67261); before the fix that turned tenant creation, and with it the release train, red.
+///     The abort is injected deterministically with the <c>failCommand</c> fail point (the shared container runs with
+///     <c>enableTestCommands=1</c>), filtered to one collection of the tenant the test creates, so no other test of the
+///     run is touched.
 /// </summary>
 /// <remarks>
 ///     The fail point is server-wide (one configuration per name), so the tests share one collection and run one after
@@ -24,25 +26,34 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationFixture fixture)
 {
     private const string AssociationRoleCollection = "CkAssociationRole";
+    private const string CkModelCollection = "CkModel";
     private const int WriteConflict = 112;
 
     // TransactionTooLargeForCache: mongod's non-transient abort of a transaction that alone outgrows the cache. It
     // carries no TransientTransactionError label and must never be retried.
     private const int TransactionTooLargeForCache = 388;
 
-    [Fact]
-    public async Task TenantCreation_TransientAbortOfTheElementImport_IsRetriedAndTheTenantIsComplete()
+    /// <summary>
+    ///     <c>CkAssociationRole</c>: the first insert of the element import transaction (build 137225);
+    ///     <c>CkModel</c>: the insert of the <c>Importing</c> row (build 67261).
+    /// </summary>
+    [Theory]
+    [InlineData(AssociationRoleCollection)]
+    [InlineData(CkModelCollection)]
+    public async Task TenantCreation_TransientAbortOfAnImportTransaction_IsRetriedAndTheTenantIsAsWithoutTheFault(
+        string collection)
     {
         var reference = NewTenantId("retryref");
         var tenantId = NewTenantId("retry");
         try
         {
             await CreateChildAsync(reference);
-            var expectedRoles = await CountAssociationRolesAsync(reference);
-            Assert.True(expectedRoles > 0, "the System model of a new tenant should import association roles");
+            var expectedRoles = await ReadSortedAsync(reference, AssociationRoleCollection);
+            Assert.NotEmpty(expectedRoles);
 
             long timesFired;
-            var enteredBefore = await EnableFailPointAsync(tenantId, times: 1, WriteConflict, ["TransientTransactionError"]);
+            var enteredBefore = await EnableFailPointAsync(tenantId, collection, times: 1, WriteConflict,
+                ["TransientTransactionError"]);
             try
             {
                 await CreateChildAsync(tenantId);
@@ -53,8 +64,12 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
             }
 
             Assert.Equal(1, timesFired);
-            Assert.Equal(expectedRoles, await CountAssociationRolesAsync(tenantId));
             Assert.True(await IsChildExistingAsync(tenantId));
+            // The same association role documents as the tenant created without the fault, field by field.
+            Assert.Equal(expectedRoles, await ReadSortedAsync(tenantId, AssociationRoleCollection));
+            // The same CkModel rows, every one Available: no Importing row left behind by the aborted attempt.
+            Assert.Equal(await ModelStatesAsync(reference), await ModelStatesAsync(tenantId));
+            Assert.All(await ModelStatesAsync(tenantId), row => Assert.Equal((int)ModelState.Available, row.State));
         }
         finally
         {
@@ -72,7 +87,8 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
         {
             long timesFired;
             // times: 3 — every retry would hit the fail point again; one hit proves there was none.
-            var enteredBefore = await EnableFailPointAsync(tenantId, times: 3, TransactionTooLargeForCache, []);
+            var enteredBefore = await EnableFailPointAsync(tenantId, AssociationRoleCollection, times: 3,
+                TransactionTooLargeForCache, []);
             MongoCommandException? caught;
             try
             {
@@ -88,7 +104,7 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
             Assert.NotNull(caught);
             Assert.Equal(TransactionTooLargeForCache, caught!.Code);
             Assert.Equal("TransactionTooLargeForCache", caught.CodeName);
-            Assert.Equal("", string.Join(",", caught.ErrorLabels));
+            Assert.Empty(caught.ErrorLabels);
             Assert.Equal(1, timesFired);
         }
         finally
@@ -114,15 +130,16 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
     }
 
     /// <summary>
-    ///     Arms the fail point for inserts into the tenant's <c>CkAssociationRole</c> collection. Returns how often it was
-    ///     entered before: mongod keeps that counter across configurations, so callers subtract it.
+    ///     Arms the fail point for inserts into <paramref name="collection" /> of the tenant's database. Returns how often
+    ///     it was entered before: mongod keeps that counter across configurations, so callers subtract it.
     /// </summary>
-    private async Task<long> EnableFailPointAsync(string tenantId, int times, int errorCode, string[] errorLabels)
+    private async Task<long> EnableFailPointAsync(string tenantId, string collection, int times, int errorCode,
+        string[] errorLabels)
     {
         var data = new BsonDocument
         {
             { "failCommands", new BsonArray { "insert" } },
-            { "namespace", $"{tenantId.ToLowerInvariant()}.{AssociationRoleCollection}" },
+            { "namespace", $"{tenantId.ToLowerInvariant()}.{collection}" },
             { "errorCode", errorCode },
             { "errorLabels", new BsonArray(errorLabels) }
         };
@@ -146,9 +163,14 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
         return result.GetValue("count", 0).ToInt64();
     }
 
-    private async Task<long> CountAssociationRolesAsync(string tenantId) =>
-        await Database(tenantId.ToLowerInvariant()).GetCollection<BsonDocument>(AssociationRoleCollection)
-            .CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty);
+    private async Task<List<BsonDocument>> ReadSortedAsync(string tenantId, string collection) =>
+        await Database(tenantId.ToLowerInvariant()).GetCollection<BsonDocument>(collection)
+            .Find(FilterDefinition<BsonDocument>.Empty).Sort(new BsonDocument("_id", 1)).ToListAsync();
+
+    private async Task<List<(string Id, int State)>> ModelStatesAsync(string tenantId) =>
+        (await ReadSortedAsync(tenantId, CkModelCollection))
+        .Select(row => (row["_id"].ToString()!, row.GetValue("modelState", -1).ToInt32()))
+        .ToList();
 
     private Task DropDatabaseAsync(string tenantId) =>
         RunProgress.RunBoundedAsync($"drop database of '{tenantId}'",

@@ -11,10 +11,12 @@
   labels. Only errors labelled `TransientTransactionError` or `UnknownTransactionCommitResult` are retried, also when a
   repository collection wrapped the driver error; `TransactionTooLargeForCache` and every other error reach the caller
   unchanged on the first attempt, as does the last attempt's error. The re-run is idempotent: extensible enum values are
-  restored before each attempt and the import audit is recorded after the commit. Behaviour change in production:
+  restored before each attempt, the import audit is recorded after the commit, and the installed `CkModel` rows a
+  failed import restores are the ones the first attempt read (after `UnknownTransactionCommitResult` that attempt may
+  have committed, and a re-run would read the import's own `Importing` row). Behaviour change in production:
   bounded retries instead of an immediate failure; the final failure is unchanged. The integration tests' MongoDB runs
-  with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort with the
-  `failCommand` fail point.
+  with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort into both import
+  transactions with the `failCommand` fail point.
 
 - AB#10489 Fix (security): filter writes match only the named type. `UpdateOneRtEntityAsync`,
   `UpdateManyRtEntityAsync`, `ReplaceOneRtEntityAsync`, `DeleteOneRtEntityAsync` and `DeleteManyRtEntitiesAsync` with a

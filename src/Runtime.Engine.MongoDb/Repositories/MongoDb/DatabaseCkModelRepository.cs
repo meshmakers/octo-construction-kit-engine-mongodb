@@ -1497,10 +1497,6 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     }
 
     /// <summary>
-    /// Inserts the model with Importing state into the database.
-    /// This method should only be called after acquiring the distributed lock.
-    /// </summary>
-    /// <summary>
     ///     AB#9787: the element rows of an import in the transaction of <paramref name="session" /> (run by
     ///     <see cref="RunInTransactionWithRetryAsync{T}" />, which may run it again after a retryable abort). Returns the
     ///     extensible enum values the tenant overrides, for the audit trail after the commit.
@@ -1658,18 +1654,26 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     private sealed record ExtensibleEnumValueOverride(CkId<CkEnumId> CkEnumId, string CkEnumValueName,
         string ExtensionValueName, int ExtensionValueKey);
 
+    /// <summary>
+    /// Inserts the model with Importing state into the database.
+    /// This method should only be called after acquiring the distributed lock.
+    /// </summary>
     private async Task<IReadOnlyList<CkModel>> InsertModelWithImportingState(CkCompiledModelRoot compiledModel,
         ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource)
     {
         _logger.LogInformation("Inserting CK model '{ModelId}' with Importing state", compiledModel.ModelId);
 
-        // AB#9787: re-run as a whole on a retryable abort; the transaction reads what it replaces itself, so a re-run
-        // returns the rows of the committed state.
-        var replacedModels = await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource, async session =>
+        // AB#9787: re-run as a whole on a retryable abort. The rows to restore are the ones the first attempt read:
+        // after UnknownTransactionCommitResult the first attempt may have committed, and a re-run would then read this
+        // import's own Importing row instead of the installed version (AB#7381 would lose that row on a later failure).
+        // The import lock is held, so nothing else changes the rows between the attempts.
+        List<CkModel>? replacedBeforeThisImport = null;
+        await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource, async session =>
         {
             // AB#7381: remember what is replaced, so a failed import can restore it.
             var replaced = (await mongoDbRepositoryDataSource.CkModels.FindManyAsync(session,
                 e => e.ModelId == compiledModel.ModelId.Name)).ToList();
+            replacedBeforeThisImport ??= replaced;
 
             // Delete any existing model with the same name (regardless of version)
             await mongoDbRepositoryDataSource.CkModels.TryDeleteOneAsync(session,
@@ -1691,11 +1695,11 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                     Description = compiledModel.Description,
                     ModelState = ModelState.Importing
                 });
-            return (IReadOnlyList<CkModel>)replaced;
+            return true;
         }, $"insert of CK model '{compiledModel.ModelId}' with state Importing");
 
         _logger.LogInformation("CK model '{ModelId}' inserted with Importing state", compiledModel.ModelId);
-        return replacedModels;
+        return replacedBeforeThisImport!;
     }
 
     private void ProcessCkEnums(CkCompiledModelRoot compiledModel, TransientCkModel transientCkModel)
