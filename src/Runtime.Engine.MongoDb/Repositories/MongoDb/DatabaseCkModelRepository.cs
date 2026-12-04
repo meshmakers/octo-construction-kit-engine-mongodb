@@ -911,8 +911,12 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
         // Insert model with Importing state (now safe because we have the lock)
         // AB#7381: the installed row(s) of the model name are deleted by the insert; keep them so that a failed
         // import (system reference validation, dependency resolution, ...) puts the installed version back.
+        // AB#9787: only the lock-lost signal stops a retry of this insert. A caller cancellation between two attempts
+        // would leave the method outside the try below after an attempt that may have committed (unknown commit
+        // result), and the installed row it deleted would not be restored; a later CheckCancellation inside the try
+        // still ends the import with the restore. On a lock loss the restore is skipped anyway.
         var replacedModels = await InsertModelWithImportingState(compiledModel, mongoDbRepositoryDataSource,
-            cancellationToken ?? CancellationToken.None);
+            importLock.LockLostToken);
 
         // G-L3: once the element rows are committed, a failure of the post-work must not delete the CkModel row
         // (that would orphan the committed rows). The row then stays Importing; the next import of the model name
