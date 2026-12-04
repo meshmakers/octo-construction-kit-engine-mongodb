@@ -21,7 +21,8 @@
   row). Behaviour change in production:
   bounded retries instead of an immediate failure; the final failure is unchanged. The integration tests' MongoDB runs
   with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort into both import
-  transactions with the `failCommand` fail point.
+  transactions with the `failCommand` fail point, and into the element import of a re-import whose extensible enum
+  holds tenant extension values (each value stored once, the override audited once against the compiled value).
 
 - AB#10489 Fix (security): filter writes match only the named type. `UpdateOneRtEntityAsync`,
   `UpdateManyRtEntityAsync`, `ReplaceOneRtEntityAsync`, `DeleteOneRtEntityAsync` and `DeleteManyRtEntitiesAsync` with a

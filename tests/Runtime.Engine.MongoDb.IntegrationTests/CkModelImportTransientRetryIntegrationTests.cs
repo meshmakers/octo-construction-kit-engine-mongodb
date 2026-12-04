@@ -1,7 +1,15 @@
+using FakeItEasy;
+using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.ModelRepositories;
+using Meshmakers.Octo.ConstructionKit.Engine.Resolvers.Repository;
+using Meshmakers.Octo.Runtime.Contracts.CkModelMigrations;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -27,6 +35,7 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
 {
     private const string AssociationRoleCollection = "CkAssociationRole";
     private const string CkModelCollection = "CkModel";
+    private const string CkEnumCollection = "CkEnum";
     private const int WriteConflict = 112;
 
     // TransactionTooLargeForCache: mongod's non-transient abort of a transaction that alone outgrows the cache. It
@@ -112,6 +121,128 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
             await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
             await DropDatabaseAsync(tenantId);
         }
+    }
+
+    /// <summary>
+    ///     A re-import of a model whose extensible enum has tenant extension values, with a transient abort of the element
+    ///     import (the first insert into <c>CkEnum</c>, after the extension values were merged into the in-memory model).
+    ///     The retried attempt must start from the compiled enum values again (snapshot/restore before every attempt):
+    ///     the stored enum holds every extension value exactly once and no compiled value an extension overrides, and the
+    ///     override is audited once, naming the compiled value it replaced. Without the restore the second attempt merges
+    ///     into the values of the first one: the stored values come out the same (the merge replaces by key), but every
+    ///     extension value is audited as overriding itself (checked by removing the restore: two audit calls, "Mine"
+    ///     over "Mine" instead of "Mine" over "Medium").
+    /// </summary>
+    /// <remarks>
+    ///     The re-import is of the same version over a <c>ResolveFailed</c> row: an <c>Available</c> row of the same
+    ///     version short-circuits the import, and the extension values are matched by the versioned enum id.
+    /// </remarks>
+    [Fact]
+    public async Task ReImport_TransientAbortOfTheElementImport_KeepsEveryExtensionValueOnceAndAuditsTheOverrideOnce()
+    {
+        var tenantId = NewTenantId("retryenum");
+        var modelId = new CkModelId("RetryEnum-1.0.0");
+        var enumId = new CkId<CkEnumId>(modelId, new CkEnumId("Shade-1"));
+        try
+        {
+            await CreateChildAsync(tenantId);
+            var system = await InstalledSystemAsync(tenantId);
+            var auditTrail = A.Fake<ICkModelImportAuditTrail>();
+            var repository = new DatabaseCkModelRepository(NullLogger<DatabaseCkModelRepository>.Instance,
+                fixture.GetService<IRepositoryModelResolver>(), auditTrail);
+            var source = NewSourceIdentifier(tenantId);
+
+            await repository.UpdateModelAsync(ShadeModel(modelId, system, (0, "Light"), (1, "Dark")), source);
+            await repository.CustomizeCkEnumAsync(enumId,
+            [
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 2, Name = "Mine", IsExtension = true }
+                },
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 10, Name = "Custom", IsExtension = true }
+                }
+            ], source);
+            await Database(tenantId.ToLowerInvariant()).GetCollection<BsonDocument>(CkModelCollection).UpdateOneAsync(
+                new BsonDocument("_id", modelId.FullName),
+                new BsonDocument("$set", new BsonDocument("modelState", (int)ModelState.ResolveFailed)),
+                cancellationToken: TestContext.Current.CancellationToken);
+            Fake.ClearRecordedCalls(auditTrail);
+
+            // The re-imported model now defines key 2 itself; the tenant's extension value "Mine" overrides it.
+            long timesFired;
+            var enteredBefore = await EnableFailPointAsync(tenantId, CkEnumCollection, times: 1, WriteConflict,
+                ["TransientTransactionError"]);
+            try
+            {
+                await repository.UpdateModelAsync(
+                    ShadeModel(modelId, system, (0, "Light"), (1, "Dark"), (2, "Medium")), source);
+            }
+            finally
+            {
+                timesFired = await DisableFailPointAsync() - enteredBefore;
+            }
+
+            Assert.Equal(1, timesFired);
+            // Every CkEnum row of the model name (System's enums live in the same collection).
+            var shade = Assert.Single(await ReadSortedAsync(tenantId, CkEnumCollection),
+                row => row["ckModelId"].AsString.StartsWith("RetryEnum-", StringComparison.Ordinal));
+            Assert.Equal(enumId.FullName, shade["_id"].AsString);
+            var values = shade["values"].AsBsonArray.Select(v => v.AsBsonDocument)
+                .Select(v => (Key: v["key"].ToInt32(), Name: v["name"].AsString,
+                    IsExtension: v.GetValue("isExtension", false).ToBoolean()))
+                .OrderBy(v => v.Key).ToList();
+            Assert.Equal(
+                new (int Key, string Name, bool IsExtension)[]
+                    { (0, "Light", false), (1, "Dark", false), (2, "Mine", true), (10, "Custom", true) }, values);
+            Assert.Equal(new (string Id, int State)[] { (modelId.FullName, (int)ModelState.Available) },
+                (await ModelStatesAsync(tenantId)).Where(row => row.Id.StartsWith("RetryEnum-", StringComparison.Ordinal)));
+            A.CallTo(() => auditTrail.RecordExtensibleEnumValueOverrideAsync(null, null!, null!, null!, null!, 0))
+                .WithAnyArguments().MustHaveHappenedOnceExactly();
+            A.CallTo(() => auditTrail.RecordExtensibleEnumValueOverrideAsync(tenantId, modelId, enumId, "Medium", "Mine", 2))
+                .MustHaveHappenedOnceExactly();
+        }
+        finally
+        {
+            await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
+            await DropDatabaseAsync(tenantId);
+        }
+    }
+
+    /// <summary>A model with one extensible enum <c>Shade-1</c> holding <paramref name="values" />.</summary>
+    private static CkCompiledModelRoot ShadeModel(CkModelId modelId, CkModelId system,
+        params (int Key, string Name)[] values) => new()
+    {
+        ModelId = modelId,
+        Description = "AB#9787 extensible enum re-import under a transient abort",
+        Dependencies = [system],
+        Enums =
+        [
+            new CkEnumDto
+            {
+                EnumId = new CkEnumId("Shade-1"),
+                IsExtensible = true,
+                Values = values.Select(v => new CkEnumValueDto { Key = v.Key, Name = v.Name }).ToList()
+            }
+        ]
+    };
+
+    private async Task<CkModelId> InstalledSystemAsync(string tenantId)
+    {
+        var row = await Database(tenantId.ToLowerInvariant()).GetCollection<BsonDocument>(CkModelCollection)
+            .Find(new BsonDocument("modelId", "System")).SingleAsync(TestContext.Current.CancellationToken);
+        return new CkModelId(row["_id"].AsString);
+    }
+
+    private TenantDatabaseSourceIdentifier NewSourceIdentifier(string tenantId)
+    {
+        var databaseName = tenantId.ToLowerInvariant();
+        var dataSource = new MongoDbRepositoryDataSource(NullLogger<MongoDbRepositoryDataSource>.Instance,
+            fixture.GetService<IAdminRepositoryAccess>().GetRepositoryClient(databaseName), databaseName, tenantId);
+        return new TenantDatabaseSourceIdentifier(null, dataSource, tenantId);
     }
 
     private static string NewTenantId(string prefix) => $"{prefix}{Guid.NewGuid():N}"[..20];
