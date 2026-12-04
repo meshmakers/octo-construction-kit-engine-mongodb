@@ -56,6 +56,9 @@ internal static class SharedMongoDbContainer
                     // (see TestContainerLimits). Appended to the --replSet arguments of WithReplicaSet.
                     .WithCommand("--wiredTigerCacheSizeGB", TestContainerLimits.MongoWiredTigerCacheSizeGb)
                     .WithCommand(TestContainerLimits.MongoFileHandleParameters)
+                    // AB#9787: the failCommand fail point (configureFailPoint) needs the test commands; the
+                    // transient-retry tests inject a MongoDB abort with it instead of relying on load.
+                    .WithCommand("--setParameter", "enableTestCommands=1")
                     .WithCreateParameterModifier(TestContainerLimits.Resources(
                         TestContainerLimits.MongoMemoryLimitBytes, TestContainerLimits.MongoCpuLimit))
                     .Build();

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- AB#9787 Fix: CK model imports retry a transaction MongoDB aborted as retryable. Under cache pressure mongod rolls a
+  multi-document transaction back as `WriteConflict` (112) with the label `TransientTransactionError` ("transaction
+  rolled back because of cache overflow ... Please retry"); the element import and the `Importing` row insert of
+  `DatabaseCkModelRepository` committed without retry, so tenant creation failed (CI builds 137225, 70685, 67261, and the
+  same can hit a production tenant under load). Both now run through `RunInTransactionWithRetryAsync`: the whole
+  transaction is re-run, at most 3 attempts with a short backoff, each retry logged at Warning with the error code and
+  labels. Only errors labelled `TransientTransactionError` or `UnknownTransactionCommitResult` are retried, also when a
+  repository collection wrapped the driver error; `TransactionTooLargeForCache` and every other error reach the caller
+  unchanged on the first attempt, as does the last attempt's error. The re-run is idempotent: extensible enum values are
+  restored before each attempt and the import audit is recorded after the commit. Behaviour change in production:
+  bounded retries instead of an immediate failure; the final failure is unchanged. The integration tests' MongoDB runs
+  with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort with the
+  `failCommand` fail point.
+
 - AB#10489 Fix (security): filter writes match only the named type. `UpdateOneRtEntityAsync`,
   `UpdateManyRtEntityAsync`, `ReplaceOneRtEntityAsync`, `DeleteOneRtEntityAsync` and `DeleteManyRtEntitiesAsync` with a
   filter now carry the `ckTypeId` pre-filter of the named type and its derived types, exactly as a read of that type
