@@ -14,7 +14,9 @@
   unchanged on the first attempt, as does the last attempt's error. The re-run is idempotent: extensible enum values are
   restored before each attempt, the import audit is recorded after the commit, and the installed `CkModel` rows a
   failed import restores are the ones the first attempt read (after `UnknownTransactionCommitResult` that attempt may
-  have committed, and a re-run would read the import's own `Importing` row). Behaviour change in production:
+  have committed, and a re-run would read the import's own `Importing` row). The import's cancellation token, linked
+  with the import lock's lock-lost signal, is checked before every attempt and ends the backoff, so no retry starts
+  after a cancellation or a detected lock loss. Behaviour change in production:
   bounded retries instead of an immediate failure; the final failure is unchanged. The integration tests' MongoDB runs
   with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort into both import
   transactions with the `failCommand` fail point.

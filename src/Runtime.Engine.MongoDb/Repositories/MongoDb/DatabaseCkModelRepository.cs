@@ -911,7 +911,8 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
         // Insert model with Importing state (now safe because we have the lock)
         // AB#7381: the installed row(s) of the model name are deleted by the insert; keep them so that a failed
         // import (system reference validation, dependency resolution, ...) puts the installed version back.
-        var replacedModels = await InsertModelWithImportingState(compiledModel, mongoDbRepositoryDataSource);
+        var replacedModels = await InsertModelWithImportingState(compiledModel, mongoDbRepositoryDataSource,
+            cancellationToken ?? CancellationToken.None);
 
         // G-L3: once the element rows are committed, a failure of the post-work must not delete the CkModel row
         // (that would orphan the committed rows). The row then stays Importing; the next import of the model name
@@ -971,7 +972,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
             var enumValueOverrides = await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource,
                 session => ImportElementsInTransactionAsync(session, compiledModel, transientCkModel,
                     extensibleEnumValues, mongoDbRepositoryDataSource, cancellationToken),
-                $"import of CK model '{compiledModel.ModelId}'");
+                $"import of CK model '{compiledModel.ModelId}'", cancellationToken ?? CancellationToken.None);
             elementsCommitted = true;
             await RecordExtensibleEnumValueOverridesAsync(enumValueOverrides, tenantId, compiledModel.ModelId);
 
@@ -988,7 +989,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                     cancellationToken ?? CancellationToken.None);
                 CheckCancellation(cancellationToken);
                 return true;
-            }, $"index update of CK model '{compiledModel.ModelId}'");
+            }, $"index update of CK model '{compiledModel.ModelId}'", cancellationToken ?? CancellationToken.None);
 
             // State flip + re-validation of all models in one transaction, retried on transient transaction errors
             // (G-L3: parallel imports by several services re-validate the same models and can write-conflict).
@@ -1332,14 +1333,18 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     ///     collections wrap some driver errors (<c>OperationFailedException</c>), so the labels are read from the
     ///     MongoDB exception in the inner-exception chain. Any other error, and the last attempt's error, reaches the
     ///     caller unchanged; a non-transient abort such as <c>TransactionTooLargeForCache</c> carries no such label and is
-    ///     never retried.
+    ///     never retried. <paramref name="cancellationToken" /> (for an import: the caller's token linked with the
+    ///     import lock's <c>LockLostToken</c>) is checked before every attempt and ends the backoff, so no retry starts
+    ///     after a cancellation or a detected lock loss (AB#9787; a loss the heartbeat has not detected yet is not
+    ///     covered).
     /// </summary>
     private async Task<T> RunInTransactionWithRetryAsync<T>(ICkMongoDbRepositoryDataSource dataSource,
-        Func<IOctoSession, Task<T>> work, string what)
+        Func<IOctoSession, Task<T>> work, string what, CancellationToken cancellationToken = default)
     {
         const int maxAttempts = 3;
         for (var attempt = 1;; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 using var session = await dataSource.CreateSessionAsync();
@@ -1357,7 +1362,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                     what, attempt, maxAttempts, (mongoException as MongoCommandException)?.Code,
                     (mongoException as MongoCommandException)?.CodeName, string.Join(",", mongoException.ErrorLabels),
                     mongoException.Message);
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt));
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken);
             }
             catch (Exception ex) when (attempt == maxAttempts && FindRetryableTransactionError(ex) != null)
             {
@@ -1683,7 +1688,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     /// This method should only be called after acquiring the distributed lock.
     /// </summary>
     private async Task<IReadOnlyList<CkModel>> InsertModelWithImportingState(CkCompiledModelRoot compiledModel,
-        ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource)
+        ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Inserting CK model '{ModelId}' with Importing state", compiledModel.ModelId);
 
@@ -1720,7 +1725,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                     ModelState = ModelState.Importing
                 });
             return true;
-        }, $"insert of CK model '{compiledModel.ModelId}' with state Importing");
+        }, $"insert of CK model '{compiledModel.ModelId}' with state Importing", cancellationToken);
 
         _logger.LogInformation("CK model '{ModelId}' inserted with Importing state", compiledModel.ModelId);
         return replacedBeforeThisImport!;
