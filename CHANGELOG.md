@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- AB#9787 Fix: CK model imports retry a transaction MongoDB aborted as retryable. Under cache pressure mongod rolls a
+- AB#9787 Fix: three transactions of the CK model import (the `Importing` row insert, the element import and the
+  scoped index update) retry when MongoDB aborts them as retryable. Under cache pressure mongod rolls a
   multi-document transaction back as `WriteConflict` (112) with the label `TransientTransactionError` ("transaction
   rolled back because of cache overflow ... Please retry"); the element import and the `Importing` row insert of
   `DatabaseCkModelRepository` committed without retry, so tenant creation failed (CI builds 137225, 70685, 67261, and the
@@ -18,7 +19,8 @@
   the import lock: the element import and the index update check the import's cancellation token (linked with the
   lock-lost signal) before every attempt and during the backoff, the `Importing` row insert checks the lock-lost
   signal only (a caller cancellation there is noticed inside the import, where a failed import restores the installed
-  row). Behaviour change in production:
+  row). The collection and index restore of models a re-validation recovers
+  (`RestoreCollectionsOfRecoveredModelsAsync`) is not retried. Behaviour change in production:
   bounded retries instead of an immediate failure; the final failure is unchanged. The integration tests' MongoDB runs
   with `enableTestCommands=1`, and `CkModelImportTransientRetryIntegrationTests` injects the abort into both import
   transactions with the `failCommand` fail point, and into the element import of a re-import whose extensible enum
