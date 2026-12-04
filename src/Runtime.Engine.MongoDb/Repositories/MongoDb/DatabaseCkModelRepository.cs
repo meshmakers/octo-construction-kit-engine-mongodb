@@ -962,124 +962,18 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
             // ValidateAsync
             Debug.Assert(_repositoryModelResolver != null, nameof(_repositoryModelResolver) + " != null");
 
-            using var session = await mongoDbRepositoryDataSource.CreateSessionAsync();
-            session.StartTransaction();
-
-            _logger.LogDebug("Preparing import of CK model to database");
-
-            // Create basic collections first (later this method is called again to create CkType document collections)
-            await mongoDbRepositoryDataSource.UpdateCollectionsAsync(session);
-            CheckCancellation(cancellationToken);
-
-            // Preserve extension values from extensible enums before deleting the old version
-            await PreserveExtensibleEnumValues(session, compiledModel.ModelId, mongoDbRepositoryDataSource,
-                transientCkModel, tenantId);
-            CheckCancellation(cancellationToken);
-
-            _logger.LogDebug("Deleting previous version of CK model");
-
-            // Delete the old version
-            await DeletePreviousVersion(session, compiledModel.ModelId, mongoDbRepositoryDataSource, cancellationToken);
-            CheckCancellation(cancellationToken);
-
-            _logger.LogDebug("Importing CK model to database");
-            if (transientCkModel.CkEnums.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkEnums.BulkImportAsync(session,
-                        transientCkModel.CkEnums.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkRecords.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkRecords.BulkImportAsync(session,
-                        transientCkModel.CkRecords.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkAttributes.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkAttributes.BulkImportAsync(session,
-                        transientCkModel.CkAttributes.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkAssociationRoles.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkAssociationRoles.BulkImportAsync(session,
-                        transientCkModel.CkAssociationRoles.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkTypes.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkTypes.BulkImportAsync(session,
-                        transientCkModel.CkTypes.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkTypeAssociations.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkTypeAssociations.BulkImportAsync(session,
-                        transientCkModel.CkTypeAssociations, BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkTypeInheritances.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkTypeInheritances.BulkImportAsync(session,
-                        transientCkModel.CkTypeInheritances, BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkRecordInheritances.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkRecordInheritances.BulkImportAsync(session,
-                        transientCkModel.CkRecordInheritances, BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            // CK v2 (AB#5667)
-            if (transientCkModel.CkInterfaces.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkInterfaces.BulkImportAsync(session,
-                        transientCkModel.CkInterfaces.ToArray(), BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            if (transientCkModel.CkTypeInterfaceImplementations.Any())
-            {
-                ValidateAndThrow(
-                    await mongoDbRepositoryDataSource.CkTypeInterfaceImplementations.BulkImportAsync(session,
-                        transientCkModel.CkTypeInterfaceImplementations, BulkOperationOptions.Default));
-                CheckCancellation(cancellationToken);
-            }
-
-            _logger.LogDebug("Updating collections");
-            // This operation is critical. It forces an exclusive write lock on the database.
-            // Skip cleanup on the second call - it was already done in the first call and is
-            // expensive on large tenants (counts documents in orphaned collections).
-            // includeModelsInStateImporting: the types we just bulk-inserted are still in
-            // ModelState.Importing — they flip to Available later in sessionComplete. Without
-            // opting in, UpdateCollectionsAsync would filter them out and their RtEntity_*
-            // collections would only be auto-created by MongoDB on first insert, without the
-            // changeStreamPreAndPostImages option applied.
-            await mongoDbRepositoryDataSource.UpdateCollectionsAsync(
-                session, includeModelsInStateImporting: true, skipCleanup: true);
-            CheckCancellation(cancellationToken);
-
-            _logger.LogDebug("Committing model import transaction");
-            await session.CommitTransactionAsync();
+            // AB#9787: the element import is one transaction, re-run as a whole (bounded, RunInTransactionWithRetryAsync)
+            // when MongoDB aborts it as retryable (TransientTransactionError, e.g. the WriteConflict mongod raises when
+            // WiredTiger rolls a transaction back because of cache overflow under load). An attempt has no side effect
+            // outside its transaction: it starts from the same in-memory model, collections are created idempotently,
+            // and the audit events of overridden enum values are recorded only after the commit.
+            var extensibleEnumValues = SnapshotExtensibleEnumValues(transientCkModel);
+            var enumValueOverrides = await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource,
+                session => ImportElementsInTransactionAsync(session, compiledModel, transientCkModel,
+                    extensibleEnumValues, mongoDbRepositoryDataSource, cancellationToken),
+                $"import of CK model '{compiledModel.ModelId}'");
             elementsCommitted = true;
+            await RecordExtensibleEnumValueOverridesAsync(enumValueOverrides, tenantId, compiledModel.ModelId);
 
             _logger.LogDebug("Pos-work of CK model import");
             using var indexUpdateSession = await mongoDbRepositoryDataSource.CreateSessionAsync();
@@ -1432,7 +1326,11 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     /// <summary>
     ///     Runs <paramref name="work" /> in its own transaction and retries it (3 attempts) on the MongoDB labels
     ///     <c>TransientTransactionError</c> / <c>UnknownTransactionCommitResult</c> — write conflicts between services
-    ///     that import or re-validate in parallel (G-L3).
+    ///     that import or re-validate in parallel (G-L3), and aborts under cache pressure (AB#9787). The repository
+    ///     collections wrap some driver errors (<c>OperationFailedException</c>), so the labels are read from the
+    ///     MongoDB exception in the inner-exception chain. Any other error, and the last attempt's error, reaches the
+    ///     caller unchanged; a non-transient abort such as <c>TransactionTooLargeForCache</c> carries no such label and is
+    ///     never retried.
     /// </summary>
     private async Task<T> RunInTransactionWithRetryAsync<T>(ICkMongoDbRepositoryDataSource dataSource,
         Func<IOctoSession, Task<T>> work, string what)
@@ -1448,15 +1346,38 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                 await session.CommitTransactionAsync();
                 return result;
             }
-            catch (MongoException ex) when (attempt < maxAttempts &&
-                                            (ex.HasErrorLabel("TransientTransactionError") ||
-                                             ex.HasErrorLabel("UnknownTransactionCommitResult")))
+            catch (Exception ex) when (attempt < maxAttempts && FindRetryableTransactionError(ex) != null)
             {
-                _logger.LogWarning("Transient transaction error during {What} (attempt {Attempt}/{MaxAttempts}), retrying: {Message}",
-                    what, attempt, maxAttempts, ex.Message);
+                var mongoException = FindRetryableTransactionError(ex)!;
+                // AB#9787: code and labels in the log, so a real abort under load shows what MongoDB answered.
+                _logger.LogWarning(
+                    "Transient transaction error during {What} (attempt {Attempt}/{MaxAttempts}, code {Code} {CodeName}, labels {Labels}), retrying: {Message}",
+                    what, attempt, maxAttempts, (mongoException as MongoCommandException)?.Code,
+                    (mongoException as MongoCommandException)?.CodeName, string.Join(",", mongoException.ErrorLabels),
+                    mongoException.Message);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt));
             }
         }
+    }
+
+    /// <summary>
+    ///     AB#9787: the MongoDB exception in the chain of <paramref name="exception" /> that MongoDB labelled as
+    ///     retryable for a whole transaction (<c>TransientTransactionError</c>, <c>UnknownTransactionCommitResult</c>),
+    ///     or <c>null</c>.
+    /// </summary>
+    internal static MongoException? FindRetryableTransactionError(Exception exception)
+    {
+        for (var current = exception; current != null; current = current.InnerException)
+        {
+            if (current is MongoException mongoException &&
+                (mongoException.HasErrorLabel("TransientTransactionError") ||
+                 mongoException.HasErrorLabel("UnknownTransactionCommitResult")))
+            {
+                return mongoException;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1579,40 +1500,200 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     /// Inserts the model with Importing state into the database.
     /// This method should only be called after acquiring the distributed lock.
     /// </summary>
+    /// <summary>
+    ///     AB#9787: the element rows of an import in the transaction of <paramref name="session" /> (run by
+    ///     <see cref="RunInTransactionWithRetryAsync{T}" />, which may run it again after a retryable abort). Returns the
+    ///     extensible enum values the tenant overrides, for the audit trail after the commit.
+    /// </summary>
+    private async Task<IReadOnlyList<ExtensibleEnumValueOverride>> ImportElementsInTransactionAsync(
+        IOctoSession session, CkCompiledModelRoot compiledModel, TransientCkModel transientCkModel,
+        IReadOnlyDictionary<CkEnum, List<CkEnumValue>> extensibleEnumValues,
+        ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource, CancellationToken? cancellationToken)
+    {
+        _logger.LogDebug("Preparing import of CK model to database");
+
+        // Create basic collections first (later this method is called again to create CkType document collections)
+        await mongoDbRepositoryDataSource.UpdateCollectionsAsync(session);
+        CheckCancellation(cancellationToken);
+
+        // Preserve extension values from extensible enums before deleting the old version. AB#9787: every attempt
+        // starts from the enum values of the compiled model, so a re-run does not merge the values twice.
+        RestoreExtensibleEnumValues(extensibleEnumValues);
+        var enumValueOverrides = await PreserveExtensibleEnumValues(session, compiledModel.ModelId,
+            mongoDbRepositoryDataSource, transientCkModel);
+        CheckCancellation(cancellationToken);
+
+        _logger.LogDebug("Deleting previous version of CK model");
+
+        // Delete the old version
+        await DeletePreviousVersion(session, compiledModel.ModelId, mongoDbRepositoryDataSource, cancellationToken);
+        CheckCancellation(cancellationToken);
+
+        _logger.LogDebug("Importing CK model to database");
+        if (transientCkModel.CkEnums.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkEnums.BulkImportAsync(session,
+                    transientCkModel.CkEnums.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkRecords.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkRecords.BulkImportAsync(session,
+                    transientCkModel.CkRecords.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkAttributes.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkAttributes.BulkImportAsync(session,
+                    transientCkModel.CkAttributes.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkAssociationRoles.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkAssociationRoles.BulkImportAsync(session,
+                    transientCkModel.CkAssociationRoles.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkTypes.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkTypes.BulkImportAsync(session,
+                    transientCkModel.CkTypes.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkTypeAssociations.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkTypeAssociations.BulkImportAsync(session,
+                    transientCkModel.CkTypeAssociations, BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkTypeInheritances.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkTypeInheritances.BulkImportAsync(session,
+                    transientCkModel.CkTypeInheritances, BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkRecordInheritances.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkRecordInheritances.BulkImportAsync(session,
+                    transientCkModel.CkRecordInheritances, BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        // CK v2 (AB#5667)
+        if (transientCkModel.CkInterfaces.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkInterfaces.BulkImportAsync(session,
+                    transientCkModel.CkInterfaces.ToArray(), BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        if (transientCkModel.CkTypeInterfaceImplementations.Any())
+        {
+            ValidateAndThrow(
+                await mongoDbRepositoryDataSource.CkTypeInterfaceImplementations.BulkImportAsync(session,
+                    transientCkModel.CkTypeInterfaceImplementations, BulkOperationOptions.Default));
+            CheckCancellation(cancellationToken);
+        }
+
+        _logger.LogDebug("Updating collections");
+        // This operation is critical. It forces an exclusive write lock on the database.
+        // Skip cleanup on the second call - it was already done in the first call and is
+        // expensive on large tenants (counts documents in orphaned collections).
+        // includeModelsInStateImporting: the types we just bulk-inserted are still in
+        // ModelState.Importing — they flip to Available later in sessionComplete. Without
+        // opting in, UpdateCollectionsAsync would filter them out and their RtEntity_*
+        // collections would only be auto-created by MongoDB on first insert, without the
+        // changeStreamPreAndPostImages option applied.
+        await mongoDbRepositoryDataSource.UpdateCollectionsAsync(
+            session, includeModelsInStateImporting: true, skipCleanup: true);
+        CheckCancellation(cancellationToken);
+
+        return enumValueOverrides;
+    }
+
+    /// <summary>AB#9787: the values of the extensible enums of the compiled model, before any attempt merges into them.</summary>
+    private static Dictionary<CkEnum, List<CkEnumValue>> SnapshotExtensibleEnumValues(TransientCkModel transientCkModel) =>
+        transientCkModel.CkEnums.Where(e => e.IsExtensible).ToDictionary(e => e, e => e.Values.ToList());
+
+    /// <summary>AB#9787: puts the values of the snapshot back, so a re-run attempt merges into the compiled values.</summary>
+    private static void RestoreExtensibleEnumValues(IReadOnlyDictionary<CkEnum, List<CkEnumValue>> snapshot)
+    {
+        foreach (var (ckEnum, values) in snapshot)
+        {
+            ckEnum.Values.Clear();
+            foreach (var value in values)
+            {
+                ckEnum.Values.Add(value);
+            }
+        }
+    }
+
+    private async Task RecordExtensibleEnumValueOverridesAsync(IEnumerable<ExtensibleEnumValueOverride> overrides,
+        string? tenantId, CkModelId ckModelId)
+    {
+        foreach (var o in overrides)
+        {
+            await _importAuditTrail.RecordExtensibleEnumValueOverrideAsync(tenantId, ckModelId, o.CkEnumId,
+                o.CkEnumValueName, o.ExtensionValueName, o.ExtensionValueKey);
+        }
+    }
+
+    /// <summary>An extensible enum value of the compiled model the tenant's extension value replaces (audit trail).</summary>
+    private sealed record ExtensibleEnumValueOverride(CkId<CkEnumId> CkEnumId, string CkEnumValueName,
+        string ExtensionValueName, int ExtensionValueKey);
+
     private async Task<IReadOnlyList<CkModel>> InsertModelWithImportingState(CkCompiledModelRoot compiledModel,
         ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource)
     {
         _logger.LogInformation("Inserting CK model '{ModelId}' with Importing state", compiledModel.ModelId);
 
-        using var session = await mongoDbRepositoryDataSource.CreateSessionAsync();
-        session.StartTransaction();
+        // AB#9787: re-run as a whole on a retryable abort; the transaction reads what it replaces itself, so a re-run
+        // returns the rows of the committed state.
+        var replacedModels = await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource, async session =>
+        {
+            // AB#7381: remember what is replaced, so a failed import can restore it.
+            var replaced = (await mongoDbRepositoryDataSource.CkModels.FindManyAsync(session,
+                e => e.ModelId == compiledModel.ModelId.Name)).ToList();
 
-        // AB#7381: remember what is replaced, so a failed import can restore it.
-        var replacedModels = (await mongoDbRepositoryDataSource.CkModels.FindManyAsync(session,
-            e => e.ModelId == compiledModel.ModelId.Name)).ToList();
+            // Delete any existing model with the same name (regardless of version)
+            await mongoDbRepositoryDataSource.CkModels.TryDeleteOneAsync(session,
+                e => e.ModelId == compiledModel.ModelId.Name);
 
-        // Delete any existing model with the same name (regardless of version)
-        await mongoDbRepositoryDataSource.CkModels.TryDeleteOneAsync(session,
-            e => e.ModelId == compiledModel.ModelId.Name);
+            // Insert the new model with Importing state
+            await mongoDbRepositoryDataSource.CkModels.InsertOneAsync(session,
+                new CkModel
+                {
+                    Id = compiledModel.ModelId,
+                    ModelId = compiledModel.ModelId.Name,
+                    Dependencies = compiledModel.Dependencies?.ToArray(),
+                    // AB#5665: range retention — without it the read-back would fall back to the exact pins.
+                    DependencyRanges = compiledModel.DependencyRanges?.Select(CkModelDependency.FromDto).ToArray(),
+                    // CK v2 (AB#5584): absent for classic models.
+                    CkLanguage = compiledModel.CkLanguage,
+                    // CK v2 (AB#5909): absent for v1 models.
+                    MinEngineVersion = compiledModel.MinEngineVersion,
+                    Description = compiledModel.Description,
+                    ModelState = ModelState.Importing
+                });
+            return (IReadOnlyList<CkModel>)replaced;
+        }, $"insert of CK model '{compiledModel.ModelId}' with state Importing");
 
-        // Insert the new model with Importing state
-        await mongoDbRepositoryDataSource.CkModels.InsertOneAsync(session,
-            new CkModel
-            {
-                Id = compiledModel.ModelId,
-                ModelId = compiledModel.ModelId.Name,
-                Dependencies = compiledModel.Dependencies?.ToArray(),
-                // AB#5665: range retention — without it the read-back would fall back to the exact pins.
-                DependencyRanges = compiledModel.DependencyRanges?.Select(CkModelDependency.FromDto).ToArray(),
-                // CK v2 (AB#5584): absent for classic models.
-                CkLanguage = compiledModel.CkLanguage,
-                // CK v2 (AB#5909): absent for v1 models.
-                MinEngineVersion = compiledModel.MinEngineVersion,
-                Description = compiledModel.Description,
-                ModelState = ModelState.Importing
-            });
-
-        await session.CommitTransactionAsync();
         _logger.LogInformation("CK model '{ModelId}' inserted with Importing state", compiledModel.ModelId);
         return replacedModels;
     }
@@ -1840,10 +1921,11 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
     ///     <see cref="ICkModelImportAuditTrail"/> so they surface in the platform event log
     ///     (WI #3324 AC3).
     /// </summary>
-    private async Task PreserveExtensibleEnumValues(IOctoSession session, CkModelId ckModelId,
-        ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource, TransientCkModel transientCkModel,
-        string? tenantId)
+    private async Task<IReadOnlyList<ExtensibleEnumValueOverride>> PreserveExtensibleEnumValues(IOctoSession session,
+        CkModelId ckModelId, ICkMongoDbRepositoryDataSource mongoDbRepositoryDataSource,
+        TransientCkModel transientCkModel)
     {
+        var overrides = new List<ExtensibleEnumValueOverride>();
         // Find all existing extensible enums for this model
         var existingEnums = await mongoDbRepositoryDataSource.CkEnums.FindManyAsync(session,
             Builders<CkEnum>.Filter.And(
@@ -1852,7 +1934,7 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
 
         if (existingEnums.Count == 0)
         {
-            return;
+            return overrides;
         }
 
         // Build a dictionary of extension values keyed by enum ID
@@ -1876,9 +1958,9 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                         // Remove the CK-defined value and replace with the custom extension value
                         newEnum.Values.Remove(existingValue);
                         newEnum.Values.Add(extensionValue);
-                        await _importAuditTrail.RecordExtensibleEnumValueOverrideAsync(
-                            tenantId, ckModelId, newEnum.CkEnumId,
-                            existingValue.Name, extensionValue.Name, extensionValue.Key);
+                        // AB#9787: recorded by the caller after the commit (an aborted attempt records nothing).
+                        overrides.Add(new ExtensibleEnumValueOverride(newEnum.CkEnumId, existingValue.Name,
+                            extensionValue.Name, extensionValue.Key));
                     }
                     else
                     {
@@ -1891,6 +1973,8 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
                 }
             }
         }
+
+        return overrides;
     }
 
     private static void CheckCancellation(CancellationToken? cancellationToken)
