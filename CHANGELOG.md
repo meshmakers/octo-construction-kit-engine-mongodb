@@ -30,6 +30,17 @@
   returns the total and no target: every matched target is reduced to its `_id` inside the lookup, so no target document
   is grouped or returned. Before, take 0 ran into Mongo's refusal of `$slice: [x, skip, 0]`. Filters and totals are
   unchanged. Integration tests `IndirectAssociationCountOnlyTests`.
+
+- AB#9869 Fix: a nested direct association with a `NearGeospatialFilter` (`GetRtAssociationTargetsAsync`, GraphQL
+  nested connection) returned and counted every target of the origin; the filter was collected but never added to the
+  pipeline. It now returns and counts what the top-level near query returns for those targets: only targets with a
+  position between minDistance and maxDistance metres, nearest first unless the caller sorts, also for a page and for
+  `take: 0`. The targets are filtered after the join with a computed distance (`NearDistanceStages`), because
+  `$geoNear` cannot run per edge inside a `$lookup`; no 2dsphere index is needed there. A path through a record array
+  (an array of positions) is kept by its nearest point; a position that is no point with valid coordinates (also NaN
+  or an infinity) is ignored, and a target without any is dropped instead of failing the aggregation. Integration tests `NestedAssociationNearFilterTests`,
+  `NearDistanceStagesTests`.
+
 - AB#9860 Fix: both paths of a nested direct association that split a batch of origins into dense and sparse ones -
   the count-only form (take 0) and the sorted, limited page - decide it with one covered aggregate on the association
   collection (`$match` on the origins, role and far-side types, `$group` by the connect field) instead of one capped
@@ -332,8 +343,8 @@
   probe, with or without a sort order. Behaviour change: the `totalCount` of a dense origin without a field filter is
   the edge count and may include archived or missing targets (before, without a sort order it was the exact count);
   with a field filter it stays exact. With a geospatial filter `take: 0` keeps the item path for one item and drops the
-  targets, so its count always equals the item query's total (that path does not apply the geospatial filter yet, Bug
-  AB#9869). Every other paging (`take` null or above 0) is unchanged. Code: `MultipleOriginDirectAssociationsRtQuery`
+  targets, so its count always equals the item query's total (that path applies the near filter since AB#9869, see
+  its entry above). Every other paging (`take` null or above 0) is unchanged. Code: `MultipleOriginDirectAssociationsRtQuery`
   (`CreateCountOnlyAssociationStages`), `TenantRepository.CreateRtAssociationTargetsQueryAsync` (internal: the query
   construction of `GetRtAssociationTargetsAsync`, so tests can render the pipeline). Tests:
   `NestedAssociationCountOnlyTests` (pipeline assertion; parity with the item query for six option shapes, zero, `Any`;
