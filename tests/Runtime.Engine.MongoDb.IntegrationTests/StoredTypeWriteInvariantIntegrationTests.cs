@@ -227,6 +227,84 @@ public class StoredTypeWriteInvariantIntegrationTests(ImportTestCkModelFixture f
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlainFunnelInsertNamedAsTheSibling_WithTheRtIdOfACountry_FailsLikeAnyTakenRtId_AndWritesNothing(
+        bool archived)
+    {
+        // AB#10499 (Tyr, PR #411 review 2, medium 4): the stored-type step leaves a plain funnel insert alone, because
+        // the persistence refuses an rtId that is taken in the collection - active or archived, whatever its stored
+        // type - with its duplicate-key error. Here a Country (stored with its Continent parent) is the taken record
+        // and the caller inserts a Continent under its rtId: the answer equals the one for inserting a Continent under
+        // the rtId of a stored Continent, so it tells nothing about the stored type, and the Country is not replaced.
+        // (A bulk-mode insert can overwrite an archived record; the engine judges it with the exact type.)
+        var (repository, continentRtId) = await StoreContinentAsync("Europe-10499-i");
+        var countryType = SiblingType;
+        var countryRtId = OctoObjectId.GenerateNewId();
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            await repository.ApplyChangesAsync(session,
+                [
+                    EntityUpdateInfo<RtEntity>.CreateInsert(new RtEntity(countryType, countryRtId,
+                        new Dictionary<string, object?> { ["Name"] = "Austria-10499", ["ISOCode"] = "AT" }))
+                ],
+                [
+                    AssociationUpdateInfo.CreateInsert(new RtEntityId(countryType, countryRtId),
+                        new RtEntityId(StoredType, continentRtId), new RtCkId<CkAssociationRoleId>("System/ParentChild"))
+                ], new OperationResult());
+            await session.CommitTransactionAsync();
+        }
+
+        if (archived)
+        {
+            using var archiveSession = await repository.GetSessionAsync();
+            archiveSession.StartTransaction();
+            await repository.DeleteOneRtEntityByRtIdAsync(archiveSession, countryType, countryRtId,
+                new DeleteOptions { Strategy = DeleteStrategies.Archive });
+            await archiveSession.CommitTransactionAsync();
+        }
+
+        async Task<string> InsertContinentAsync(OctoObjectId rtId)
+        {
+            // No transaction: an insert that got through would stay, so the raw read-back below can fail.
+            using var session = await repository.GetSessionAsync(Caller);
+            var exception = await Record.ExceptionAsync(() => repository.ApplyChangesAsync(session,
+                [
+                    EntityUpdateInfo<RtEntity>.CreateInsert(new RtEntity(StoredType, rtId,
+                        new Dictionary<string, object?> { ["Name"] = "inserted" }))
+                ], new OperationResult()));
+            Assert.NotNull(exception);
+            // The outer message names the operation; the inner MongoDB write error names the collection, the index and
+            // the key, so both are compared (the rtId masked).
+            var bulkWrite = Assert.IsAssignableFrom<MongoDB.Driver.MongoBulkWriteException>(exception.InnerException);
+            var writeError = Assert.Single(bulkWrite.WriteErrors);
+            Assert.Equal(MongoDB.Driver.ServerErrorCategory.DuplicateKey, writeError.Category);
+            return $"{exception.GetType().Name}: {exception.Message} | {writeError.Message}"
+                .Replace(rtId.ToString(), "<rtId>");
+        }
+
+        var overTheCountry = await InsertContinentAsync(countryRtId);
+        var overAContinent = await InsertContinentAsync(continentRtId);
+
+        Assert.True(overAContinent == overTheCountry, $"over the Country: {overTheCountry} | over a Continent: {overAContinent}");
+        Assert.Contains("index: _id_", overTheCountry);
+        using var readSession = await repository.GetSessionAsync();
+        var raw = Assert.Single(await repository.GetRawRtEntitiesByRtIdAsync(readSession, countryType, [countryRtId]));
+        Assert.Equal(countryType.FullName, raw.CkTypeId!.FullName);
+        Assert.Equal("Austria-10499", raw.GetAttributeValueOrDefault("Name"));
+        Assert.Equal(archived, raw.RtState == RtState.Archived);
+
+        // Control: the same Continent payload under a free rtId is valid and inserted, so the refusals are the taken id.
+        using var controlSession = await repository.GetSessionAsync(Caller);
+        await repository.ApplyChangesAsync(controlSession,
+        [
+            EntityUpdateInfo<RtEntity>.CreateInsert(new RtEntity(StoredType, OctoObjectId.GenerateNewId(),
+                new Dictionary<string, object?> { ["Name"] = "inserted" }))
+        ], new OperationResult());
+    }
+
     [Fact]
     public async Task AssociationToAnEndStoredAsTheSibling_IsAnsweredExactlyLikeAMissingEnd()
     {
