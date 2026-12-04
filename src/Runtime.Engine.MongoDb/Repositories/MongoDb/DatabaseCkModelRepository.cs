@@ -976,17 +976,19 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
             await RecordExtensibleEnumValueOverridesAsync(enumValueOverrides, tenantId, compiledModel.ModelId);
 
             _logger.LogDebug("Pos-work of CK model import");
-            using var indexUpdateSession = await mongoDbRepositoryDataSource.CreateSessionAsync();
-            indexUpdateSession.StartTransaction();
-
             // Attention! This operation is critical. It forces an exclusive write lock on the database.
             // Scope to the imported model to avoid re-indexing all collection roots in the tenant.
-            _logger.LogDebug("Updating index");
-            await mongoDbRepositoryDataSource.UpdateIndexAsync(indexUpdateSession, true, compiledModel.ModelId,
-                cancellationToken ?? CancellationToken.None);
-            CheckCancellation(cancellationToken);
-
-            await indexUpdateSession.CommitTransactionAsync();
+            // AB#9787: retried like the element import. The transaction only reads the index plan; the index builds
+            // run outside it and are idempotent (an existing index with the same definition is left alone), so a
+            // re-run after a retryable abort repeats nothing that is not already in place.
+            await RunInTransactionWithRetryAsync(mongoDbRepositoryDataSource, async indexUpdateSession =>
+            {
+                _logger.LogDebug("Updating index");
+                await mongoDbRepositoryDataSource.UpdateIndexAsync(indexUpdateSession, true, compiledModel.ModelId,
+                    cancellationToken ?? CancellationToken.None);
+                CheckCancellation(cancellationToken);
+                return true;
+            }, $"index update of CK model '{compiledModel.ModelId}'");
 
             // State flip + re-validation of all models in one transaction, retried on transient transaction errors
             // (G-L3: parallel imports by several services re-validate the same models and can write-conflict).

@@ -6,7 +6,8 @@
   multi-document transaction back as `WriteConflict` (112) with the label `TransientTransactionError` ("transaction
   rolled back because of cache overflow ... Please retry"); the element import and the `Importing` row insert of
   `DatabaseCkModelRepository` committed without retry, so tenant creation failed (CI builds 137225, 70685, 67261, and the
-  same can hit a production tenant under load). Both now run through `RunInTransactionWithRetryAsync`: the whole
+  same can hit a production tenant under load). Both now run through `RunInTransactionWithRetryAsync`, and so does the
+  index update transaction after them (it only reads the index plan; the index builds are idempotent): the whole
   transaction is re-run, at most 3 attempts with a short backoff, each retry logged at Warning with the error code and
   labels. Only errors labelled `TransientTransactionError` or `UnknownTransactionCommitResult` are retried, also when a
   repository collection wrapped the driver error; `TransactionTooLargeForCache` and every other error reach the caller
