@@ -115,6 +115,22 @@ of them; on the same workstation it also ran faster (39 min including its build 
 The container memory and CPU limits, the machine-wide test lock and the "one heavy Docker job at a time" rule apply to a
 WSL run as well; it uses the same Docker VM.
 
+## Transactions aborted under cache pressure (AB#9787)
+
+When the WiredTiger cache of the shared mongod fills up (many fixtures importing CK models and creating tenants at
+once), mongod rolls a multi-document transaction back with "transaction rolled back because of cache overflow ...
+Please retry". Inside a transaction that is a `WriteConflict` (112) with the label `TransientTransactionError`. The
+product handles it, not the tests: the CK model import (`DatabaseCkModelRepository.RunInTransactionWithRetryAsync`)
+re-runs the whole transaction, at most 3 attempts, and logs each retry at Warning with code and labels. A transaction
+that alone is too large for the cache fails with `TransactionTooLargeForCache` (388), carries no retry label and is
+not retried. Do not hide such aborts with longer timeouts, test retries or less parallelism.
+
+The container runs with `--setParameter enableTestCommands=1`, so a test can inject an abort deterministically with the
+`failCommand` fail point (`configureFailPoint` on `admin`). The fail point is server-wide, so such a test filters it to
+its own tenant database (`data.namespace: "<tenant db>.<collection>"`), turns it off in a `finally` and proves how often it fired
+from the `count` both calls return (mongod keeps that counter across configurations, so it is the difference of the
+off call's and the arm call's `count`; `CkModelImportTransientRetryIntegrationTests`).
+
 ## Container memory caps
 
 Every Testcontainer of this suite has a fixed memory footprint (`Fixtures/TestContainerLimits.cs`):
