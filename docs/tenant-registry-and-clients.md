@@ -41,8 +41,11 @@ and the operations refuse with "tenant does not exist" before any event or write
 (System model import, ownership stamp) never run for it. A tenant administrator could write `System/Tenant` rows into
 its own registry until System 2.11.0 closed the type, and a resolve opens the named database with the admin client.
 Not confirmed are also a platform row without a parent id (written before the field existed) and a database
-registered to nobody (a tenant that lost its platform row): the reconcile backfills the parent id and restores the
-lost row, after which the parent reaches the tenant again. Only `RemoveStaleChildTenantEntryAsync` keeps the old
+registered to nobody (a tenant that lost its platform row): the reconcile restores the lost row (marker check
+below), after which the parent reaches the tenant again. It sets the parent id of a legacy row only to the system
+tenant, and only when no other tenant's registry names the row; a legacy row another tenant's registry claims is
+reported as "unconfirmed parent" and stays as it is, because the claim could be a planted row (an operator who knows
+the parent detaches the tenant from the system tenant and attaches it to that parent). Only `RemoveStaleChildTenantEntryAsync` keeps the old
 lenient rule (`MayBeLiveChildRowAsync`), so it never removes the row the reconcile needs; it removes nothing else.
 The reconcile inserts a missing platform row only when the database's ownership marker names this installation and
 that tenant id ("unverified entry" otherwise). Known limit: a planted row that copies the id from the marker of an

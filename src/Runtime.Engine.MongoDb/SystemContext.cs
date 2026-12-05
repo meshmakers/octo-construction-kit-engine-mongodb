@@ -415,16 +415,20 @@ public class SystemContext : TenantContext, ISystemContext
     public const string UnverifiedEntryReasonPrefix = "unverified entry";
 
     /// <summary>
-    ///     Start of the conflict reason for a platform row without a parent id that several parent registries name.
+    ///     Start of the conflict reason for a platform row without a parent id that the registry of a tenant other
+    ///     than the system tenant names: the reconcile never sets that parent on its own.
     /// </summary>
-    public const string AmbiguousParentReasonPrefix = "ambiguous parent";
+    public const string UnconfirmedParentReasonPrefix = "unconfirmed parent";
 
     /// <summary>
     ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
     ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
-    ///     unreachable from its parent until this runs. The parent is the one tenant whose own registry names the row
-    ///     (found by the walk); a row that no parent registry names is a child of the system tenant (its registry is
-    ///     where it lives); a row several parents name is a conflict and stays unchanged.
+    ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
+    ///     names is a child of the system tenant (its registry is where it lives) and gets the system tenant id. A row
+    ///     that another tenant's registry names is reported as a conflict and stays unchanged: that registry row is
+    ///     only the claim of the parent (a tenant administrator could write it before System 2.11.0), and nothing in
+    ///     the database proves it, so adopting it would hand the tenant to whoever planted the row. An operator who
+    ///     knows the parent detaches the tenant from the system tenant and attaches it to that parent.
     /// </summary>
     private async Task<IReadOnlyList<TenantRegistryReconcileEntry>> BackfillParentTenantIdsAsync(
         IOctoAdminSession adminSession, IReadOnlyDictionary<string, HashSet<string>> parentClaims,
@@ -447,15 +451,16 @@ public class SystemContext : TenantContext, ISystemContext
                 continue;
             }
 
-            if (claims.Count > 1)
+            if (claims.Count > 0)
             {
                 conflicts.Add(new TenantRegistryReconcileConflict(childId, string.Join(", ", claims.Order()),
-                    $"{AmbiguousParentReasonPrefix}: the platform row has no parent id and the registries of " +
-                    $"{claims.Count} tenants name it; the parent id is not set"));
+                    $"{UnconfirmedParentReasonPrefix}: the platform row has no parent id and the registry of " +
+                    $"{string.Join(", ", claims.Order())} names it; a parent-local row is no proof, so the parent id is " +
+                    "not set (if the claim is right, detach the tenant from the system tenant and attach it to that parent)"));
                 continue;
             }
 
-            var parentId = claims.Count == 1 ? claims.Single().NormalizeString() : TenantId.NormalizeString();
+            var parentId = TenantId.NormalizeString();
             if (apply)
             {
                 row.ParentTenantId = parentId;
@@ -552,8 +557,8 @@ public class SystemContext : TenantContext, ISystemContext
                         continue;
                     }
 
-                    // A system row without a parent id (written before the field existed) gets the parent backfilled
-                    // after the walk, when exactly one parent registry names it.
+                    // A system row without a parent id (written before the field existed): the claim of this parent is
+                    // recorded, and the backfill after the walk reports it as a conflict instead of adopting it.
                     if (parentClaims.TryGetValue(childId, out var claims))
                     {
                         claims.Add(parentId);
