@@ -15,7 +15,7 @@ Two enumeration APIs with distinct semantics:
 
 | API | Semantics | Use for |
 |---|---|---|
-| `ITenantContext.GetChildTenantsAsync` | **Direct children only** — filters `ParentTenantId == own id OR unset` | Logical hierarchy: child-tenant listings (`GetTenants`), client-mirror backfill |
+| `ITenantContext.GetChildTenantsAsync` | **Direct children only** — filters `ParentTenantId == own id` (unset only in the system tenant) | Logical hierarchy: child-tenant listings (`GetTenants`), client-mirror backfill |
 | `ISystemContext.GetAllTenantsAsync` | **Full registry**, unfiltered | Installation-wide concerns: token cleanup, CORS, health checks, observability, rollup orchestration, tenant discovery |
 
 Re-parenting an existing tenant = `Detach` (old parent context; requires tenant capabilities
@@ -44,8 +44,10 @@ Not confirmed are also a platform row without a parent id (written before the fi
 registered to nobody (a tenant that lost its platform row): the reconcile restores the lost row (marker check
 below), after which the parent reaches the tenant again. It sets the parent id of a legacy row only to the system
 tenant, and only when no other tenant's registry names the row; a legacy row another tenant's registry claims is
-reported as "unconfirmed parent" and stays as it is, because the claim could be a planted row (an operator who knows
-the parent detaches the tenant from the system tenant and attaches it to that parent). Only `RemoveStaleChildTenantEntryAsync` keeps the old
+reported as "unconfirmed parent" and stays as it is, because the claim could be a planted row. Such a tenant stays reachable from the system tenant only; there is no
+automated re-parent yet. Do not detach it to move it: the detach removes the platform row and the ownership marker,
+and the attach then refuses the claiming parent's remaining row as a lost-row case (the read-only cluster check of
+AB#10583 found no legacy rows on any cluster). Only `RemoveStaleChildTenantEntryAsync` keeps the old
 lenient rule (`MayBeLiveChildRowAsync`), so it never removes the row the reconcile needs; it removes nothing else.
 The reconcile inserts a missing platform row only when the database's ownership marker names this installation and
 that tenant id ("unverified entry" otherwise). Known limit: a planted row that copies the id from the marker of an

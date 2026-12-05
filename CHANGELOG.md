@@ -14,8 +14,9 @@
   platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
   a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
   database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
-  reconcile (dry run, then apply) after the rollout; until then a parent cannot list or delete a child whose platform
-  row lacks the parent id. Details: `docs/tenant-registry-and-clients.md`.
+  reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
+  the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
+  and a claimed row stays reachable from the system tenant only (no automated re-parent yet). Details: `docs/tenant-registry-and-clients.md`.
 
 - AB#10578 Fix: the archive delete of an entity with two or more associations failed with E11000 on
   `RtAssociation_uniqueActiveEdge_1`. `RtAssociationMongoDataSourceMapper` wrote the five key fields on every
