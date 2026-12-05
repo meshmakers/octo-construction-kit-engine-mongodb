@@ -10,6 +10,11 @@
   fields the update sets, including `rtState`; an update that sets no field is refused. Already archived edges blanked
   by earlier deletes stay as they are (detection filter in `docs/runtime-write-semantics.md`).
 
+- AB#10586 Fix (tests): `ServiceManagedCkModelDescriptorTests.EnsureServiceManagedCkModelsImported_SecondAttempt_IsGuardedNoOp`
+  failed at random because parallel collections (e.g. `RuntimeReadGuardWiringTests`) cleared the process-wide
+  service-managed import guard of the shared system tenant id between its two attempts. Its collection now runs
+  without parallelization (after all parallel collections and alone).
+
 - AB#9787 Fix: three transactions of the CK model import (the `Importing` row insert, the element import and the
   scoped index update) retry when MongoDB aborts them as retryable. Under cache pressure mongod rolls a
   multi-document transaction back as `WriteConflict` (112) with the label `TransientTransactionError` ("transaction
