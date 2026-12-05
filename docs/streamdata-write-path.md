@@ -323,8 +323,8 @@ missing rows once more (`MissingRowRetry`) (guarded: those rows, unguarded: the 
 400. Rules: never turn a missing `RETURNING` row back into a skip reason, never catch the exception into a success. Tests:
 `MissingRowRetryTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (CI, < 1 s: a `CHECK` constraint makes
 CrateDB drop rows of a multi-row INSERT without an error, the same signature), and the stress test (`Category=Stress`, not in the CI)
-`StreamDataWriteLoss/ArchiveWriteUnderMemoryPressureIntegrationTests` (own CrateDB container, 512 MB heap, query breaker set per
-test: guarded 25 %, unguarded 5 %; skipped with that reason if the breaker never trips; ~15 s; red without the check).
+`StreamDataWriteLoss/ArchiveWriteUnderMemoryPressureIntegrationTests` (dedicated CrateDB container with a 1 GiB heap, query
+breaker set to 128 MiB for guarded writes and 26,843,545 bytes for unguarded writes; skips if the breaker never trips).
 **The sub-batches of one write run four at a time.** `InsertGroupedAsync` hands the rows of each statement shape to
 `InsertStatementLanes`: `Plan` splits them into lanes by a stable hash of the row key (at most
 `StreamData:MaxConcurrentInsertStatements`, default 4, clamped to 1..the effective pool size (`StreamData:MaxPoolSize`,
@@ -364,16 +364,17 @@ leftovers the next run's step 0 removes. A shortfall under a source pointer that
 again (`SamePointers`). A repeated aggregation row that already existed takes the conflict branch and is flagged `was_updated`.
 Tests: `StreamDataWriteLoss/RollupShortfallIntegrationTests` (CI, < 1 s each: a wrapped client deletes rows after the statement and
 reports the count without them; forward once / always, staging once, copy once / always) and the stress test (`Category=Stress`,
-not in the CI) `StreamDataWriteLoss/RollupUnderMemoryPressureIntegrationTests` (same container, query breaker 15 %, 6 rollups of one raw
+not in the regular CI) `StreamDataWriteLoss/RollupUnderMemoryPressureIntegrationTests` (same container, query breaker at
+80,530,636 bytes during the pressure phase, 6 rollups of one raw
 source with 20,000 entities in parallel; the recompute flipped to an incomplete generation without the check; the forward
 aggregation did not lose rows silently in the measured runs, only loud breaker errors). **Not only the query breaker:** CrateDB's
 parent breaker (`indices.breaker.total`, 95 % of the heap, compared with the real heap usage) refuses an upsert batch the same way.
 With a nearly full heap the loss came in whole blocks of 10,000 rows, the batch size of CrateDB's insert-from-select (measured: exactly 10,000 of 20,000 staged
-rows, three times in a row, at the default query limit, heap 471 of 512 MB; the rows were really missing after a refresh, the count
+rows, three times in a row, at the default query limit on the original 512 MiB heap, with 471 MiB used; the rows were really missing after a refresh, the count
 was right). The tests of the `CrateMemoryPressure` collection therefore drop their tables after every round
-(`CrateMemoryPressureFixture.DropTenantTablesAsync`); without that the leftover tables of the earlier tests filled the small heap
-and the later tests lost rows without any breaker setting. Their set-up steps run without a retry: at the default limits they must
-not lose a row.
+(`CrateMemoryPressureFixture.DropTenantTablesAsync`). AB#10571 raised the heap to 1 GiB after CI reproduced the same shortfall
+during baseline generation. The absolute query budgets preserve the original deliberate pressure, and the rollup tests count
+breaker trips during the pressure phase. The baseline uses CrateDB's default breaker limits and must produce a complete generation.
 
 ### Value check on raw and time-range writes (raw path)
 
