@@ -328,6 +328,54 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         Assert.Equal(1, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
     }
 
+    [Fact]
+    public async Task ArchiveDelete_OfEntitiesWithAssociations_Succeeds_AndLeavesNoEdgeWithoutEnds()
+    {
+        // The archive delete of an entity marks every edge of it archived, then removes the active ones. The archive
+        // step must not overwrite the keys of the edges it matches: edges without ends stay active until their removal,
+        // so two of them collide on the unique index and the delete fails with a duplicate key error, and an already
+        // archived edge would keep empty keys for good.
+        var (repository, origin, target) = await SeedReferenceAsync();
+        var secondTarget = new RtEntityId(TestCkIds.RtCkCustomerTypeId,
+            await InsertCustomerAsync(repository, "Second-Target"));
+        var other = new RtEntityId(TestCkIds.RtCkCustomerTypeId, await InsertCustomerAsync(repository, "Other"));
+        var otherTarget = new RtEntityId(TestCkIds.RtCkCustomerTypeId,
+            await InsertCustomerAsync(repository, "Other-Target"));
+        await ApplyAsync(repository, AssociationUpdateInfo.CreateInsert(origin, secondTarget, ReferencesRoleId),
+            AssociationUpdateInfo.CreateInsert(other, otherTarget, ReferencesRoleId));
+        await UpdateIndexesAsync();
+        Assert.Single(await AssociationRawMongo.UniqueIndexesAsync(fixture));
+        Assert.Null(await AssociationRawMongo.TryInsertCopyWithStateAsync(fixture, origin, target, ReferencesRoleId,
+            (int)RtState.Archived));
+
+        // Two active edges and an archived one, then a second archive delete with one edge in the same tenant.
+        await ArchiveDeleteAsync(repository, origin);
+        await ArchiveDeleteAsync(repository, other);
+
+        Assert.Equal(0, await AssociationRawMongo.CountWithoutEndsAsync(fixture));
+        Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
+        Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, origin, secondTarget, ReferencesRoleId));
+        Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, other, otherTarget, ReferencesRoleId));
+        // The archived copy is still found under its origin and target, with its role and ck type ids.
+        var archived = Assert.Single(await AssociationRawMongo.DocumentsAsync(fixture, origin, target));
+        Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
+        Assert.False(archived["originCkTypeId"].IsBsonNull);
+        Assert.False(archived["targetCkTypeId"].IsBsonNull);
+        Assert.Equal((int)RtState.Archived, archived["rtState"].ToInt32());
+    }
+
+    private static async Task ArchiveDeleteAsync(ITenantRepository repository, RtEntityId entity)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var operationResult = new OperationResult();
+        await repository.ApplyChangesAsync(session,
+            new List<IEntityUpdateInfo<RtEntity>> { EntityUpdateInfo<RtEntity>.CreateDelete(entity) },
+            new List<AssociationUpdateInfo>(), operationResult);
+        await session.CommitTransactionAsync();
+        Assert.False(operationResult.HasErrors, operationResult.GetMessages());
+    }
+
     private async Task<RtAssociationDeduplicationResult> DeduplicateAsync(bool dryRun)
     {
         var systemContext = fixture.GetSystemContext();
