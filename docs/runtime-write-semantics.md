@@ -176,7 +176,8 @@ sure no copy is written again.
   with another definition rebuilt, InsertOnly of a stored edge and of an edge whose only copy is archived, a role id
   and a ck type id migration of an edge already stored under the new id, a migration to the same id removing
   nothing, an InsertOnly import of more associations than one lookup chunk, archive deletes of entities with two
-  edges and with one edge, an archived edge keeping its keys).
+  edges and with one edge, an archived edge keeping its keys), `RtAssociationUpdateMapperTests` (a state-only
+  update sets only the state, a full one every key field, an empty one is refused).
 
 ## Atomic update of one RecordArray item
 
