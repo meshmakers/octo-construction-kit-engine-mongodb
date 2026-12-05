@@ -247,6 +247,14 @@ the stress tests run in the pipeline `octo-construction-kit-engine-mongodb-Perfo
 test is a correctness finding: the write lost rows silently or the recompute flipped to an incomplete generation. A
 stress test that saw no breaker trip is skipped with that reason, it never passes without proving anything.
 
+Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
+test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).
+Under a tight breaker a CrateDB statement can stay in `sys.jobs` without ever returning; without the budget the test, and
+the Performance pipeline, waited for it. When the budget runs out the test's token is cancelled (the fixture's statements
+take it, and the calls of the code under test that accept a token), the wait ends 30 s later even for a call that ignores the token, the
+statements still running are listed, killed (`KILL ALL`, the container is the collection's own) and the breaker is reset,
+and the test fails with a `TimeoutException` naming them. `StressTestBudgetTests` (no container, in the CI) pins that path.
+
 Run them locally (Docker running, solution built in DebugL):
 
 ```bash

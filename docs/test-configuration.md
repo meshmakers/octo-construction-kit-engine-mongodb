@@ -179,6 +179,8 @@ the CI. Local run, triage and the classification rule: `tests/Runtime.Engine.Mon
 
 **Stress tests are not in the CI either.** Trait `[Trait("Category", "Stress")]`: the
 `StreamDataWriteLoss/*UnderMemoryPressureIntegrationTests` with their own CrateDB (`CrateMemoryPressureFixture`) and absolute query breaker limits,
+each within a wall-clock budget (`StressTestBudget`, 15 minutes, `OCTO_TEST_CRATE_STRESS_BUDGET`) that fails a hanging
+statement with a `TimeoutException` instead of hanging the pipeline (README, "Stress tests"),
 and the three `RepositoryDistributedLockServiceTests` that wait on real contention with wall-clock bounds (concurrent
 acquire within 5 s of the release, heartbeat loss, cancellation while polling within 3 s): the service waits with
 `Task.Delay` and has no `TimeProvider`, so they cannot run on fake time. The other lock tests (owner-token fencing, TTL

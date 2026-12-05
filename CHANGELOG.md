@@ -8,7 +8,11 @@
   uses the same 1 GiB heap as the other CrateDB fixtures. The query breaker budgets of the pressure phase are absolute
   and keep the earlier pressure (rollup 80,530,636 bytes, guarded archive write 128 MiB, unguarded 26,843,545 bytes,
   the former 15 %, 25 % and 5 % of 512 MiB), and the rollup tests count breaker trips only during the pressure phase of
-  each round, so a trip in the baseline cannot stand in for one under pressure. Test and docs change only.
+  each round, so a trip in the baseline cannot stand in for one under pressure. Every memory-pressure test now runs
+  within a wall-clock budget (15 minutes, `OCTO_TEST_CRATE_STRESS_BUDGET`): a statement that never returns under the
+  tight breaker (one sat in `sys.jobs` for more than 50 minutes in a local run) fails the test with a `TimeoutException`
+  naming the statements still running, which are killed, instead of hanging the Performance pipeline. Test and docs
+  change only.
 
 - AB#9787 Fix: three transactions of the CK model import (the `Importing` row insert, the element import and the
   scoped index update) retry when MongoDB aborts them as retryable. Under cache pressure mongod rolls a

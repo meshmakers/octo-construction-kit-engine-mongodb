@@ -93,16 +93,61 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
     ///     Sets the query circuit breaker limit (bytes or share of the heap; a runtime cluster setting). The tests of the
     ///     collection run one after the other, so each sets the limit its writes need to trip the breaker.
     /// </summary>
-    public Task SetQueryBreakerLimitAsync(string limit)
-        => SqlAsync($"SET GLOBAL TRANSIENT \"indices.breaker.query.limit\" = '{limit}'");
+    public Task SetQueryBreakerLimitAsync(string limit, CancellationToken cancellationToken = default)
+        => SqlAsync($"SET GLOBAL TRANSIENT \"indices.breaker.query.limit\" = '{limit}'", cancellationToken);
 
     /// <summary>Back to CrateDB's default limit.</summary>
-    public Task ResetQueryBreakerLimitAsync() => SqlAsync("RESET GLOBAL \"indices.breaker.query.limit\"");
+    public Task ResetQueryBreakerLimitAsync(CancellationToken cancellationToken = default)
+        => SqlAsync("RESET GLOBAL \"indices.breaker.query.limit\"", cancellationToken);
+
+    /// <summary>
+    ///     The clean-up after a stress test ran out of its <see cref="StressTestBudget" />: names the statements still
+    ///     running in CrateDB, kills them and resets the query breaker, so the next test of the collection starts on a
+    ///     quiet CrateDB. Returns the statements for the failure message.
+    /// </summary>
+    /// <remarks>
+    ///     <c>KILL ALL</c> ends every job of the CrateDB it reaches, so it only ever reaches this fixture's own container:
+    ///     the connection is built here from the container this fixture started (its mapped port on localhost), never
+    ///     from a configured connection string, and without a started container nothing is sent.
+    /// </remarks>
+    public async Task<string> KillRunningJobsAsync()
+    {
+        var container = _container
+                        ?? throw new InvalidOperationException("The stress CrateDB container is not running; nothing to kill.");
+        var ownContainer = $"Host=localhost;Port={container.GetMappedPublicPort(5432)};Username=crate;SSL Mode=Prefer;Pooling=false";
+        using var cts = new CancellationTokenSource(StressTestBudget.CleanupBudget);
+        await using var connection = new NpgsqlConnection(ownContainer);
+        await connection.OpenAsync(cts.Token);
+
+        var jobs = new List<string>();
+        await using (var list = new NpgsqlCommand(
+                         "SELECT stmt FROM sys.jobs WHERE stmt NOT LIKE '%sys.jobs%' ORDER BY started", connection)
+                     { CommandTimeout = 30 })
+        await using (var reader = await list.ExecuteReaderAsync(cts.Token))
+        {
+            while (await reader.ReadAsync(cts.Token))
+            {
+                var stmt = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                jobs.Add(stmt.Length > 160 ? stmt[..160] + "..." : stmt);
+            }
+        }
+
+        foreach (var sql in new[] { "KILL ALL", "RESET GLOBAL \"indices.breaker.query.limit\"" })
+        {
+            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 30 };
+            await command.ExecuteNonQueryAsync(cts.Token);
+        }
+
+        var running = string.Join("; ", jobs);
+        return jobs.Count == 0
+            ? "No CrateDB statement was running."
+            : $"{jobs.Count} CrateDB statement(s) were still running and were killed: {running}";
+    }
 
     /// <summary>How often the CrateDB log says a breaker broke a request so far.</summary>
-    public async Task<int> BreakerTripsAsync()
+    public async Task<int> BreakerTripsAsync(CancellationToken cancellationToken = default)
     {
-        var (stdout, stderr) = await _container!.GetLogsAsync();
+        var (stdout, stderr) = await _container!.GetLogsAsync(ct: cancellationToken);
         return CountOccurrences(stdout) + CountOccurrences(stderr);
 
         static int CountOccurrences(string log)
@@ -123,35 +168,40 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
     ///     Drops every table of a test tenant's schema. Tables left behind keep heap in use between rounds and tests.
     ///     This previously caused later statements to hit CrateDB's parent breaker at the default limits.
     /// </summary>
-    public async Task DropTenantTablesAsync(string tenantId)
+    public async Task DropTenantTablesAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         var schema = TenantSchema.SchemaName(tenantId);
         var tables = await QueryAsync(
-            $"SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}'");
+            $"SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}'", cancellationToken);
         foreach (var row in tables)
         {
-            await SqlAsync($"DROP TABLE IF EXISTS \"{schema}\".\"{row["table_name"]}\"");
+            await SqlAsync($"DROP TABLE IF EXISTS \"{schema}\".\"{row["table_name"]}\"", cancellationToken);
         }
     }
 
-    public async Task SqlAsync(string sql)
+    /// <summary>
+    ///     Every statement of the fixture is bounded twice: by its command timeout and by the token, which the stress
+    ///     tests take from their <see cref="StressTestBudget" />.
+    /// </summary>
+    public async Task SqlAsync(string sql, CancellationToken cancellationToken = default)
     {
         await using var connection = new NpgsqlConnection(PlainConnectionString);
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
         // The setup statements of the rollup stress (AB#8680) seed 240,000 rows into a CrateDB that may still be busy with the
         // previous test's load; the driver's 30 s default ended them.
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
-        await command.ExecuteNonQueryAsync();
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<List<Dictionary<string, object?>>> QueryAsync(string sql)
+    public async Task<List<Dictionary<string, object?>>> QueryAsync(string sql, CancellationToken cancellationToken = default)
     {
         await using var connection = new NpgsqlConnection(PlainConnectionString);
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
+        // The driver's default command timeout (30 s) bounds the reads.
         await using var command = new NpgsqlCommand(sql, connection);
-        await using var reader = await command.ExecuteReaderAsync();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<Dictionary<string, object?>>();
-        while (await reader.ReadAsync())
+        while (await reader.ReadAsync(cancellationToken))
         {
             var row = new Dictionary<string, object?>();
             for (var i = 0; i < reader.FieldCount; i++)
@@ -165,8 +215,8 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         return rows;
     }
 
-    public async Task<long> CountAsync(string sql)
-        => Convert.ToInt64((await QueryAsync(sql)).Single().Values.Single(), CultureInfo.InvariantCulture);
+    public async Task<long> CountAsync(string sql, CancellationToken cancellationToken = default)
+        => Convert.ToInt64((await QueryAsync(sql, cancellationToken)).Single().Values.Single(), CultureInfo.InvariantCulture);
 }
 
 [CollectionDefinition(Name)]

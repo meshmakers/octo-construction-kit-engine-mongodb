@@ -20,7 +20,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 ///     Each test runs <see cref="Rounds" /> rounds of <see cref="Writers" /> parallel writers with
 ///     <see cref="RowsPerWriter" /> rows each (three multi-row statements per writer), every writer into an archive of
 ///     its own. The verdict per writer reads the table after <c>REFRESH</c>. A test that saw no breaker trip proves
-///     nothing and is skipped with that reason instead of passing.
+///     nothing and is skipped with that reason instead of passing. Each test runs within its
+///     <see cref="StressTestBudget" />: a write that never returns fails the test instead of hanging it.
 /// </remarks>
 // Stress test: own CrateDB with absolute query breaker limits, minutes of load. Not in the CI integration step
 // (filter Category!=Stress); runs in the octo-construction-kit-engine-mongodb-Performance pipeline.
@@ -66,36 +67,38 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
     private const string UnguardedBreakerLimit = "26843545";
 
     [Fact]
-    public async Task GuardedWrites_StoreWhatTheyReport_OrFailLoudly()
-    {
-        await fixture.SetQueryBreakerLimitAsync(GuardedBreakerLimit);
-        try
+    public Task GuardedWrites_StoreWhatTheyReport_OrFailLoudly()
+        => StressTestBudget.RunAsync("Guarded archive write stress", async ct =>
         {
-            await GuardedWritesAsync();
-        }
-        finally
-        {
-            await fixture.ResetQueryBreakerLimitAsync();
-        }
-    }
+            await fixture.SetQueryBreakerLimitAsync(GuardedBreakerLimit, ct);
+            try
+            {
+                await GuardedWritesAsync(ct);
+            }
+            finally
+            {
+                await fixture.ResetQueryBreakerLimitAsync(ct);
+            }
+        }, fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
 
     [Fact]
-    public async Task UnguardedWrites_StoreEveryRow_OrFailLoudly()
-    {
-        await fixture.SetQueryBreakerLimitAsync(UnguardedBreakerLimit);
-        try
+    public Task UnguardedWrites_StoreEveryRow_OrFailLoudly()
+        => StressTestBudget.RunAsync("Unguarded archive write stress", async ct =>
         {
-            await UnguardedWritesAsync();
-        }
-        finally
-        {
-            await fixture.ResetQueryBreakerLimitAsync();
-        }
-    }
+            await fixture.SetQueryBreakerLimitAsync(UnguardedBreakerLimit, ct);
+            try
+            {
+                await UnguardedWritesAsync(ct);
+            }
+            finally
+            {
+                await fixture.ResetQueryBreakerLimitAsync(ct);
+            }
+        }, fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
 
-    private async Task GuardedWritesAsync()
+    private async Task GuardedWritesAsync(CancellationToken ct)
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var tripsBefore = await fixture.BreakerTripsAsync(ct);
         var failures = new List<string>();
         var loud = 0;
 
@@ -106,11 +109,11 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 .Select(_ => TenantSchema.QualifiedArchiveTable(tenant, OctoObjectId.GenerateNewId().ToString())).ToArray();
             foreach (var table in tables)
             {
-                await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateWindowedTable(table, Columns, 2, 0));
+                await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateWindowedTable(table, Columns, 2, 0), ct);
             }
 
             // First write: every key is new, so every row must be stored — the guard has nothing to decide.
-            var first = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: true);
+            var first = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: true, ct);
             foreach (var outcome in first)
             {
                 if (outcome.Error is not null)
@@ -125,7 +128,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                                  $"rows as skipped ({outcome.Skipped[0].Reason}) although every key was new");
                 }
 
-                var stored = await fixture.CountAsync($"SELECT count(*) FROM {tables[outcome.Writer]}");
+                var stored = await fixture.CountAsync($"SELECT count(*) FROM {tables[outcome.Writer]}", ct);
                 if (stored != RowsPerWriter)
                 {
                     failures.Add($"round {round} writer {outcome.Writer}: first write succeeded, {stored} of {RowsPerWriter} rows stored");
@@ -134,7 +137,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
 
             // Second write: even rows bring a better quality (1, they win), odd rows a worse one (3, they lose).
             var second = await WriteInParallelAsync(tables,
-                (w, i) => Window(i, value: -1 - i, quality: i % 2 == 0 ? 1 : 3), tenant, guarded: true);
+                (w, i) => Window(i, value: -1 - i, quality: i % 2 == 0 ? 1 : 3), tenant, guarded: true, ct);
             foreach (var outcome in second)
             {
                 if (outcome.Error is not null)
@@ -149,7 +152,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 }
 
                 var skipped = outcome.Skipped.Select(s => s.Index).ToHashSet();
-                var rows = await fixture.QueryAsync($"SELECT \"window_start\", \"value\" FROM {tables[outcome.Writer]}");
+                var rows = await fixture.QueryAsync($"SELECT \"window_start\", \"value\" FROM {tables[outcome.Writer]}", ct);
                 var valueByRow = rows.ToDictionary(
                     r => (int)(((DateTime)r["window_start"]!).ToUniversalTime() - Origin).TotalMinutes / 15,
                     r => Convert.ToDouble(r["value"], CultureInfo.InvariantCulture));
@@ -168,16 +171,16 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             }
 
             // Release the table's heap usage before the next test.
-            await fixture.DropTenantTablesAsync(tenant);
+            await fixture.DropTenantTablesAsync(tenant, ct);
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud);
+        await SkipUnlessTheBreakerTripped(tripsBefore, loud, ct);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    private async Task UnguardedWritesAsync()
+    private async Task UnguardedWritesAsync(CancellationToken ct)
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var tripsBefore = await fixture.BreakerTripsAsync(ct);
         var failures = new List<string>();
         var loud = 0;
 
@@ -188,10 +191,10 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 .Select(_ => TenantSchema.QualifiedArchiveTable(tenant, OctoObjectId.GenerateNewId().ToString())).ToArray();
             foreach (var table in tables)
             {
-                await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(table, Columns, 2, 0));
+                await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(table, Columns, 2, 0), ct);
             }
 
-            var outcomes = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: false);
+            var outcomes = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: false, ct);
             foreach (var outcome in outcomes)
             {
                 if (outcome.Error is not null)
@@ -200,7 +203,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                     continue;
                 }
 
-                var stored = await fixture.CountAsync($"SELECT count(*) FROM {tables[outcome.Writer]}");
+                var stored = await fixture.CountAsync($"SELECT count(*) FROM {tables[outcome.Writer]}", ct);
                 if (stored != RowsPerWriter)
                 {
                     failures.Add($"round {round} writer {outcome.Writer}: write succeeded, {stored} of {RowsPerWriter} rows stored");
@@ -208,10 +211,10 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             }
 
             // Release the table's heap usage before the next test.
-            await fixture.DropTenantTablesAsync(tenant);
+            await fixture.DropTenantTablesAsync(tenant, ct);
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud);
+        await SkipUnlessTheBreakerTripped(tripsBefore, loud, ct);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
@@ -229,9 +232,9 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         return 1;
     }
 
-    private async Task SkipUnlessTheBreakerTripped(int tripsBefore, int loud)
+    private async Task SkipUnlessTheBreakerTripped(int tripsBefore, int loud, CancellationToken ct)
     {
-        var trips = await fixture.BreakerTripsAsync() - tripsBefore;
+        var trips = await fixture.BreakerTripsAsync(ct) - tripsBefore;
         TestContext.Current.SendDiagnosticMessage($"AB#8679 stress: {trips} breaker trips, {loud} writes failed loudly");
         if (trips == 0)
         {
@@ -239,7 +242,8 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         }
     }
 
-    private async Task<Outcome[]> WriteInParallelAsync(string[] tables, Func<int, int, Row> row, string tenant, bool guarded)
+    private async Task<Outcome[]> WriteInParallelAsync(string[] tables, Func<int, int, Row> row, string tenant, bool guarded,
+        CancellationToken ct)
     {
         var tasks = tables.Select((table, writer) => Task.Run(async () =>
         {
@@ -260,7 +264,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         var outcomes = await Task.WhenAll(tasks);
         foreach (var table in tables)
         {
-            await fixture.SqlAsync($"REFRESH TABLE {table}");
+            await fixture.SqlAsync($"REFRESH TABLE {table}", ct);
         }
 
         return outcomes;
