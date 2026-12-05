@@ -27,10 +27,27 @@ working because the system registry always holds every tenant.
 provisioning, token cleanup, CORS and health checks never see it. `ISystemContext.ReconcileTenantRegistryAsync(session,
 apply)` walks the tree through the parent-local registries (detached contexts, no CK import or ownership stamp) and
 inserts the missing system rows with the parent set and id/database normalized. Dry run by default (`apply = false`);
-it never deletes or changes a row: a row that disagrees (other database, other parent, database used by another
+it never deletes a row and changes only the parent id of legacy rows (below): a row that disagrees (other database, other parent, database used by another
 tenant) or a parent registry that cannot be read is returned as a conflict. Idempotent. It is an explicit admin
 operation, not run at start-up; `TenantRegistryReconcileResult.Summary` is the one-line report (walked, inserted /
 to insert, already present, conflicts).
+
+**Parent-local rows are an index, the platform registry is the authority.** Outside the system tenant a child
+resolve (`TryGetChildTenantContextAsync`), the listings (`GetChildTenantsAsync`, `GetDirectChildTenantsAsync`), the
+probes (`IsChildTenantExistingAsync`, `TryGetChildTenantAsync`) and detach, clear and delete follow a row of the
+tenant's own registry only when the platform registry holds the same tenant id with the same database and names this
+tenant as the parent (`IsRegisteredChildRowAsync`). Otherwise the row resolves to nothing, is left out of the listings
+and the operations refuse with "tenant does not exist" before any event or write; the child context's side effects
+(System model import, ownership stamp) never run for it. A tenant administrator could write `System/Tenant` rows into
+its own registry until System 2.11.0 closed the type, and a resolve opens the named database with the admin client.
+Not confirmed are also a platform row without a parent id (written before the field existed) and a database
+registered to nobody (a tenant that lost its platform row): the reconcile backfills the parent id and restores the
+lost row, after which the parent reaches the tenant again. Only `RemoveStaleChildTenantEntryAsync` keeps the old
+lenient rule (`MayBeLiveChildRowAsync`), so it never removes the row the reconcile needs; it removes nothing else.
+The reconcile inserts a missing platform row only when the database's ownership marker names this installation and
+that tenant id ("unverified entry" otherwise). Known limit: a planted row that copies the id from the marker of an
+orphaned database would be inserted under the planting parent by `apply`; the dry run lists the parent of every
+insert, so check it before applying. Tests: `TenantChildRegistryCheckTests`.
 
 ## Resolving a tenant without the registry — the two runtime seams
 

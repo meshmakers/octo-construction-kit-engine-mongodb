@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- AB#10583 Fix (security): a child tenant is reached only through the platform registry. Outside the system tenant,
+  `TryGetChildTenantContextAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, `IsChildTenantExistingAsync`,
+  `TryGetChildTenantAsync` and detach, clear and delete follow a row of the tenant's own registry only when the
+  platform registry holds the same tenant id with the same database and names this tenant as the parent. Before, a
+  `System/Tenant` row a tenant administrator wrote into its own registry made the engine open another tenant's database
+  with the admin client (tree walk, System model import, ownership stamp, recompute scope), and the delete check
+  accepted a platform row without a parent id or a database registered to nobody, so a planted row could drop such a
+  database. Both fallbacks are gone; `RemoveStaleChildTenantEntryAsync` alone keeps the lenient rule so it never removes
+  the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` backfills the parent id of legacy
+  platform rows (`TenantRegistryReconcileResult.ParentBackfilled`) and inserts a missing platform row only when the
+  database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
+  reconcile (dry run, then apply) after the rollout; until then a parent cannot list or delete a child whose platform
+  row lacks the parent id. Details: `docs/tenant-registry-and-clients.md`.
+
 - AB#10571 Fix (tests): the CrateDB rollup stress tests no longer lose rows while they prepare their baseline
   generation (Performance CI runs 163169, 154713, 151995, 149935: 10,000 of 20,000 rows written after the retry, before the
   stress limit was set). The stress container's 512 MiB heap left too little room under CrateDB's parent breaker; it now
