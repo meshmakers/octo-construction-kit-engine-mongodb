@@ -22,7 +22,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 ///     its own. The verdict per writer reads the table after <c>REFRESH</c>. A test that saw no breaker trip proves
 ///     nothing and is skipped with that reason instead of passing.
 /// </remarks>
-// Stress test (AB#8679/AB#8680): own small-heap CrateDB, minutes of load. Not in the CI integration step
+// Stress test: own CrateDB with absolute query breaker limits, minutes of load. Not in the CI integration step
 // (filter Category!=Stress); runs in the octo-construction-kit-engine-mongodb-Performance pipeline.
 [Trait("Category", "Stress")]
 [Trait("Category", "LoadSensitive")]
@@ -57,14 +57,13 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
     private sealed record Outcome(int Writer, Exception? Error, IReadOnlyList<SkippedArchiveRow> Skipped);
 
     /// <summary>
-    ///     Query breaker limits (share of the 512 MB heap) measured 2026-11-09 on crate 6.4.6: a guarded write (with
-    ///     RETURNING) trips at 25 % in about half of its statements, an unguarded write needs 5 %; at the default (60 %)
-    ///     neither trips with this heap. A limit where some writes pass and some trip tests both the retry and the
-    ///     failure.
+    ///     Absolute query breaker limits equivalent to 25% and 5% of the original 512 MiB heap. The guarded write
+    ///     (with RETURNING) trips at the higher limit, while the unguarded write needs the lower limit. Keeping the
+    ///     limits independent of heap size preserves pressure while giving normal queries headroom.
     /// </summary>
-    private const string GuardedBreakerLimit = "25%";
+    private const string GuardedBreakerLimit = "128mb";
 
-    private const string UnguardedBreakerLimit = "5%";
+    private const string UnguardedBreakerLimit = "26843545";
 
     [Fact]
     public async Task GuardedWrites_StoreWhatTheyReport_OrFailLoudly()
@@ -168,7 +167,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 }
             }
 
-            // The small heap must not carry this round's tables into the next test (AB#8680).
+            // Release the table's heap usage before the next test.
             await fixture.DropTenantTablesAsync(tenant);
         }
 
@@ -208,7 +207,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 }
             }
 
-            // The small heap must not carry this round's tables into the next test (AB#8680).
+            // Release the table's heap usage before the next test.
             await fixture.DropTenantTablesAsync(tenant);
         }
 
