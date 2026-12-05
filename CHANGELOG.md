@@ -14,8 +14,9 @@
   platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
   a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
   database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
-  reconcile (dry run, then apply) after the rollout; until then a parent cannot list or delete a child whose platform
-  row lacks the parent id. Details: `docs/tenant-registry-and-clients.md`.
+  reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
+  the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
+  and a claimed row stays reachable from the system tenant only (no automated re-parent yet). Details: `docs/tenant-registry-and-clients.md`.
 
 - AB#10571 Fix (tests): the CrateDB rollup stress tests no longer lose rows while they prepare their baseline
   generation (Performance CI runs 163169, 154713, 151995, 149935: 10,000 of 20,000 rows written after the retry, before the

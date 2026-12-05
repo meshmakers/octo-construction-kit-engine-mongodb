@@ -1660,7 +1660,8 @@ public class TenantContext : ITenantContext
     ///     row is only an index and is never trusted on its own: a tenant administrator could write it (before the
     ///     System model closed the type), and it would point this context at any database of the server. A platform
     ///     row without a parent id (written before the field existed) and a database registered to nobody are
-    ///     not confirmed; the registry reconcile backfills the parent id and restores lost rows. In the system tenant
+    ///     not confirmed; the registry reconcile restores lost rows and backfills the parent id of a legacy row only
+    ///     to the system tenant, and only when no other registry claims the row. In the system tenant
     ///     the row IS the platform registry row.
     /// </summary>
     private async Task<bool> IsRegisteredChildRowAsync(IOctoAdminSession adminSession, RtTenant localRow)
@@ -1759,7 +1760,8 @@ public class TenantContext : ITenantContext
         _logger.LogWarning(
             "Refused to {Operation} tenant '{TenantId}' from '{ParentTenantId}': the platform registry does not " +
             "register database '{DatabaseName}' under this id as its child (a stale or forged row, a lost registry " +
-            "row or a legacy row without a parent id; the registry reconcile repairs the last two)",
+            "row or a legacy row without a parent id; the registry reconcile restores a lost row and gives an " +
+            "unclaimed legacy row the system tenant as parent, a claimed one stays a conflict)",
             operation, localRow.TenantId, TenantId, localRow.DatabaseName);
         throw TenantException.TenantDoesNotExist(localRow.TenantId);
     }

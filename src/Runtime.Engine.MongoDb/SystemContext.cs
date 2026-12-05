@@ -427,8 +427,10 @@ public class SystemContext : TenantContext, ISystemContext
     ///     names is a child of the system tenant (its registry is where it lives) and gets the system tenant id. A row
     ///     that another tenant's registry names is reported as a conflict and stays unchanged: that registry row is
     ///     only the claim of the parent (a tenant administrator could write it before System 2.11.0), and nothing in
-    ///     the database proves it, so adopting it would hand the tenant to whoever planted the row. An operator who
-    ///     knows the parent detaches the tenant from the system tenant and attaches it to that parent.
+    ///     the database proves it, so adopting it would hand the tenant to whoever planted the row. There is no
+    ///     automated re-parent yet: the tenant stays reachable from the system tenant only. Detach and attach is
+    ///     no way out (the detach removes the platform row and the ownership marker, and the attach then refuses
+    ///     the claiming parent's remaining row), see docs/tenant-registry-and-clients.md.
     /// </summary>
     private async Task<IReadOnlyList<TenantRegistryReconcileEntry>> BackfillParentTenantIdsAsync(
         IOctoAdminSession adminSession, IReadOnlyDictionary<string, HashSet<string>> parentClaims,
@@ -456,7 +458,8 @@ public class SystemContext : TenantContext, ISystemContext
                 conflicts.Add(new TenantRegistryReconcileConflict(childId, string.Join(", ", claims.Order()),
                     $"{UnconfirmedParentReasonPrefix}: the platform row has no parent id and the registry of " +
                     $"{string.Join(", ", claims.Order())} names it; a parent-local row is no proof, so the parent id is " +
-                    "not set (if the claim is right, detach the tenant from the system tenant and attach it to that parent)"));
+                    "not set; the tenant stays reachable from the system tenant only (do not detach it: there is no " +
+                    "automated re-parent yet)"));
                 continue;
             }
 
