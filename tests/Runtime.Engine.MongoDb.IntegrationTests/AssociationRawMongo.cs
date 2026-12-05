@@ -96,6 +96,19 @@ internal static class AssociationRawMongo
         await collection.InsertOneAsync(copy, cancellationToken: TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    ///     The stored association documents that lost both ends (empty origin and target object ids), as a partial
+    ///     update that overwrote the keys with empty values left them.
+    /// </summary>
+    internal static async Task<long> CountWithoutEndsAsync(SystemFixture fixture)
+    {
+        var collection = await OpenAsync(fixture);
+        var emptyId = new BsonObjectId(ObjectId.Empty);
+        return await collection.CountDocumentsAsync(
+            new BsonDocument { { "originRtId", emptyId }, { "targetRtId", emptyId } },
+            cancellationToken: TestContext.Current.CancellationToken);
+    }
+
     /// <summary>All stored association documents of the collection.</summary>
     internal static async Task<long> CountAllAsync(SystemFixture fixture)
     {

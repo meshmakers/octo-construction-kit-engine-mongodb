@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AB#10578 Fix: the archive delete of an entity with two or more associations failed with E11000 on
+  `RtAssociation_uniqueActiveEdge_1`. `RtAssociationMongoDataSourceMapper` wrote the five key fields on every
+  association update and never the state, so the archive step of the delete (a partial update that sets only
+  `rtState` on every edge of the entity) overwrote origin, target, ck type ids and role with empty values; the active
+  edges, removed by id afterwards in the same batch, collided on the unique index first. The mapper now writes only the
+  fields the update sets, including `rtState`; an update that sets no field is refused. Already archived edges blanked
+  by earlier deletes stay as they are (detection filter in `docs/runtime-write-semantics.md`).
+
+- AB#10586 Fix (tests): `ServiceManagedCkModelDescriptorTests.EnsureServiceManagedCkModelsImported_SecondAttempt_IsGuardedNoOp`
+  failed at random because parallel collections (e.g. `RuntimeReadGuardWiringTests`) cleared the process-wide
+  service-managed import guard of the shared system tenant id between its two attempts. Its collection now runs
+  without parallelization (after all parallel collections and alone).
+
 - AB#9787 Fix: three transactions of the CK model import (the `Importing` row insert, the element import and the
   scoped index update) retry when MongoDB aborts them as retryable. Under cache pressure mongod rolls a
   multi-document transaction back as `WriteConflict` (112) with the label `TransientTransactionError` ("transaction
