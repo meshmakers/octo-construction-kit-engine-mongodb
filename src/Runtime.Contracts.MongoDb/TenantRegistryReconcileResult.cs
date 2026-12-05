@@ -29,8 +29,9 @@ public sealed class TenantRegistryReconcileResult
     public IReadOnlyList<TenantRegistryReconcileEntry> Inserted { get; init; } = [];
 
     /// <summary>
-    ///     Platform rows without a parent id whose parent id was set (apply) or would be set (dry run); the entry names
-    ///     the parent. A child resolve follows only a platform row that names the resolving tenant as the parent.
+    ///     Platform rows without a parent id whose parent id was set (apply) or would be set (dry run) to the system
+    ///     tenant: rows no other tenant's registry names. A child resolve follows only a platform row that names the
+    ///     resolving tenant as the parent; rows another tenant claims are conflicts, never backfilled.
     /// </summary>
     public IReadOnlyList<TenantRegistryReconcileEntry> ParentBackfilled { get; init; } = [];
 

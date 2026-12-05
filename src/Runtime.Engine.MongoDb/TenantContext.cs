@@ -1670,8 +1670,15 @@ public class TenantContext : ITenantContext
             return true;
         }
 
-        var systemRow = await GetRtSystemTenantAsync(adminSession, localRow.TenantId);
-        return IsRegisteredChildOfThisTenant(systemRow, localRow.TenantId, localRow.DatabaseName);
+        // Every platform row of the id counts (as in FilterRegisteredChildRowsAsync): with duplicate rows, an
+        // arbitrary first one must not decide differently for the listing and for resolve or delete.
+        var systemTenantRepository = GetSystemTenantRepositoryAsAdmin();
+        var queryOptions = RtEntityQueryOptions.Create()
+            .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, localRow.TenantId.NormalizeString());
+        var systemRows = await ReadRegistryAsync(() =>
+            systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
+        return systemRows.Items.Any(systemRow =>
+            IsRegisteredChildOfThisTenant(systemRow, localRow.TenantId, localRow.DatabaseName));
     }
 
     /// <summary>

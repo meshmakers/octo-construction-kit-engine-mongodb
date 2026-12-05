@@ -113,15 +113,20 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
         return (await SystemContext.GetAllTenantsAsync(session)).Items.SingleOrDefault(t => t.TenantId == tenantId);
     }
 
-    /// <summary>Sets the platform row's parent id to null: a row written before the field existed.</summary>
-    private Task ClearPlatformParentAsync(string tenantId) =>
+    /// <summary>Sets the platform row's parent id; null gives a row written before the field existed.</summary>
+    private Task SetPlatformParentAsync(string tenantId, string? parentTenantId) =>
         RunAsync(SystemContext, async session =>
         {
             var repository = SystemContext.GetTenantRepositoryAsAdmin();
             var row = (await repository.GetRtEntitiesByTypeAsync<RtTenant>(session,
                 RtEntityQueryOptions.Create().FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals,
-                    tenantId))).Items.Single();
-            row.ParentTenantId = null;
+                    tenantId))).Items.SingleOrDefault();
+            if (row == null)
+            {
+                return;
+            }
+
+            row.ParentTenantId = parentTenantId;
             await repository.ReplaceOneRtEntityByIdAsync(session, row.RtId, row);
         });
 
@@ -318,8 +323,10 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task ALegacyPlatformRowWithoutParent_IsNotFollowed_UntilTheReconcileBackfillsTheParent()
+    public async Task ALegacyPlatformRowWithoutParent_IsNotFollowed_AndAParentClaimIsNeverAdoptedByTheReconcile()
     {
+        // The parent's own row is the only "evidence" that the child is A's, and a tenant administrator could have
+        // written it. The reconcile reports the claim and leaves the row unchanged; the child stays out of A's reach.
         var aId = NewName("lga");
         var childId = NewName("lgc");
         await CreateTenantAsync(SystemContext, aId, aId);
@@ -328,30 +335,59 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
         try
         {
             await CreateTenantAsync(a, childId, childId);
-            await ClearPlatformParentAsync(childId);
+            await SetPlatformParentAsync(childId, null);
 
-            // A null parent no longer matches any parent: from A the child is out of reach, nothing is dropped.
             await AssertUnreachableFromAsync(a, childId);
             Assert.True(await SystemContext.IsDatabaseExistingAsync(childId));
 
-            var dryRun = await ReconcileAsync(apply: false);
-            Assert.Contains(dryRun.ParentBackfilled, e => e.TenantId == childId && e.ParentTenantId == aId);
-            Assert.Null((await GetPlatformRowAsync(childId))?.ParentTenantId);
-            Assert.Contains("to backfill", dryRun.Summary);
-
             var applied = await ReconcileAsync(apply: true);
-            Assert.Contains(applied.ParentBackfilled, e => e.TenantId == childId && e.ParentTenantId == aId);
-            Assert.Equal(aId, (await GetPlatformRowAsync(childId))?.ParentTenantId);
-
-            Assert.NotNull(await a.TryGetChildTenantContextAsync(childId));
-            Assert.Contains((await ReadAsync(a, s => a.GetChildTenantsAsync(s))).Items, t => t.TenantId == childId);
-
-            var again = await ReconcileAsync(apply: true);
-            Assert.DoesNotContain(again.ParentBackfilled, e => e.TenantId == childId);
+            var conflict = Assert.Single(applied.Conflicts, c => c.TenantId == childId);
+            Assert.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentReasonPrefix, conflict.Reason);
+            Assert.Equal(aId, conflict.ParentTenantId);
+            Assert.DoesNotContain(applied.ParentBackfilled, e => e.TenantId == childId);
+            Assert.Null((await GetPlatformRowAsync(childId))?.ParentTenantId);
+            await AssertUnreachableFromAsync(a, childId);
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(childId));
         }
         finally
         {
+            await SetPlatformParentAsync(childId, aId);
             await DropTenantQuietlyAsync(a, childId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
+    public async Task AForgedRowNamingALegacyChildOfTheSystemTenant_IsNotBackfilledToTheForger()
+    {
+        // Tenant v is a legacy direct child of the system tenant (platform row without a parent id). Before the System
+        // model closed the type, tenant A planted a row {v, v's database} in its own registry. The reconcile must not
+        // turn that planted claim into A's ownership of v.
+        var aId = NewName("lfa");
+        var victimId = NewName("lfv");
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, victimId, victimId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+
+        try
+        {
+            await SetPlatformParentAsync(victimId, null);
+            await PlantLocalRowAsync(a, victimId, victimId);
+
+            var applied = await ReconcileAsync(apply: true);
+
+            Assert.DoesNotContain(applied.ParentBackfilled, e => e.TenantId == victimId);
+            var conflict = Assert.Single(applied.Conflicts, c => c.TenantId == victimId);
+            Assert.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentReasonPrefix, conflict.Reason);
+            Assert.NotEqual(aId, (await GetPlatformRowAsync(victimId))?.ParentTenantId);
+            await AssertUnreachableFromAsync(a, victimId);
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(victimId));
+        }
+        finally
+        {
+            await RemoveLocalRowsQuietlyAsync(a, victimId);
+            await SetPlatformParentAsync(victimId, SystemContext.TenantId);
+            await DropTenantQuietlyAsync(SystemContext, victimId);
             await DropTenantQuietlyAsync(SystemContext, aId);
         }
     }
@@ -364,7 +400,7 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
 
         try
         {
-            await ClearPlatformParentAsync(childId);
+            await SetPlatformParentAsync(childId, null);
 
             var applied = await ReconcileAsync(apply: true);
 

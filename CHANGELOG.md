@@ -10,8 +10,9 @@
   with the admin client (tree walk, System model import, ownership stamp, recompute scope), and the delete check
   accepted a platform row without a parent id or a database registered to nobody, so a planted row could drop such a
   database. Both fallbacks are gone; `RemoveStaleChildTenantEntryAsync` alone keeps the lenient rule so it never removes
-  the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` backfills the parent id of legacy
-  platform rows (`TenantRegistryReconcileResult.ParentBackfilled`) and inserts a missing platform row only when the
+  the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` sets the parent id of legacy
+  platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
+  a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
   database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
   reconcile (dry run, then apply) after the rollout; until then a parent cannot list or delete a child whose platform
   row lacks the parent id. Details: `docs/tenant-registry-and-clients.md`.

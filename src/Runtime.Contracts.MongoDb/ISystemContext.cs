@@ -65,8 +65,9 @@ public interface ISystemContext : ITenantContext
     /// is never inserted, so the dry run doubles as the read-only detector for stale child entries. A row whose database's
     /// ownership marker does not name this installation and that tenant id is reported as an "unverified entry" and never
     /// inserted: a parent-local row is a claim, the marker in the database is the evidence. Platform rows without a
-    /// parent id get it backfilled (<see cref="TenantRegistryReconcileResult.ParentBackfilled"/>): the one parent whose
-    /// registry names the row, the system tenant when none does, a conflict ("ambiguous parent") when several do; child
+    /// parent id that no other tenant's registry names get the system tenant as the parent
+    /// (<see cref="TenantRegistryReconcileResult.ParentBackfilled"/>); a legacy row another tenant's registry names is a
+    /// conflict ("unconfirmed parent") and stays unchanged, because a parent-local row is no proof; child
     /// resolves follow only platform rows that name the resolving parent. Idempotent: a second run inserts nothing.
     /// The walk reads through detached contexts, so it has none of the resolve-time side effects (CK imports,
     /// ownership stamps). With <paramref name="apply"/> false (the default) nothing is written.
