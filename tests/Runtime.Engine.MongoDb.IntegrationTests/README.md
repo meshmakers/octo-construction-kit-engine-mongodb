@@ -18,7 +18,7 @@ memory limit and file-handle parameters mongod reports):
 | shared mongod | `SharedMongoDbContainer` (all MongoDB collections) | 12 GiB | 4 CPUs (the Docker daemon needs at least 4) | WiredTiger cache 3 GB |
 | CrateDB | `CrateStagingCopyFixture` (`CrateStagingCopy`, ~40 classes) | 3 GiB | 2 CPUs | heap 1 GB |
 | CrateDB | `BlueprintArchiveActivationFixture` (`BlueprintArchiveActivation`) | 3 GiB | 2 CPUs | heap 1 GB |
-| CrateDB, stress only | `CrateMemoryPressureFixture` (`CrateMemoryPressure`, `Category=Stress`) | 3 GiB | 2 CPUs | heap 512 MB |
+| CrateDB, stress only | `CrateMemoryPressureFixture` (`CrateMemoryPressure`, `Category=Stress`) | 3 GiB | 2 CPUs | heap 1 GB, absolute query breaker limits |
 
 Measured on full local runs on 2026-11-18 (Windows 11, 22 logical CPUs, 63 GiB RAM, Docker Desktop VM 31 GiB / 22 CPUs,
 a kind cluster running next to it), cgroup `memory.peak` and `cpu.stat` of each container sampled every ~8 s:
@@ -232,7 +232,7 @@ Numbers measured on a developer machine: `docs/interface-query.md`.
 ## Stress tests (`Category=Stress`)
 
 Tests that put a component under real load for minutes carry `[Trait("Category", "Stress")]`. Today that is the
-`StreamDataWriteLoss` memory-pressure pair with its own CrateDB (512 MB heap, query breaker set per test,
+`StreamDataWriteLoss` memory-pressure pair with its own CrateDB (1 GiB heap, absolute query breaker limit set per test,
 `CrateMemoryPressureFixture`):
 
 | Test | Proves | Fast coverage in the CI |

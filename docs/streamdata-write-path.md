@@ -374,7 +374,7 @@ rows, three times in a row, at the default query limit on the original 512 MiB h
 was right). The tests of the `CrateMemoryPressure` collection therefore drop their tables after every round
 (`CrateMemoryPressureFixture.DropTenantTablesAsync`). The heap is now 1 GiB, because the CI reproduced the same shortfall
 during baseline generation. The absolute query budgets preserve the original deliberate pressure, and the rollup tests count
-breaker trips during the pressure phase. The baseline uses CrateDB's default breaker limits and must produce a complete generation.
+breaker trips during the pressure phase. The baseline uses CrateDB's default breaker limits and runs without a retry: it must produce a complete generation, and a shortfall there fails the test.
 
 ### Value check on raw and time-range writes (raw path)
 
