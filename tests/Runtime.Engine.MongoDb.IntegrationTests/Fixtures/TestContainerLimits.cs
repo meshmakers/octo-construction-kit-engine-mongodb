@@ -71,15 +71,9 @@ internal static class TestContainerLimits
 
     /// <summary>
     ///     CrateDB JVM heap (<c>CRATE_HEAP_SIZE</c>) of the CrateDB containers of the CI suite
-    ///     (<c>BlueprintArchiveActivationFixture</c>, <c>CrateStagingCopyFixture</c>).
+    ///     (<c>BlueprintArchiveActivationFixture</c>, <c>CrateStagingCopyFixture</c>, <c>CrateMemoryPressureFixture</c>).
     /// </summary>
     public const string CrateHeapSize = "1g";
-
-    /// <summary>
-    ///     CrateDB JVM heap of the stress container (<c>CrateMemoryPressureFixture</c>, <c>Category=Stress</c>, AB#8679): small on
-    ///     purpose, so that the query circuit breaker the tests set is a few dozen MB and parallel writes trip it.
-    /// </summary>
-    public const string CrateStressHeapSize = "512m";
 
     /// <summary>
     ///     Container memory limit of a CrateDB test container: the 1 GB heap plus off-heap memory and Lucene's file

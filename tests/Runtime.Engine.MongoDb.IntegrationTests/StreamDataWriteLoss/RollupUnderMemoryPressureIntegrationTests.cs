@@ -37,11 +37,11 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
     private const int Rounds = 2;
 
     /// <summary>
-    ///     Query breaker limit (share of the 512 MB heap) under which the parallel <c>INSERT … SELECT</c> statements of this
-    ///     test trip the breaker on crate 6.4.6 (measured 2026-11-09, AB#8680).
+    ///     Absolute query breaker limit equivalent to 15% of the original 512 MiB heap, under which the parallel
+    ///     <c>INSERT … SELECT</c> statements of this test trip the breaker on CrateDB 6.4.6 (AB#8680).
     /// </summary>
     private static readonly string BreakerLimit =
-        Environment.GetEnvironmentVariable("OCTO_TEST_AB8680_BREAKER_LIMIT") is { Length: > 0 } limit ? limit : "15%";
+        Environment.GetEnvironmentVariable("OCTO_TEST_AB8680_BREAKER_LIMIT") is { Length: > 0 } limit ? limit : "80530636";
 
     private static readonly DateTime Origin = new(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly RtCkId<CkTypeId> Type = new("Test", new CkTypeId("Sensor"));
@@ -52,7 +52,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
     [Fact]
     public async Task ForwardAggregation_WritesEveryRow_OrFailsLoudly()
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var trips = 0;
         var failures = new List<string>();
         var loud = new List<Exception>();
 
@@ -62,6 +62,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             try
             {
                 var outcomes = new Exception?[Rollups, Buckets];
+                var tripsBefore = await fixture.BreakerTripsAsync();
                 await fixture.SetQueryBreakerLimitAsync(BreakerLimit);
                 try
                 {
@@ -86,6 +87,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                     await fixture.ResetQueryBreakerLimitAsync();
                 }
 
+                trips += await fixture.BreakerTripsAsync() - tripsBefore;
                 for (var r = 0; r < Rollups; r++)
                 {
                     for (var b = 0; b < Buckets; b++)
@@ -111,14 +113,14 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             }
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud, "forward");
+        SkipUnlessTheBreakerTripped(trips, loud, "forward");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
     [Fact]
     public async Task Recompute_FlipsOnlyToACompleteGeneration_OrFailsLoudlyAndKeepsThePreviousOne()
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var trips = 0;
         var failures = new List<string>();
         var loud = new List<Exception>();
 
@@ -128,8 +130,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             try
             {
                 // Generation 1 of every rollup without memory pressure: the complete, live generation. It must succeed:
-                // at the default limits nothing may be lost (AB#8680). The rounds and the tests before drop their
-                // tables, or the small heap stays above the parent breaker and this set-up loses rows for real.
+                // at the default limits nothing may be lost (AB#8680).
                 for (var r = 0; r < Rollups; r++)
                 {
                     await rig.RecomputeAsync(r);
@@ -137,6 +138,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                 }
 
                 var outcomes = new Exception?[Rollups];
+                var tripsBefore = await fixture.BreakerTripsAsync();
                 await fixture.SetQueryBreakerLimitAsync(BreakerLimit);
                 try
                 {
@@ -157,6 +159,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                     await fixture.ResetQueryBreakerLimitAsync();
                 }
 
+                trips += await fixture.BreakerTripsAsync() - tripsBefore;
                 var (expectedRows, expectedSum) = await rig.SourceTotalAsync();
                 for (var r = 0; r < Rollups; r++)
                 {
@@ -191,13 +194,12 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             }
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud, "recompute");
+        SkipUnlessTheBreakerTripped(trips, loud, "recompute");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    private async Task SkipUnlessTheBreakerTripped(int tripsBefore, List<Exception> loud, string what)
+    private static void SkipUnlessTheBreakerTripped(int trips, List<Exception> loud, string what)
     {
-        var trips = await fixture.BreakerTripsAsync() - tripsBefore;
         var byType = string.Join(", ", loud.GroupBy(e => e.GetType().Name).Select(g => $"{g.Key} x{g.Count()}"));
         TestContext.Current.SendDiagnosticMessage(
             $"AB#8680 {what} stress: {trips} breaker trips, {loud.Count} runs failed loudly ({byType}); first: {loud.FirstOrDefault()?.Message}");

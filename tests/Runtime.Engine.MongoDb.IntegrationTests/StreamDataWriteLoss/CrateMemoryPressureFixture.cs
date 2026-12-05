@@ -14,7 +14,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWriteLoss;
 
 /// <summary>
-///     A CrateDB with a small heap whose query circuit breaker the tests tighten (AB#8679), so that parallel multi-row archive
+///     A CrateDB whose query circuit breaker the tests tighten (AB#8679), so that parallel multi-row archive
 ///     writes trip the breaker. CrateDB then ends the affected shard requests and answers the statement without an
 ///     error; the tests prove the client notices it. A container of its own: the setting would make every other test
 ///     of a shared CrateDB lose rows. Only the stress tests (trait <c>Category=Stress</c>) use it, so the CI integration step
@@ -40,7 +40,8 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         var container = new ContainerBuilder(Image)
             .WithName($"cratedb-breaker-test-{Guid.NewGuid():N}")
             .WithPortBinding(5432, true)
-            .WithEnvironment("CRATE_HEAP_SIZE", TestContainerLimits.CrateStressHeapSize)
+            // Give baseline writes headroom under the default parent breaker. The tests set absolute query budgets.
+            .WithEnvironment("CRATE_HEAP_SIZE", TestContainerLimits.CrateHeapSize)
             .WithCreateParameterModifier(TestContainerLimits.Resources(
                 TestContainerLimits.CrateMemoryLimitBytes, TestContainerLimits.CrateCpuLimit))
             .WithCommand("-Cdiscovery.type=single-node")
@@ -89,7 +90,7 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
     }
 
     /// <summary>
-    ///     Sets the query circuit breaker limit (share of the heap; a runtime cluster setting). The tests of the
+    ///     Sets the query circuit breaker limit (bytes or share of the heap; a runtime cluster setting). The tests of the
     ///     collection run one after the other, so each sets the limit its writes need to trip the breaker.
     /// </summary>
     public Task SetQueryBreakerLimitAsync(string limit)
@@ -119,9 +120,8 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
     }
 
     /// <summary>
-    ///     Drops every table of a test tenant's schema. The container has a deliberately small heap, and every table a test
-    ///     leaves behind keeps heap in use (AB#8680): after the stress tests of the collection the real heap usage stayed above
-    ///     CrateDB's parent breaker limit (95 % of the heap), so later statements lost rows at the default limits.
+    ///     Drops every table of a test tenant's schema. Tables left behind keep heap in use between rounds and tests.
+    ///     This previously caused later statements to hit CrateDB's parent breaker at the default limits (AB#8680).
     /// </summary>
     public async Task DropTenantTablesAsync(string tenantId)
     {
