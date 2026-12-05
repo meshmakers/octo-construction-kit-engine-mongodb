@@ -77,6 +77,17 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
         return children;
     }
 
+    /// <summary>The tenant ids of the parent's own registry rows, read directly (the listing hides unconfirmed rows).</summary>
+    private static async Task<string[]> GetLocalRowIdsAsync(ITenantContext parent)
+    {
+        using var session = await parent.GetAdminSessionAsync();
+        session.StartTransaction();
+        var rows = await parent.GetTenantRepositoryAsAdmin()
+            .GetRtEntitiesByTypeAsync<RtTenant>(session, RtEntityQueryOptions.Create());
+        await session.CommitTransactionAsync();
+        return rows.Items.Select(r => r.TenantId).ToArray();
+    }
+
     /// <summary>Writes a parent-local row directly — the state a pre-fix delete from the system tenant left behind.</summary>
     private static async Task InsertLocalRowAsync(ITenantContext parent, string tenantId, string databaseName)
     {
@@ -234,14 +245,15 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
         try
         {
             await InsertLocalRowAsync(parent, ghostId, ghostId);
-            Assert.Contains(await GetChildrenAsync(parent), t => t.TenantId == ghostId);
+            // The listing shows only children the platform registry confirms, so the stale row is not listed.
+            Assert.DoesNotContain(await GetChildrenAsync(parent), t => t.TenantId == ghostId);
 
             await Assert.ThrowsAsync<TenantException>(() => DropTenantAsync(parent, ghostId));
             await Assert.ThrowsAsync<TenantException>(() => DetachTenantAsync(parent, ghostId));
-            Assert.Contains(await GetChildrenAsync(parent), t => t.TenantId == ghostId);
+            Assert.Contains(await GetLocalRowIdsAsync(parent), id => id == ghostId);
 
             Assert.True(await RemoveStaleAsync(parent, ghostId));
-            Assert.DoesNotContain(await GetChildrenAsync(parent), t => t.TenantId == ghostId);
+            Assert.DoesNotContain(await GetLocalRowIdsAsync(parent), id => id == ghostId);
             Assert.False(await RemoveStaleAsync(parent, ghostId), "idempotent");
         }
         finally
@@ -346,10 +358,12 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task ALiveTenantThatOnlyLostItsRegistryRow_IsNotStale()
+    public async Task ALiveTenantThatOnlyLostItsRegistryRow_IsNotStale_ButNeedsTheReconcileBeforeItsParentReachesIt()
     {
-        // AB#6941 state: the parent row and the database exist, the platform registry row is gone. That tenant is
-        // live — a create of its id elsewhere is refused instead of orphaning it, and its parent can still delete it.
+        // The parent row and the database exist, the platform registry row is gone. That tenant is live: its row is
+        // not removed as stale and a create of its id elsewhere is refused instead of orphaning it. But the parent's
+        // own row is not trusted on its own any more (it could as well be forged), so the parent neither lists nor
+        // deletes the tenant until the reconcile has restored the platform row.
         var parentId = NewName("lsparent");
         var otherParentId = NewName("lsother");
         var lostId = NewName("lslost");
@@ -367,6 +381,13 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
             var refused = await Assert.ThrowsAsync<TenantException>(() =>
                 CreateTenantAsync(otherParent, NewName("lsdb"), lostId));
             Assert.True(refused.IsConflict);
+            Assert.DoesNotContain(await GetChildrenAsync(parent), t => t.TenantId == lostId);
+            var notReached = await Assert.ThrowsAsync<TenantException>(() => DropTenantAsync(parent, lostId));
+            Assert.True(notReached.IsTenantNotFound);
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(lostId));
+
+            var reconciled = await ReconcileAsync(apply: true);
+            Assert.Contains(reconciled.Inserted, e => e.TenantId == lostId && e.ParentTenantId == parentId);
             Assert.Contains(await GetChildrenAsync(parent), t => t.TenantId == lostId);
 
             await DropTenantAsync(parent, lostId);

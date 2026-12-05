@@ -56,7 +56,9 @@ public interface ITenantContext
     Task<ITenantContext> GetChildTenantContextAsync(IOctoAdminSession adminSession, string tenantId);
 
     /// <summary>
-    ///     Tries to get a child tenant context.
+    ///     Tries to get a child tenant context. Outside the system tenant only for a child the platform registry
+    ///     confirms (same tenant id, same database, this tenant as the parent); a row of this tenant's own registry
+    ///     alone resolves nothing and the context's side effects (System model import, ownership stamp) do not run.
     /// </summary>
     /// <param name="adminSession">Admin session to get the tenant context</param>
     /// <param name="tenantId">The tenant id</param>
@@ -357,9 +359,11 @@ public interface ITenantContext
     /// <remarks>
     ///     Removes only that one row: no tenant events, no change to the platform registry, no database drop, so a
     ///     tenant that reuses the id or the database name is never touched. Returns false — and changes nothing —
-    ///     when the row is missing or names a live child (delete that with
-    ///     <see cref="DeleteChildTenantMetadataAsync" />, which refuses stale rows). Always false in the system
-    ///     tenant, whose registry is the platform registry itself.
+    ///     when the row is missing or may name a live child: a confirmed child (delete that with
+    ///     <see cref="DeleteChildTenantMetadataAsync" />), a platform row without a parent id, or a tenant that lost
+    ///     its platform row (its database exists and no tenant is registered on it; the registry reconcile needs the
+    ///     row). Delete, detach and clear refuse every row the platform registry does not confirm. Always false in
+    ///     the system tenant, whose registry is the platform registry itself.
     /// </remarks>
     /// <param name="adminSession">Admin session; the caller starts and commits the transaction.</param>
     /// <param name="tenantId">The child tenant id as listed by this tenant.</param>
@@ -367,7 +371,8 @@ public interface ITenantContext
     Task<bool> RemoveStaleChildTenantEntryAsync(IOctoAdminSession adminSession, string tenantId);
 
     /// <summary>
-    ///     Returns true if a child tenant with the given name exists.
+    ///     Returns true if a child tenant with the given name exists: outside the system tenant only when the
+    ///     platform registry confirms this tenant's row (same id, same database, this tenant as the parent).
     /// </summary>
     /// <param name="adminSession">Admin session to get the tenant context</param>
     /// <param name="tenantId">The tenant id</param>
@@ -412,7 +417,8 @@ public interface ITenantContext
     Task<OctoTenant> GetChildTenantAsync(IOctoAdminSession adminSession, string tenantId);
 
     /// <summary>
-    ///    Tries to get a child tenant description object with the given name
+    ///    Tries to get a child tenant description object with the given name; null for a row the platform registry
+    ///    does not confirm (see <see cref="IsChildTenantExistingAsync" />).
     /// </summary>
     /// <param name="adminSession">Admin session to get the tenant context</param>
     /// <param name="tenantId">The tenant id</param>
