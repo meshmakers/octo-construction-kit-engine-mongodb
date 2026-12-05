@@ -152,6 +152,17 @@ sure no copy is written again.
   limit: it is dropped before the new one is built (MongoDB cannot rename an index); if a writer stores a second copy in
   between, the build fails and the tenant has no unique index until the deduplication or the next index update. Only an
   index made by hand under this name reaches this path.
+- **Archive of an entity's edges**: the archive delete sets `rtState = Archived` on every edge of the deleted entity
+  with one partial association update, then removes the active edges the graph rule engine collected for the delete,
+  by id, in the same batch. The association mapper (`RtAssociationMongoDataSourceMapper.ApplyUpdate`) writes only the
+  fields the update document sets (key fields that are not the empty object id or null, and the state), like the
+  entity mapper; an update that sets no field is refused. Before, it always wrote the five key fields and never the
+  state, so the archive step overwrote the keys of every matched edge with empty values (`originRtId`/`targetRtId`
+  `ObjectId("000000000000000000000000")`, ck ids and role `null`): with the unique index two such active edges collided
+  and the delete failed with a duplicate key error. Edges the removal does not cover (already archived ones) kept the
+  empty keys. Such edges are found with
+  `{originRtId: ObjectId("000000000000000000000000"), targetRtId: ObjectId("000000000000000000000000")}`; their ends
+  cannot be restored.
 - **CK model migrations**: association ids are stored with their model version. Before a migration rewrites the ck type
   or role ids of associations (`UpdateAssociationCkTypeIdsForMigrationAsync`, `UpdateAssociationRoleIdsForMigrationAsync`)
   it deletes each active old-version copy whose association is already stored under the new id, and logs the number per
@@ -164,7 +175,8 @@ sure no copy is written again.
   exist, the deduplication with dry run and its second run keeping the oldest copy, archived copies left alone, an index
   with another definition rebuilt, InsertOnly of a stored edge and of an edge whose only copy is archived, a role id
   and a ck type id migration of an edge already stored under the new id, a migration to the same id removing
-  nothing, an InsertOnly import of more associations than one lookup chunk).
+  nothing, an InsertOnly import of more associations than one lookup chunk, archive deletes of entities with two
+  edges and with one edge, an archived edge keeping its keys).
 
 ## Atomic update of one RecordArray item
 

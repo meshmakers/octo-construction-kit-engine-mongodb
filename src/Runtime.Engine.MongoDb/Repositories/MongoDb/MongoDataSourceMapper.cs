@@ -479,17 +479,56 @@ public class RtAssociationMongoDataSourceMapper : IMongoDataSourceMapper<OctoObj
         return document.AssociationId;
     }
 
+    /// <summary>
+    ///     Builds a partial update from the fields the document sets, like the entity mapper: an unset key field
+    ///     (empty object id, null ck id) and a null state leave the stored value alone. A partial document such as the
+    ///     archive of an entity's edges (only <see cref="RtAssociation.RtState" />) must never overwrite the keys of
+    ///     the edges it matches with empty values: the edges would lose their ends, stay active and collide with each
+    ///     other on the unique association index.
+    /// </summary>
+    /// <exception cref="ArgumentException">The document sets no field, so there is nothing to update.</exception>
     public UpdateDefinition<RtAssociation> ApplyUpdate(RtAssociation document)
     {
         var update = Builders<RtAssociation>.Update;
-        List<UpdateDefinition<RtAssociation>> list =
-        [
-            update.Set(p => p.OriginRtId, document.OriginRtId),
-            update.Set(p => p.OriginCkTypeId, document.OriginCkTypeId),
-            update.Set(p => p.TargetRtId, document.TargetRtId),
-            update.Set(p => p.TargetCkTypeId, document.TargetCkTypeId),
-            update.Set(p => p.AssociationRoleId, document.AssociationRoleId)
-        ];
+        List<UpdateDefinition<RtAssociation>> list = [];
+
+        if (document.OriginRtId != OctoObjectId.Empty)
+        {
+            list.Add(update.Set(p => p.OriginRtId, document.OriginRtId));
+        }
+
+        // The ck id properties are declared non-nullable but are null on a partial document.
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        if (document.OriginCkTypeId != null)
+        {
+            list.Add(update.Set(p => p.OriginCkTypeId, document.OriginCkTypeId));
+        }
+
+        if (document.TargetRtId != OctoObjectId.Empty)
+        {
+            list.Add(update.Set(p => p.TargetRtId, document.TargetRtId));
+        }
+
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        if (document.TargetCkTypeId != null)
+        {
+            list.Add(update.Set(p => p.TargetCkTypeId, document.TargetCkTypeId));
+        }
+
+        if (document.AssociationRoleId != null)
+        {
+            list.Add(update.Set(p => p.AssociationRoleId, document.AssociationRoleId));
+        }
+
+        if (document.RtState.HasValue)
+        {
+            list.Add(update.Set(p => p.RtState, document.RtState));
+        }
+
+        if (list.Count == 0)
+        {
+            throw new ArgumentException("The association update sets no field.", nameof(document));
+        }
 
         return update.Combine(list);
     }
