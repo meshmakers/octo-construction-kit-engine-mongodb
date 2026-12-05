@@ -372,7 +372,7 @@ parent breaker (`indices.breaker.total`, 95 % of the heap, compared with the rea
 With a nearly full heap the loss came in whole blocks of 10,000 rows, the batch size of CrateDB's insert-from-select (measured: exactly 10,000 of 20,000 staged
 rows, three times in a row, at the default query limit on the original 512 MiB heap, with 471 MiB used; the rows were really missing after a refresh, the count
 was right). The tests of the `CrateMemoryPressure` collection therefore drop their tables after every round
-(`CrateMemoryPressureFixture.DropTenantTablesAsync`). AB#10571 raised the heap to 1 GiB after CI reproduced the same shortfall
+(`CrateMemoryPressureFixture.DropTenantTablesAsync`). The heap is now 1 GiB, because the CI reproduced the same shortfall
 during baseline generation. The absolute query budgets preserve the original deliberate pressure, and the rollup tests count
 breaker trips during the pressure phase. The baseline uses CrateDB's default breaker limits and must produce a complete generation.
 

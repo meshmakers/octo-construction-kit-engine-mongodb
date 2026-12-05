@@ -14,7 +14,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWriteLoss;
 
 /// <summary>
-///     A CrateDB whose query circuit breaker the tests tighten (AB#8679), so that parallel multi-row archive
+///     A CrateDB whose query circuit breaker the tests tighten, so that parallel multi-row archive
 ///     writes trip the breaker. CrateDB then ends the affected shard requests and answers the statement without an
 ///     error; the tests prove the client notices it. A container of its own: the setting would make every other test
 ///     of a shared CrateDB lose rows. Only the stress tests (trait <c>Category=Stress</c>) use it, so the CI integration step
@@ -121,7 +121,7 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
 
     /// <summary>
     ///     Drops every table of a test tenant's schema. Tables left behind keep heap in use between rounds and tests.
-    ///     This previously caused later statements to hit CrateDB's parent breaker at the default limits (AB#8680).
+    ///     This previously caused later statements to hit CrateDB's parent breaker at the default limits.
     /// </summary>
     public async Task DropTenantTablesAsync(string tenantId)
     {

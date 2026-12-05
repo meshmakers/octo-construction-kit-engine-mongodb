@@ -38,7 +38,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
     /// <summary>
     ///     Absolute query breaker limit equivalent to 15% of the original 512 MiB heap, under which the parallel
-    ///     <c>INSERT … SELECT</c> statements of this test trip the breaker on CrateDB 6.4.6 (AB#8680).
+    ///     <c>INSERT … SELECT</c> statements of this test trip the breaker on CrateDB 6.4.6.
     /// </summary>
     private static readonly string BreakerLimit =
         Environment.GetEnvironmentVariable("OCTO_TEST_AB8680_BREAKER_LIMIT") is { Length: > 0 } limit ? limit : "80530636";
@@ -130,7 +130,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             try
             {
                 // Generation 1 of every rollup without memory pressure: the complete, live generation. It must succeed:
-                // at the default limits nothing may be lost (AB#8680).
+                // at the default limits nothing may be lost.
                 for (var r = 0; r < Rollups; r++)
                 {
                     await rig.RecomputeAsync(r);

@@ -167,7 +167,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 }
             }
 
-            // Release the table's heap usage before the next test (AB#8680).
+            // Release the table's heap usage before the next test.
             await fixture.DropTenantTablesAsync(tenant);
         }
 
@@ -207,7 +207,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 }
             }
 
-            // Release the table's heap usage before the next test (AB#8680).
+            // Release the table's heap usage before the next test.
             await fixture.DropTenantTablesAsync(tenant);
         }
 
