@@ -175,7 +175,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             finally
             {
                 // Release the tables' heap usage before the next round or test, also when a check above failed.
-                await fixture.DropTenantTablesAsync(tenant, ct);
+                await StressTestBudget.RunCleanupAsync(t => fixture.DropTenantTablesAsync(tenant, t));
             }
         }
 
@@ -220,7 +220,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             finally
             {
                 // Release the tables' heap usage before the next round or test, also when a check above failed.
-                await fixture.DropTenantTablesAsync(tenant, ct);
+                await StressTestBudget.RunCleanupAsync(t => fixture.DropTenantTablesAsync(tenant, t));
             }
         }
 

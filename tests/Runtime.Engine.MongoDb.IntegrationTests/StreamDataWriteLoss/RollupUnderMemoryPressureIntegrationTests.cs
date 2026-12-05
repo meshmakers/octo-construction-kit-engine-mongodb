@@ -292,8 +292,11 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         public CrateDbStreamDataRepository Repository(int rollup) => _repositories[rollup];
 
-        /// <summary>Drops the source, the rollups, their staging and pointer tables (the tenant's whole schema).</summary>
-        public Task DropAsync() => _fixture.DropTenantTablesAsync(_tenant, _ct);
+        /// <summary>
+        ///     Drops the source, the rollups, their staging and pointer tables (the tenant's whole schema), with a
+        ///     clean-up token of its own, so the drop also runs after the test's budget ran out.
+        /// </summary>
+        public Task DropAsync() => StressTestBudget.RunCleanupAsync(t => _fixture.DropTenantTablesAsync(_tenant, t));
 
         public RollupArchiveSnapshot RollupSnapshot(int rollup) => new(_rollupRtIds[rollup], Type, CkArchiveStatus.Activated, "hourly",
             new[] { new RollupSourceReference(Source.RtId) }, TimeSpan.FromHours(1), TimeSpan.Zero, null, Specs, null);

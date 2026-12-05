@@ -252,8 +252,12 @@ test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00
 Under a tight breaker a CrateDB statement can stay in `sys.jobs` without ever returning; without the budget the test, and
 the Performance pipeline, waited for it. When the budget runs out the test's token is cancelled (the fixture's statements
 take it, and the calls of the code under test that accept a token), the wait ends 30 s later even for a call that ignores the token, the
-statements still running are listed, killed (`KILL ALL`, the container is the collection's own) and the breaker is reset,
-and the test fails with a `TimeoutException` naming them. `StressTestBudgetTests` (no container, in the CI) pins that path.
+statements still running are listed, killed (`KILL ALL`) and the breaker is reset, and the test fails with a
+`TimeoutException` naming them. `KILL ALL` only reaches the collection's own container: the connection is built from the
+container the fixture started (its host name and mapped port), never from a configured connection string, and nothing is
+sent unless that container reports itself running. The tests drop their tables in `finally` with a clean-up token of
+their own (`StressTestBudget.RunCleanupAsync`, 2 minutes), so a timeout leaves no tables to the next test.
+`StressTestBudgetTests` and `CrateMemoryPressureKillTargetTests` (no container, in the CI) pin these paths.
 
 Run them locally (Docker running, solution built in DebugL):
 

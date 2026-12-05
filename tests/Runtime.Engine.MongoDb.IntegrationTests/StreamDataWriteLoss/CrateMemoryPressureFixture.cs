@@ -59,7 +59,7 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         }
 
         _container = container;
-        var connectionString = $"Host=localhost;Port={container.GetMappedPublicPort(5432)};Username=crate;SSL Mode=Prefer";
+        var connectionString = $"Host={container.Hostname};Port={container.GetMappedPublicPort(5432)};Username=crate;SSL Mode=Prefer";
         PlainConnectionString = connectionString + ";Pooling=false";
         var configuration = Options.Create(new StreamDataConfiguration { ConnectionString = connectionString });
         Configuration = configuration;
@@ -107,14 +107,16 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
     /// </summary>
     /// <remarks>
     ///     <c>KILL ALL</c> ends every job of the CrateDB it reaches, so it only ever reaches this fixture's own container:
-    ///     the connection is built here from the container this fixture started (its mapped port on localhost), never
-    ///     from a configured connection string, and without a started container nothing is sent.
+    ///     the connection is built here from the container this fixture started (its host name and mapped port, see
+    ///     <see cref="KillTargetConnectionString" />), never from a configured connection string, and nothing is sent
+    ///     without a started container or while that container does not report itself running (a dead container's
+    ///     ephemeral port may already belong to another CrateDB on this machine).
     /// </remarks>
     public async Task<string> KillRunningJobsAsync()
     {
         var container = _container
-                        ?? throw new InvalidOperationException("The stress CrateDB container is not running; nothing to kill.");
-        var ownContainer = $"Host=localhost;Port={container.GetMappedPublicPort(5432)};Username=crate;SSL Mode=Prefer;Pooling=false";
+                        ?? throw new InvalidOperationException("The stress CrateDB container was never started; KILL ALL is not sent.");
+        var ownContainer = KillTargetConnectionString(container.State, container.Hostname, container.GetMappedPublicPort(5432));
         using var cts = new CancellationTokenSource(StressTestBudget.CleanupBudget);
         await using var connection = new NpgsqlConnection(ownContainer);
         await connection.OpenAsync(cts.Token);
@@ -142,6 +144,21 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         return jobs.Count == 0
             ? "No CrateDB statement was running."
             : $"{jobs.Count} CrateDB statement(s) were still running and were killed: {running}";
+    }
+
+    /// <summary>
+    ///     The connection of <see cref="KillRunningJobsAsync" />: the fixture's own container by its host name and mapped
+    ///     port, and only while the container reports <see cref="TestcontainersStates.Running" />; any other state refuses.
+    /// </summary>
+    internal static string KillTargetConnectionString(TestcontainersStates state, string hostname, ushort mappedPort)
+    {
+        if (state != TestcontainersStates.Running)
+        {
+            throw new InvalidOperationException(
+                $"The stress CrateDB container is {state}, not running; KILL ALL is not sent, its port may belong to another CrateDB.");
+        }
+
+        return $"Host={hostname};Port={mappedPort};Username=crate;SSL Mode=Prefer;Pooling=false";
     }
 
     /// <summary>How often the CrateDB log says a breaker broke a request so far.</summary>

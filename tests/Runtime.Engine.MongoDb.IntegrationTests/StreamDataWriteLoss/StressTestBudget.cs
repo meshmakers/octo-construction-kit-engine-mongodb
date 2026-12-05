@@ -34,7 +34,20 @@ internal static class StressTestBudget
     internal static readonly TimeSpan CleanupBudget = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    ///     Runs <paramref name="body" /> within <paramref name="budget" />. A body that finishes in time, fails or skips
+    ///     Runs a clean-up step of a stress test (dropping its tables) with a token of its own, bounded by
+    ///     <see cref="CleanupBudget" />, never with the test's budget token: when the budget ran out that token is
+    ///     cancelled, and a clean-up running with it would drop nothing and leave the tables' heap use to the next test.
+    /// </summary>
+    public static Task RunCleanupAsync(Func<CancellationToken, Task> cleanup) => RunCleanupAsync(cleanup, CleanupBudget);
+
+    internal static async Task RunCleanupAsync(Func<CancellationToken, Task> cleanup, TimeSpan bound)
+    {
+        using var cts = new CancellationTokenSource(bound);
+        await cleanup(cts.Token);
+    }
+
+    /// <summary>
+    ///     Runs <paramref name="body" /> within the <see cref="Default" /> budget. A body that finishes in time, fails or skips
     ///     is passed through unchanged. A body that runs out of the budget fails the test with a
     ///     <see cref="TimeoutException" /> after <paramref name="onTimeout" /> ran; the text it returns (the statements
     ///     it found still running) goes into the message.

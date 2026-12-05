@@ -77,6 +77,35 @@ public class StressTestBudgetTests
     }
 
     [Fact]
+    public async Task TheCleanUp_RunsWithAFreshToken_AfterTheBudgetTokenWasCancelled()
+    {
+        using var budget = new CancellationTokenSource();
+        await budget.CancelAsync();
+        CancellationToken seen = default;
+
+        await StressTestBudget.RunCleanupAsync(t =>
+        {
+            seen = t;
+            return Task.CompletedTask;
+        });
+
+        Assert.True(budget.IsCancellationRequested);
+        Assert.False(seen.IsCancellationRequested);
+        Assert.True(seen.CanBeCanceled, "the clean-up token must be bounded");
+    }
+
+    [Fact]
+    public async Task AHangingCleanUp_IsCutOffByItsOwnBound()
+    {
+        var started = DateTime.UtcNow;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            StressTestBudget.RunCleanupAsync(t => Task.Delay(Timeout.InfiniteTimeSpan, t), TimeSpan.FromMilliseconds(200)));
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task ABodyThatFailsInTime_KeepsItsOwnError()
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => StressTestBudget.RunAsync("Failing stress",
