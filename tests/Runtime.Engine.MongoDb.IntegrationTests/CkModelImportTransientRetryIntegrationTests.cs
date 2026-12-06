@@ -212,6 +212,70 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
         }
     }
 
+    /// <summary>
+    ///     AB#10552: a version upgrade of a model whose extensible enum has tenant extension values. The installed enum row
+    ///     is <c>Model-1.0.0/Shade-1</c>, the imported one <c>Model-1.1.0/Shade-1</c>; the extension values must be
+    ///     carried over to the row of the new version before <c>DeletePreviousVersion</c> removes the old one. Suspected
+    ///     defect: <c>PreserveExtensibleEnumValues</c> matches the rows by the versioned enum id, so an upgrade never
+    ///     matches and the tenant's values are lost. Reproduction only: this test is red until the fix.
+    /// </summary>
+    [Fact]
+    public async Task VersionUpgrade_ExtensibleEnumWithTenantExtensionValues_KeepsTheExtensionValues()
+    {
+        var tenantId = NewTenantId("upgenum");
+        var oldModelId = new CkModelId("UpgradeEnum-1.0.0");
+        var newModelId = new CkModelId("UpgradeEnum-1.1.0");
+        var oldEnumId = new CkId<CkEnumId>(oldModelId, new CkEnumId("Shade-1"));
+        var newEnumId = new CkId<CkEnumId>(newModelId, new CkEnumId("Shade-1"));
+        try
+        {
+            await CreateChildAsync(tenantId);
+            var system = await InstalledSystemAsync(tenantId);
+            var repository = new DatabaseCkModelRepository(NullLogger<DatabaseCkModelRepository>.Instance,
+                fixture.GetService<IRepositoryModelResolver>(), A.Fake<ICkModelImportAuditTrail>());
+            var source = NewSourceIdentifier(tenantId);
+
+            await repository.UpdateModelAsync(ShadeModel(oldModelId, system, (0, "Light"), (1, "Dark")), source);
+            await repository.CustomizeCkEnumAsync(oldEnumId,
+            [
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 10, Name = "Custom", IsExtension = true }
+                }
+            ], source);
+
+            // Precondition: the extension value is stored on the row of the installed version.
+            var before = Assert.Single(await ReadSortedAsync(tenantId, CkEnumCollection),
+                row => row["ckModelId"].AsString.StartsWith("UpgradeEnum-", StringComparison.Ordinal));
+            Assert.Equal(oldEnumId.FullName, before["_id"].AsString);
+            Assert.Contains((10, "Custom", true), EnumValues(before));
+
+            // The upgrade: same enum, same compiled values, new model version.
+            await repository.UpdateModelAsync(ShadeModel(newModelId, system, (0, "Light"), (1, "Dark")), source);
+
+            Assert.Equal(new (string Id, int State)[] { (newModelId.FullName, (int)ModelState.Available) },
+                (await ModelStatesAsync(tenantId)).Where(row => row.Id.StartsWith("UpgradeEnum-", StringComparison.Ordinal)));
+            var after = Assert.Single(await ReadSortedAsync(tenantId, CkEnumCollection),
+                row => row["ckModelId"].AsString.StartsWith("UpgradeEnum-", StringComparison.Ordinal));
+            Assert.Equal(newEnumId.FullName, after["_id"].AsString);
+            Assert.Equal(
+                new (int Key, string Name, bool IsExtension)[] { (0, "Light", false), (1, "Dark", false), (10, "Custom", true) },
+                EnumValues(after));
+        }
+        finally
+        {
+            await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
+            await DropDatabaseAsync(tenantId);
+        }
+    }
+
+    private static List<(int Key, string Name, bool IsExtension)> EnumValues(BsonDocument enumRow) =>
+        enumRow["values"].AsBsonArray.Select(v => v.AsBsonDocument)
+            .Select(v => (Key: v["key"].ToInt32(), Name: v["name"].AsString,
+                IsExtension: v.GetValue("isExtension", false).ToBoolean()))
+            .OrderBy(v => v.Key).ToList();
+
     /// <summary>A model with one extensible enum <c>Shade-1</c> holding <paramref name="values" />.</summary>
     private static CkCompiledModelRoot ShadeModel(CkModelId modelId, CkModelId system,
         params (int Key, string Name)[] values) => new()
