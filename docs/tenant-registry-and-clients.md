@@ -64,9 +64,12 @@ row another tenant planted before System 2.11.0 by copying the real row passes t
 insert would hand the tenant to whichever parent the walk reached first. A missing tenant whose only claiming parent
 stayed unregistered is reported as "unregistered parent". Several platform rows of one id (duplicates) are reported
 once as "duplicate platform row" and none of them gets a parent id. So that no claim is missed, the walk reads the
-registry of every registered tenant, also of those no parent-local row leads to, and it fails closed: when any
-registry cannot be read, nothing is inserted in that run and every missing tenant is reported as "incomplete walk"
-(the unread registry may hold the competing claim). To clear an "ambiguous claim", an operator removes the false
+registry of every platform row (also of tenants no parent-local row leads to, and of each database of a tenant with
+duplicate rows), and it fails closed: when any registry cannot be read, nothing is inserted and no legacy parent id is
+backfilled in that run, and each of those rows is reported as "incomplete walk" (the unread registry may hold the
+competing claim). A registry that never reads (for example a platform row whose database name MongoDB refuses, or a
+database that is permanently unreachable) blocks every insert and backfill until it is fixed: the "could not be read"
+conflict names the tenant; repair or remove its platform row by hand, then run the reconcile again. To clear an "ambiguous claim", an operator removes the false
 row from the claiming parent's own database by hand: callers can no longer write `System/Tenant`, and
 `RemoveStaleChildTenantEntryAsync` keeps the row because the database exists and no platform row names it. Then run
 the reconcile again; with one claim left it restores the tenant under that parent. Remaining limit: when the planted

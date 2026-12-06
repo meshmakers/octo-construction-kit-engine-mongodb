@@ -458,7 +458,7 @@ public class SystemContext : TenantContext, ISystemContext
     /// </summary>
     private async Task<IReadOnlyList<TenantRegistryReconcileEntry>> BackfillParentTenantIdsAsync(
         IOctoAdminSession adminSession, IReadOnlyDictionary<string, HashSet<string>> parentClaims,
-        List<TenantRegistryReconcileConflict> conflicts, bool apply)
+        IReadOnlyList<string> unreadable, List<TenantRegistryReconcileConflict> conflicts, bool apply)
     {
         var backfilled = new List<TenantRegistryReconcileEntry>();
         if (parentClaims.Count == 0)
@@ -484,6 +484,17 @@ public class SystemContext : TenantContext, ISystemContext
                     $"{string.Join(", ", claims.Order())} names it; a parent-local row is no proof, so the parent id is " +
                     "not set; the tenant stays reachable from the system tenant only (do not detach it: there is no " +
                     "automated re-parent yet)"));
+                continue;
+            }
+
+            if (unreadable.Count > 0)
+            {
+                // Fail closed, as for the inserts: "no other registry names it" is only known when every registry
+                // was read; an unread one may be the real parent's.
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, TenantId.NormalizeString(),
+                    $"{IncompleteWalkReasonPrefix}: the platform row has no parent id and the registry of " +
+                    $"{string.Join(", ", unreadable.Order(StringComparer.OrdinalIgnoreCase))} could not be read, so " +
+                    "another parent's claim may be missing; the parent id is not set until every registry can be read"));
                 continue;
             }
 
@@ -647,12 +658,18 @@ public class SystemContext : TenantContext, ISystemContext
         // Start with the tenants the system registry itself names as direct children: rows without a parent id
         // predate the field and belong to the registry owner.
         var queue = new Queue<(string TenantId, string DatabaseName)>();
+        // Every (tenant id, database) pair is read at most once; the refill below reads every pair of the platform
+        // registry, so a tenant with duplicate platform rows has the registry of each of its databases read.
+        var queuedPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string PairKey(string tenantId, string databaseName) =>
+            tenantId.NormalizeString() + "\n" + NormalizeDatabaseName(databaseName);
         foreach (var tenant in registry.Where(t => t.ParentTenantId == null ||
                                                    string.Equals(t.ParentTenantId, systemId,
                                                        StringComparison.OrdinalIgnoreCase)))
         {
             if (visited.Add(tenant.TenantId))
             {
+                queuedPairs.Add(PairKey(tenant.TenantId, tenant.DatabaseName));
                 queue.Enqueue((tenant.TenantId, tenant.DatabaseName));
             }
         }
@@ -666,11 +683,13 @@ public class SystemContext : TenantContext, ISystemContext
                 // Registered tenants that no parent-local row led to (their parent's row is missing or in conflict)
                 // are walked too: a missing tenant counts as claimed by one parent only when every registered
                 // registry was read, so a parent the tree walk misses cannot leave a planted copy as the only claim.
-                foreach (var tenant in registry.Where(t => !visited.Contains(t.TenantId))
-                             .OrderBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase))
+                // Each platform row counts: of a tenant with duplicate rows, every database is read.
+                foreach (var tenant in registry.OrderBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(t => NormalizeDatabaseName(t.DatabaseName), StringComparer.OrdinalIgnoreCase))
                 {
-                    if (visited.Add(tenant.TenantId))
+                    if (queuedPairs.Add(PairKey(tenant.TenantId, tenant.DatabaseName)))
                     {
+                        visited.Add(tenant.TenantId);
                         queue.Enqueue((tenant.TenantId, tenant.DatabaseName));
                     }
                 }
@@ -781,6 +800,7 @@ public class SystemContext : TenantContext, ISystemContext
 
                 if (visited.Add(childId))
                 {
+                    queuedPairs.Add(PairKey(childId, childDatabase));
                     queue.Enqueue((childId, childDatabase));
                 }
             }
@@ -789,7 +809,8 @@ public class SystemContext : TenantContext, ISystemContext
         await InsertUnambiguousCandidatesAsync(adminSession, candidates, candidateOrder, byId, unreadable, inserted,
             conflicts, apply);
 
-        var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, conflicts, apply);
+        var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, unreadable, conflicts,
+            apply);
 
         var result = new TenantRegistryReconcileResult
         {

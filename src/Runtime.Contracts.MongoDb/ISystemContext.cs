@@ -69,8 +69,8 @@ public interface ISystemContext : ITenantContext
     /// database, no other missing id names that database and the parent is registered; otherwise every claim is an
     /// "ambiguous claim" (or "unregistered parent") conflict and nothing is inserted for it. Several platform rows of
     /// one id are one "duplicate platform row" conflict and are never changed. The walk reads the registry of every
-    /// registered tenant (also those no parent-local row leads to); when any registry cannot be read, nothing is
-    /// inserted and every missing tenant is an "incomplete walk" conflict. Platform rows without a
+    /// platform row (also of tenants no parent-local row leads to); when any registry cannot be read, nothing is
+    /// inserted, no parent id is backfilled, and those rows are "incomplete walk" conflicts. Platform rows without a
     /// parent id that no other tenant's registry names get the system tenant as the parent
     /// (<see cref="TenantRegistryReconcileResult.ParentBackfilled"/>); a legacy row another tenant's registry names is a
     /// conflict ("unconfirmed parent") and stays unchanged, because a parent-local row is no proof; child
