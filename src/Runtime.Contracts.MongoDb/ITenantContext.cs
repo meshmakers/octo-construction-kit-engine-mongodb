@@ -241,6 +241,16 @@ public interface ITenantContext
     Task<BlueprintApplicationResult?> CreateChildTenantAsync(IOctoAdminSession adminSession, string databaseName,
         string tenantId, BlueprintId? blueprintId);
 
+    /// <summary>
+    ///     Registers an existing database as a child tenant of this tenant (both registry rows and the ownership marker).
+    ///     Only the system tenant may attach (AB#10583): any other tenant gets the generic "database name not available"
+    ///     conflict, because nothing proves it was the database's last parent, and an adopted database could then be
+    ///     deleted by it. A tenant detached from a non-system parent is therefore re-attached by an operator through the
+    ///     system tenant, and becomes a child of the system tenant.
+    /// </summary>
+    /// <param name="adminSession">Admin session to perform the operation</param>
+    /// <param name="databaseName">The existing database to attach</param>
+    /// <param name="tenantId">The tenant id to register it under</param>
     Task AttachChildTenantAsync(IOctoAdminSession adminSession, string databaseName, string tenantId);
 
     /// <summary>
