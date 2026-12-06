@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- AB#10571 Fix (tests): the CrateDB rollup stress tests no longer lose rows while they prepare their baseline
+  generation (Performance CI runs 163169, 154713, 151995, 149935: 10,000 of 20,000 rows written after the retry, before the
+  stress limit was set). The stress container's 512 MiB heap left too little room under CrateDB's parent breaker; it now
+  uses the same 1 GiB heap as the other CrateDB fixtures. The query breaker budgets of the pressure phase are absolute
+  and keep the earlier pressure (rollup 80,530,636 bytes, guarded archive write 128 MiB, unguarded 26,843,545 bytes,
+  the former 15 %, 25 % and 5 % of 512 MiB), and the rollup tests count breaker trips only during the pressure phase of
+  each round, so a trip in the baseline cannot stand in for one under pressure. Every memory-pressure test now runs
+  within a wall-clock budget (15 minutes, `OCTO_TEST_CRATE_STRESS_BUDGET`): a statement that never returns under the
+  tight breaker (one sat in `sys.jobs` for more than 50 minutes in a local run) fails the test with a `TimeoutException`
+  naming the statements still running, which are killed, instead of hanging the Performance pipeline. Test and docs
+  change only.
+
 - AB#10578 Fix: the archive delete of an entity with two or more associations failed with E11000 on
   `RtAssociation_uniqueActiveEdge_1`. `RtAssociationMongoDataSourceMapper` wrote the five key fields on every
   association update and never the state, so the archive step of the delete (a partial update that sets only

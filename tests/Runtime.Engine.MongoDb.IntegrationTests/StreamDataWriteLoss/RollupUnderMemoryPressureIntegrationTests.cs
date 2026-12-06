@@ -22,9 +22,10 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 /// <remarks>
 ///     <see cref="Rollups" /> rollups of one raw source (<see cref="Entities" /> entities, four rows an hour each) run in
 ///     parallel, <see cref="Rounds" /> rounds per test. A test that saw no breaker trip proves nothing and is skipped with
-///     that reason instead of passing.
+///     that reason instead of passing. Each test runs within its <see cref="StressTestBudget" />: a statement that
+///     never returns under the tight breaker fails the test with a <see cref="TimeoutException" /> instead of hanging it.
 /// </remarks>
-// Stress test (AB#8679/AB#8680): own small-heap CrateDB, minutes of load. Not in the CI integration step
+// Stress test: own CrateDB with absolute query breaker limits, minutes of load. Not in the CI integration step
 // (filter Category!=Stress); runs in the octo-construction-kit-engine-mongodb-Performance pipeline.
 [Trait("Category", "Stress")]
 [Trait("Category", "LoadSensitive")]
@@ -37,32 +38,40 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
     private const int Rounds = 2;
 
     /// <summary>
-    ///     Query breaker limit (share of the 512 MB heap) under which the parallel <c>INSERT … SELECT</c> statements of this
-    ///     test trip the breaker on crate 6.4.6 (measured 2026-11-09, AB#8680).
+    ///     Absolute query breaker limit equivalent to 15% of the original 512 MiB heap, under which the parallel
+    ///     <c>INSERT … SELECT</c> statements of this test trip the breaker on CrateDB 6.4.6.
     /// </summary>
     private static readonly string BreakerLimit =
-        Environment.GetEnvironmentVariable("OCTO_TEST_AB8680_BREAKER_LIMIT") is { Length: > 0 } limit ? limit : "15%";
+        Environment.GetEnvironmentVariable("OCTO_TEST_AB8680_BREAKER_LIMIT") is { Length: > 0 } limit ? limit : "80530636";
 
     private static readonly DateTime Origin = new(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly RtCkId<CkTypeId> Type = new("Test", new CkTypeId("Sensor"));
     private static readonly CkRollupAggregationSpec[] Specs = [new("Value", CkRollupFunction.Sum, null)];
 
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    [Fact]
+    public Task ForwardAggregation_WritesEveryRow_OrFailsLoudly()
+        => StressTestBudget.RunAsync("Forward aggregation stress", ForwardAggregationAsync, fixture.KillRunningJobsAsync,
+            TestContext.Current.CancellationToken);
 
     [Fact]
-    public async Task ForwardAggregation_WritesEveryRow_OrFailsLoudly()
+    public Task Recompute_FlipsOnlyToACompleteGeneration_OrFailsLoudlyAndKeepsThePreviousOne()
+        => StressTestBudget.RunAsync("Recompute stress", RecomputeAsync, fixture.KillRunningJobsAsync,
+            TestContext.Current.CancellationToken);
+
+    private async Task ForwardAggregationAsync(CancellationToken ct)
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var trips = 0;
         var failures = new List<string>();
         var loud = new List<Exception>();
 
         for (var round = 0; round < Rounds; round++)
         {
-            var rig = await Rig.CreateAsync(fixture);
+            var rig = await Rig.CreateAsync(fixture, ct);
             try
             {
                 var outcomes = new Exception?[Rollups, Buckets];
-                await fixture.SetQueryBreakerLimitAsync(BreakerLimit);
+                var tripsBefore = await fixture.BreakerTripsAsync(ct);
+                await fixture.SetQueryBreakerLimitAsync(BreakerLimit, ct);
                 try
                 {
                     await Task.WhenAll(Enumerable.Range(0, Rollups).Select(r => Task.Run(async () =>
@@ -72,7 +81,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                             try
                             {
                                 await rig.Repository(r).AggregateBucketAsync(
-                                    rig.Source, rig.RollupSnapshot(r), Origin.AddHours(b), Origin.AddHours(b + 1), Ct);
+                                    rig.Source, rig.RollupSnapshot(r), Origin.AddHours(b), Origin.AddHours(b + 1), ct);
                             }
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
@@ -86,6 +95,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                     await fixture.ResetQueryBreakerLimitAsync();
                 }
 
+                trips += await fixture.BreakerTripsAsync(ct) - tripsBefore;
                 for (var r = 0; r < Rollups; r++)
                 {
                     for (var b = 0; b < Buckets; b++)
@@ -111,25 +121,23 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             }
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud, "forward");
+        SkipUnlessTheBreakerTripped(trips, loud, "forward");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    [Fact]
-    public async Task Recompute_FlipsOnlyToACompleteGeneration_OrFailsLoudlyAndKeepsThePreviousOne()
+    private async Task RecomputeAsync(CancellationToken ct)
     {
-        var tripsBefore = await fixture.BreakerTripsAsync();
+        var trips = 0;
         var failures = new List<string>();
         var loud = new List<Exception>();
 
         for (var round = 0; round < Rounds; round++)
         {
-            var rig = await Rig.CreateAsync(fixture);
+            var rig = await Rig.CreateAsync(fixture, ct);
             try
             {
                 // Generation 1 of every rollup without memory pressure: the complete, live generation. It must succeed:
-                // at the default limits nothing may be lost (AB#8680). The rounds and the tests before drop their
-                // tables, or the small heap stays above the parent breaker and this set-up loses rows for real.
+                // at the default limits nothing may be lost.
                 for (var r = 0; r < Rollups; r++)
                 {
                     await rig.RecomputeAsync(r);
@@ -137,7 +145,8 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                 }
 
                 var outcomes = new Exception?[Rollups];
-                await fixture.SetQueryBreakerLimitAsync(BreakerLimit);
+                var tripsBefore = await fixture.BreakerTripsAsync(ct);
+                await fixture.SetQueryBreakerLimitAsync(BreakerLimit, ct);
                 try
                 {
                     await Task.WhenAll(Enumerable.Range(0, Rollups).Select(r => Task.Run(async () =>
@@ -157,6 +166,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                     await fixture.ResetQueryBreakerLimitAsync();
                 }
 
+                trips += await fixture.BreakerTripsAsync(ct) - tripsBefore;
                 var (expectedRows, expectedSum) = await rig.SourceTotalAsync();
                 for (var r = 0; r < Rollups; r++)
                 {
@@ -191,13 +201,12 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
             }
         }
 
-        await SkipUnlessTheBreakerTripped(tripsBefore, loud, "recompute");
+        SkipUnlessTheBreakerTripped(trips, loud, "recompute");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    private async Task SkipUnlessTheBreakerTripped(int tripsBefore, List<Exception> loud, string what)
+    private static void SkipUnlessTheBreakerTripped(int trips, List<Exception> loud, string what)
     {
-        var trips = await fixture.BreakerTripsAsync() - tripsBefore;
         var byType = string.Join(", ", loud.GroupBy(e => e.GetType().Name).Select(g => $"{g.Key} x{g.Count()}"));
         TestContext.Current.SendDiagnosticMessage(
             $"AB#8680 {what} stress: {trips} breaker trips, {loud.Count} runs failed loudly ({byType}); first: {loud.FirstOrDefault()?.Message}");
@@ -217,10 +226,12 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
         private readonly ArchiveSnapshot[] _rollupArchives;
         private readonly CrateDbStreamDataRepository[] _repositories;
         private readonly CrateDbArchiveRecomputeExecutor[] _executors;
+        private readonly CancellationToken _ct;
 
-        private Rig(CrateMemoryPressureFixture fixture)
+        private Rig(CrateMemoryPressureFixture fixture, CancellationToken ct)
         {
             _fixture = fixture;
+            _ct = ct;
             _tenant = CrateStagingCopyFixture.NewTenantId();
             var sourceRtId = OctoObjectId.GenerateNewId();
             _sourceTable = TenantSchema.QualifiedArchiveTable(_tenant, sourceRtId.ToString());
@@ -252,12 +263,16 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         public ArchiveSnapshot Source { get; }
 
-        public static async Task<Rig> CreateAsync(CrateMemoryPressureFixture fixture)
+        /// <summary>
+        ///     Every statement of the rig runs with <paramref name="ct" />, the token of the test's
+        ///     <see cref="StressTestBudget" />.
+        /// </summary>
+        public static async Task<Rig> CreateAsync(CrateMemoryPressureFixture fixture, CancellationToken ct)
         {
-            var rig = new Rig(fixture);
+            var rig = new Rig(fixture, ct);
             await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(rig._sourceTable,
                 [new ArchiveColumnDdl("Value", new CrateColumnType.Primitive("DOUBLE PRECISION"), false, false)],
-                numberOfShards: 4, numberOfReplicas: 0));
+                numberOfShards: 4, numberOfReplicas: 0), ct);
             // Four rows an hour per entity; the value repeats every 97 rows so that a lost row changes the sum.
             var originMs = new DateTimeOffset(Origin).ToUnixTimeMilliseconds();
             await fixture.SqlAsync(
@@ -265,8 +280,8 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
                 $"SELECT 'rt' || CAST(CAST(generate_series AS BIGINT) % {Entities} AS TEXT), " +
                 $"CAST({originMs} + (CAST(generate_series AS BIGINT) / {Entities}) * 900000 AS TIMESTAMP WITH TIME ZONE), " +
                 $"'Test/Sensor-1', (CAST(generate_series AS BIGINT) % 97) * 1.5 " +
-                $"FROM generate_series(0, {Entities * 4 * Buckets - 1})");
-            await fixture.SqlAsync($"REFRESH TABLE {rig._sourceTable}");
+                $"FROM generate_series(0, {Entities * 4 * Buckets - 1})", ct);
+            await fixture.SqlAsync($"REFRESH TABLE {rig._sourceTable}", ct);
             for (var r = 0; r < Rollups; r++)
             {
                 await rig._repositories[r].EnsureArchiveCreatedAsync(rig._rollupArchives[r]);
@@ -277,22 +292,25 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         public CrateDbStreamDataRepository Repository(int rollup) => _repositories[rollup];
 
-        /// <summary>Drops the source, the rollups, their staging and pointer tables (the tenant's whole schema).</summary>
-        public Task DropAsync() => _fixture.DropTenantTablesAsync(_tenant);
+        /// <summary>
+        ///     Drops the source, the rollups, their staging and pointer tables (the tenant's whole schema), with a
+        ///     clean-up token of its own, so the drop also runs after the test's budget ran out.
+        /// </summary>
+        public Task DropAsync() => StressTestBudget.RunCleanupAsync(t => _fixture.DropTenantTablesAsync(_tenant, t));
 
         public RollupArchiveSnapshot RollupSnapshot(int rollup) => new(_rollupRtIds[rollup], Type, CkArchiveStatus.Activated, "hourly",
             new[] { new RollupSourceReference(Source.RtId) }, TimeSpan.FromHours(1), TimeSpan.Zero, null, Specs, null);
 
         public Task<RecomputeExecutionResult> RecomputeAsync(int rollup) => _executors[rollup].ExecuteAsync(
-            Source, RollupSnapshot(rollup), Origin, Origin.AddHours(Buckets), null, Ct);
+            Source, RollupSnapshot(rollup), Origin, Origin.AddHours(Buckets), null, _ct);
 
         private string LiveTable(int rollup) => TenantSchema.QualifiedArchiveTable(_tenant, _rollupRtIds[rollup].ToString());
 
         public async Task<long> PointerGenerationAsync(int rollup)
         {
             var genMap = GenerationMapSqlBuilder.GenMapTable(_tenant, _rollupRtIds[rollup].ToString());
-            await _fixture.SqlAsync($"REFRESH TABLE {genMap}");
-            return await _fixture.CountAsync($"SELECT COALESCE(MAX(\"generation\"), 0) FROM {genMap}");
+            await _fixture.SqlAsync($"REFRESH TABLE {genMap}", _ct);
+            return await _fixture.CountAsync($"SELECT COALESCE(MAX(\"generation\"), 0) FROM {genMap}", _ct);
         }
 
         public Task<(long Rows, double Sum)> RollupBucketAsync(int rollup, long generation, int bucket)
@@ -317,9 +335,9 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         private async Task<(long Rows, double Sum)> RowsAndSumAsync(string table, string column, string where)
         {
-            await _fixture.SqlAsync($"REFRESH TABLE {table}");
+            await _fixture.SqlAsync($"REFRESH TABLE {table}", _ct);
             var row = (await _fixture.QueryAsync(
-                $"SELECT COUNT(*) AS n, COALESCE(SUM(\"{column}\"), 0) AS s FROM {table} WHERE {where}")).Single();
+                $"SELECT COUNT(*) AS n, COALESCE(SUM(\"{column}\"), 0) AS s FROM {table} WHERE {where}", _ct)).Single();
             return (Convert.ToInt64(row["n"], CultureInfo.InvariantCulture), Convert.ToDouble(row["s"], CultureInfo.InvariantCulture));
         }
 

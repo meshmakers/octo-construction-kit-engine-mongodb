@@ -18,7 +18,7 @@ memory limit and file-handle parameters mongod reports):
 | shared mongod | `SharedMongoDbContainer` (all MongoDB collections) | 12 GiB | 4 CPUs (the Docker daemon needs at least 4) | WiredTiger cache 3 GB |
 | CrateDB | `CrateStagingCopyFixture` (`CrateStagingCopy`, ~40 classes) | 3 GiB | 2 CPUs | heap 1 GB |
 | CrateDB | `BlueprintArchiveActivationFixture` (`BlueprintArchiveActivation`) | 3 GiB | 2 CPUs | heap 1 GB |
-| CrateDB, stress only | `CrateMemoryPressureFixture` (`CrateMemoryPressure`, `Category=Stress`) | 3 GiB | 2 CPUs | heap 512 MB |
+| CrateDB, stress only | `CrateMemoryPressureFixture` (`CrateMemoryPressure`, `Category=Stress`) | 3 GiB | 2 CPUs | heap 1 GB, absolute query breaker limits |
 
 Measured on full local runs on 2026-11-18 (Windows 11, 22 logical CPUs, 63 GiB RAM, Docker Desktop VM 31 GiB / 22 CPUs,
 a kind cluster running next to it), cgroup `memory.peak` and `cpu.stat` of each container sampled every ~8 s:
@@ -232,7 +232,7 @@ Numbers measured on a developer machine: `docs/interface-query.md`.
 ## Stress tests (`Category=Stress`)
 
 Tests that put a component under real load for minutes carry `[Trait("Category", "Stress")]`. Today that is the
-`StreamDataWriteLoss` memory-pressure pair with its own CrateDB (512 MB heap, query breaker set per test,
+`StreamDataWriteLoss` memory-pressure pair with its own CrateDB (1 GiB heap, absolute query breaker limit set per test,
 `CrateMemoryPressureFixture`):
 
 | Test | Proves | Fast coverage in the CI |
@@ -246,6 +246,18 @@ the stress tests run in the pipeline `octo-construction-kit-engine-mongodb-Perfo
 (`--filter "Category=Performance|Category=Stress"`, nightly 03:30 UTC and on demand). Unlike a budget breach, a red stress
 test is a correctness finding: the write lost rows silently or the recompute flipped to an incomplete generation. A
 stress test that saw no breaker trip is skipped with that reason, it never passes without proving anything.
+
+Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
+test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).
+Under a tight breaker a CrateDB statement can stay in `sys.jobs` without ever returning; without the budget the test, and
+the Performance pipeline, waited for it. When the budget runs out the test's token is cancelled (the fixture's statements
+take it, and the calls of the code under test that accept a token), the wait ends 30 s later even for a call that ignores the token, the
+statements still running are listed, killed (`KILL ALL`) and the breaker is reset, and the test fails with a
+`TimeoutException` naming them. `KILL ALL` only reaches the collection's own container: the connection is built from the
+container the fixture started (its host name and mapped port), never from a configured connection string, and nothing is
+sent unless that container reports itself running. The tests drop their tables in `finally` with a clean-up token of
+their own (`StressTestBudget.RunCleanupAsync`, 2 minutes), so a timeout leaves no tables to the next test.
+`StressTestBudgetTests` and `CrateMemoryPressureKillTargetTests` (no container, in the CI) pin these paths.
 
 Run them locally (Docker running, solution built in DebugL):
 
