@@ -55,9 +55,27 @@ and the attach then refuses the claiming parent's remaining row as a lost-row ca
 AB#10583 found no legacy rows on any cluster). Only `RemoveStaleChildTenantEntryAsync` keeps the old
 lenient rule (`MayBeLiveChildRowAsync`), so it never removes the row the reconcile needs; it removes nothing else.
 The reconcile inserts a missing platform row only when the database's ownership marker names this installation and
-that tenant id ("unverified entry" otherwise). Known limit: a planted row that copies the id from the marker of an
-orphaned database would be inserted under the planting parent by `apply`; the dry run lists the parent of every
-insert, so check it before applying. Tests: `TenantChildRegistryCheckTests`.
+that tenant id ("unverified entry" otherwise), and only when the claim is unambiguous: it first walks the whole tree
+and collects the missing rows, then inserts a row only when exactly one parent registry names the id, with one
+database, no other missing id names that database, and the parent is registered (before the run or by it, so a lost
+child below a lost parent comes back in the same run). Two registries naming the same missing tenant are reported as
+"ambiguous claim" for each claim and nothing is inserted: a tenant that lost its platform row keeps its marker, so a
+row another tenant planted before System 2.11.0 by copying the real row passes the marker check, and a first-claim-wins
+insert would hand the tenant to whichever parent the walk reached first. A missing tenant whose only claiming parent
+stayed unregistered is reported as "unregistered parent". Several platform rows of one id (duplicates) are reported
+once as "duplicate platform row" and none of them gets a parent id. Remaining limit: when the planted row is the
+only claim (the real parent's row is gone too), the marker cannot tell the parents apart; the dry run lists the
+parent of every insert, so check it before applying.
+
+**An "unverified entry" has no automated way back.** The state is a parent-local row naming an existing database that
+no platform row registers and whose marker does not name this installation and that tenant (a database of another
+instance on the same server, a database that was never a tenant, or a pre-marker tenant that was never resolved since
+markers were introduced). A system-tenant attach of that tenant id is refused as a lost-row case (the attach's
+stale-entry purge never removes the row of a possibly live tenant), and `RemoveStaleChildTenantEntryAsync` keeps the
+row for the same reason, so do not try either. Leave the row alone (it grants nothing: no resolve, listing or delete
+follows it) and find out whose database it is. If it does belong to a tenant of this installation, bringing it back
+is an operator task on the database (restore the platform row and the marker) that this API does not offer yet.
+Tests: `TenantChildRegistryCheckTests`.
 
 ## Resolving a tenant without the registry — the two runtime seams
 

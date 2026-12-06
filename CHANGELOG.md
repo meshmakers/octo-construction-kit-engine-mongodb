@@ -20,7 +20,14 @@
   the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` sets the parent id of legacy
   platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
   a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
-  database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
+  database's ownership marker names this installation and that tenant ("unverified entry" otherwise; no automated step
+  restores such a row, the reason no longer advises an attach) and exactly one parent registry claims it: the missing
+  rows are collected over the whole walk, and two registries naming the same missing tenant are an "ambiguous claim"
+  conflict with nothing inserted (before, the first parent walked won, so a row planted before System 2.11.0 as a copy
+  of a lost tenant's row could make the reconcile insert that tenant under the planting parent). A parent that stays
+  unregistered gives its claimed children an "unregistered parent" conflict, and several platform rows of one id are
+  one "duplicate platform row" conflict and are never backfilled.
+  Operators: run the
   reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
   the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
   and a claimed row stays reachable from the system tenant only (no automated re-parent yet). Details: `docs/tenant-registry-and-clients.md`.

@@ -103,6 +103,22 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             .DeleteOneRtEntityAsync<RtTenant>(session,
                 FieldFilterCriteria.Create().FieldEquals(nameof(RtTenant.TenantId), tenantId), DeleteOptions.Erase));
 
+    /// <summary>Removes the platform row of exactly this id and database (cleanup only).</summary>
+    private async Task RemovePlatformRowQuietlyAsync(string tenantId, string databaseName)
+    {
+        try
+        {
+            await RunAsync(SystemContext, session => SystemContext.GetTenantRepositoryAsAdmin()
+                .DeleteManyRtEntitiesAsync<RtTenant>(session, FieldFilterCriteria.Create()
+                    .FieldEquals(nameof(RtTenant.TenantId), tenantId)
+                    .FieldEquals(nameof(RtTenant.DatabaseName), databaseName), DeleteOptions.Erase));
+        }
+        catch (Exception)
+        {
+            // Cleanup only.
+        }
+    }
+
     private Task InsertPlatformRowAsync(string tenantId, string databaseName, string? parentTenantId) =>
         RunAsync(SystemContext, session => SystemContext.GetTenantRepositoryAsAdmin().InsertOneRtEntityAsync(session,
             new RtTenant { TenantId = tenantId, DatabaseName = databaseName, ParentTenantId = parentTenantId }));
@@ -514,6 +530,106 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
         finally
         {
             await DropTenantQuietlyAsync(SystemContext, childId);
+        }
+    }
+
+    [Fact]
+    public async Task TheReconcile_InsertsNoLostTenant_ThatTwoParentRegistriesClaim_AndTheRealParentAloneGetsItBack()
+    {
+        // Tenant b is a child of p and lost its platform row; its database keeps its ownership marker. Before System
+        // 2.11.0 tenant A planted a copy of p's row {b, b's database} in its own registry. The copy passes the marker
+        // check (the marker names b, not the parent), so a first-claim-wins insert would have made b A's child
+        // whenever the walk reached A first. Two claims mean no insert at all.
+        var aId = NewName("ama");
+        var pId = NewName("amp");
+        var bId = NewName("amb");
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, pId, pId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+        var p = await SystemContext.GetChildTenantContextAsync(pId);
+
+        try
+        {
+            await CreateTenantAsync(p, bId, bId);
+            await RemovePlatformRowAsync(bId);
+            await PlantLocalRowAsync(a, bId, bId);
+            Assert.Equal(bId, await GetMarkerTenantIdAsync(bId));
+
+            var dryRun = await ReconcileAsync(apply: false);
+            var dryConflicts = dryRun.Conflicts.Where(c => c.TenantId == bId).ToList();
+            Assert.Equal(2, dryConflicts.Count);
+            Assert.All(dryConflicts, c =>
+                Assert.StartsWith(Engine.MongoDb.SystemContext.AmbiguousClaimReasonPrefix, c.Reason));
+            Assert.Equal(new[] { aId, pId }.Order(), dryConflicts.Select(c => c.ParentTenantId).Order());
+            Assert.DoesNotContain(dryRun.Inserted, e => e.TenantId == bId);
+
+            var applied = await ReconcileAsync(apply: true);
+            Assert.DoesNotContain(applied.Inserted, e => e.TenantId == bId);
+            Assert.Equal(2, applied.Conflicts.Count(c => c.TenantId == bId &&
+                                                         c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                             .AmbiguousClaimReasonPrefix, StringComparison.Ordinal)));
+            Assert.Null(await GetPlatformRowAsync(bId));
+            await AssertUnreachableFromAsync(a, bId);
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(bId));
+            Assert.Equal(bId, await GetMarkerTenantIdAsync(bId));
+
+            // With the planted copy gone, p's row is the only claim and the reconcile restores b under p.
+            await RemoveLocalRowsQuietlyAsync(a, bId);
+            var restored = await ReconcileAsync(apply: true);
+            Assert.Contains(restored.Inserted, e => e.TenantId == bId && e.ParentTenantId == pId && e.DatabaseName == bId);
+            Assert.Equal(pId, (await GetPlatformRowAsync(bId))?.ParentTenantId);
+            Assert.NotNull(await ReadAsync(p, s => p.TryGetChildTenantAsync(s, bId)));
+            await AssertUnreachableFromAsync(a, bId);
+        }
+        finally
+        {
+            await RemoveLocalRowsQuietlyAsync(a, bId);
+            if (await GetPlatformRowAsync(bId) == null)
+            {
+                await InsertPlatformRowAsync(bId, bId, pId);
+            }
+
+            await DropTenantQuietlyAsync(p, bId);
+            await DropTenantQuietlyAsync(SystemContext, pId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
+    public async Task TheReconcile_ReportsDuplicatePlatformRowsOnce_AndBackfillsNoneOfThem()
+    {
+        // Two platform rows of one id without a parent id (duplicates from before the global uniqueness check). The
+        // reconcile must neither throw nor pick one of them: one conflict, both rows unchanged, on every run.
+        var dId = NewName("dpd");
+        var otherDatabase = NewName("dpx");
+        await CreateTenantAsync(SystemContext, dId, dId);
+
+        try
+        {
+            await SetPlatformParentAsync(dId, null);
+            await InsertPlatformRowAsync(dId, otherDatabase, null);
+
+            for (var run = 0; run < 2; run++)
+            {
+                var applied = await ReconcileAsync(apply: true);
+                var conflict = Assert.Single(applied.Conflicts, c => c.TenantId == dId);
+                Assert.StartsWith(Engine.MongoDb.SystemContext.DuplicatePlatformRowReasonPrefix, conflict.Reason);
+                Assert.Contains(dId, conflict.Reason);
+                Assert.Contains(otherDatabase, conflict.Reason);
+                Assert.DoesNotContain(applied.ParentBackfilled, e => e.TenantId == dId);
+            }
+
+            var rows = await ReadAsync(SystemContext, s => SystemContext.GetTenantRepositoryAsAdmin()
+                .GetRtEntitiesByTypeAsync<RtTenant>(s, RtEntityQueryOptions.Create()
+                    .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, dId)));
+            Assert.Equal(2, rows.Items.Count());
+            Assert.All(rows.Items, r => Assert.Null(r.ParentTenantId));
+        }
+        finally
+        {
+            await RemovePlatformRowQuietlyAsync(dId, otherDatabase);
+            await SetPlatformParentAsync(dId, SystemContext.TenantId);
+            await DropTenantQuietlyAsync(SystemContext, dId);
         }
     }
 

@@ -64,7 +64,11 @@ public interface ISystemContext : ITenantContext
     /// leftover of a deleted tenant (AB#6759): it is reported as a conflict whose reason starts with "stale entry" and
     /// is never inserted, so the dry run doubles as the read-only detector for stale child entries. A row whose database's
     /// ownership marker does not name this installation and that tenant id is reported as an "unverified entry" and never
-    /// inserted: a parent-local row is a claim, the marker in the database is the evidence. Platform rows without a
+    /// inserted: a parent-local row is a claim, the marker in the database is the evidence. Missing rows are collected
+    /// over the whole walk and inserted afterwards only when exactly one parent registry names the id with one
+    /// database, no other missing id names that database and the parent is registered; otherwise every claim is an
+    /// "ambiguous claim" (or "unregistered parent") conflict and nothing is inserted for it. Several platform rows of
+    /// one id are one "duplicate platform row" conflict and are never changed. Platform rows without a
     /// parent id that no other tenant's registry names get the system tenant as the parent
     /// (<see cref="TenantRegistryReconcileResult.ParentBackfilled"/>); a legacy row another tenant's registry names is a
     /// conflict ("unconfirmed parent") and stays unchanged, because a parent-local row is no proof; child

@@ -421,6 +421,24 @@ public class SystemContext : TenantContext, ISystemContext
     public const string UnconfirmedParentReasonPrefix = "unconfirmed parent";
 
     /// <summary>
+    ///     Start of the conflict reason for a tenant the platform registry lacks that more than one parent registry
+    ///     names (or whose database another missing id names as well): the reconcile inserts none of the claims.
+    /// </summary>
+    public const string AmbiguousClaimReasonPrefix = "ambiguous claim";
+
+    /// <summary>
+    ///     Start of the conflict reason for a missing tenant whose only claiming parent has no platform row itself and
+    ///     was not inserted by the same run (for example because its own claim was ambiguous).
+    /// </summary>
+    public const string UnregisteredParentReasonPrefix = "unregistered parent";
+
+    /// <summary>
+    ///     Start of the conflict reason for a tenant id the platform registry holds more than one row for: the
+    ///     reconcile changes none of them (no parent-id backfill).
+    /// </summary>
+    public const string DuplicatePlatformRowReasonPrefix = "duplicate platform row";
+
+    /// <summary>
     ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
     ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
     ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
@@ -477,6 +495,77 @@ public class SystemContext : TenantContext, ISystemContext
         return backfilled;
     }
 
+    /// <summary>
+    ///     Inserts the platform rows the walk found missing, in the order the walk found them (a parent before its
+    ///     children). A row is inserted only when exactly one parent registry names the id, with one database, no
+    ///     other missing id names that database, and the parent itself is registered (before the run or by it).
+    ///     Everything else is reported and nothing of it is written: when two registries claim a tenant that lost its
+    ///     platform row, one of the claims may be a row a tenant administrator planted before System 2.11.0 (a copy
+    ///     of the real row passes the marker check, which names the tenant, not the parent).
+    /// </summary>
+    private async Task InsertUnambiguousCandidatesAsync(IOctoAdminSession adminSession,
+        IReadOnlyDictionary<string, List<(string ParentId, string DatabaseName)>> candidates,
+        IReadOnlyList<string> candidateOrder, IReadOnlyDictionary<string, OctoTenant> byId,
+        List<TenantRegistryReconcileEntry> inserted, List<TenantRegistryReconcileConflict> conflicts, bool apply)
+    {
+        var idsByDatabase = candidates
+            .SelectMany(kv => kv.Value.Select(c => (c.DatabaseName, TenantId: kv.Key)))
+            .GroupBy(x => x.DatabaseName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key,
+                g => g.Select(x => x.TenantId).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.OrdinalIgnoreCase).ToList(),
+                StringComparer.OrdinalIgnoreCase);
+        var registered = new HashSet<string>(byId.Keys, StringComparer.OrdinalIgnoreCase) { TenantId };
+
+        foreach (var childId in candidateOrder)
+        {
+            var claims = candidates[childId];
+            if (claims.Count > 1)
+            {
+                var parents = string.Join(", ", claims.Select(c => c.ParentId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase));
+                var databases = string.Join(", ", claims.Select(c => c.DatabaseName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase));
+                foreach (var claim in claims.OrderBy(c => c.ParentId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(c => c.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                {
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, claim.ParentId,
+                        $"{AmbiguousClaimReasonPrefix}: the registries of {parents} name this id (databases " +
+                        $"{databases}) and the platform registry has no row for it; a parent-local row is only a " +
+                        "claim, so none is inserted"));
+                }
+
+                continue;
+            }
+
+            var (parentId, childDatabase) = claims[0];
+            if (idsByDatabase[childDatabase].Count > 1)
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{AmbiguousClaimReasonPrefix}: database '{childDatabase}' is named by the ids " +
+                    $"{string.Join(", ", idsByDatabase[childDatabase])}; none of them is inserted"));
+                continue;
+            }
+
+            if (!registered.Contains(parentId))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{UnregisteredParentReasonPrefix}: parent '{parentId}' has no platform row and this run did not " +
+                    "insert one; the row is not inserted"));
+                continue;
+            }
+
+            if (apply)
+            {
+                await GetSystemTenantRepositoryAsAdmin().InsertOneRtEntityAsync(adminSession,
+                    new RtTenant { TenantId = childId, ParentTenantId = parentId, DatabaseName = childDatabase });
+            }
+
+            registered.Add(childId);
+            inserted.Add(new TenantRegistryReconcileEntry(childId, childDatabase, parentId));
+        }
+    }
+
     /// <inheritdoc />
     public async Task<TenantRegistryReconcileResult> ReconcileTenantRegistryAsync(IOctoAdminSession adminSession,
         bool apply = false)
@@ -495,11 +584,36 @@ public class SystemContext : TenantContext, ISystemContext
         var conflicts = new List<TenantRegistryReconcileConflict>();
         var alreadyPresent = 0;
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { systemId };
+
+        // Several platform rows of one id (duplicates of AB#4763) are reported once and never backfilled: which of
+        // them is the tenant is not the reconcile's call.
+        var duplicateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in registry.GroupBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
+                     .Where(g => g.Count() > 1)
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            duplicateIds.Add(group.Key);
+            var databases = string.Join(", ", group.Select(t => NormalizeDatabaseName(t.DatabaseName))
+                .Order(StringComparer.OrdinalIgnoreCase));
+            conflicts.Add(new TenantRegistryReconcileConflict(group.Key, systemId,
+                $"{DuplicatePlatformRowReasonPrefix}: the platform registry holds {group.Count()} rows for this id " +
+                $"(databases {databases}); none of them is changed"));
+        }
+
         // Platform rows without a parent id, and the parents whose own registry names them (to backfill the id).
-        var parentClaims = registry
-            .Where(t => string.IsNullOrWhiteSpace(t.ParentTenantId))
-            .ToDictionary(t => t.TenantId, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                StringComparer.OrdinalIgnoreCase);
+        var parentClaims = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tenant in registry.Where(t => string.IsNullOrWhiteSpace(t.ParentTenantId) &&
+                                                   !duplicateIds.Contains(t.TenantId)))
+        {
+            parentClaims.TryAdd(tenant.TenantId, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        // Rows the platform registry lacks, collected during the walk and inserted only afterwards, when exactly one
+        // parent claims the id: a first-claim-wins insert would hand a tenant that lost its platform row to whoever
+        // planted a copy of its row and happened to be walked first.
+        var candidates = new Dictionary<string, List<(string ParentId, string DatabaseName)>>(
+            StringComparer.OrdinalIgnoreCase);
+        var candidateOrder = new List<string>();
 
         // Start with the tenants the system registry itself names as direct children: rows without a parent id
         // predate the field and belong to the registry owner.
@@ -592,23 +706,26 @@ public class SystemContext : TenantContext, ISystemContext
                     // installation (its ownership marker) before the platform registry adopts it.
                     conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
                         $"{UnverifiedEntryReasonPrefix}: the ownership marker of database '{childDatabase}' does not " +
-                        $"name this installation and tenant '{childId}'; the row is not inserted (attach the database " +
-                        "explicitly if the tenant is real)"));
+                        $"name this installation and tenant '{childId}'; the row is not inserted. No automated step " +
+                        "restores such a tenant (a system-tenant attach of this id is refused as a lost-row case, " +
+                        "and the stale-entry removal keeps the row); see docs/tenant-registry-and-clients.md"));
                     continue;
                 }
                 else
                 {
-                    var entry = new TenantRegistryReconcileEntry(childId, childDatabase, parentId);
-                    if (apply)
+                    if (!candidates.TryGetValue(childId, out var claims))
                     {
-                        await GetSystemTenantRepositoryAsAdmin().InsertOneRtEntityAsync(adminSession,
-                            new RtTenant { TenantId = childId, ParentTenantId = parentId, DatabaseName = childDatabase });
+                        claims = [];
+                        candidates[childId] = claims;
+                        candidateOrder.Add(childId);
                     }
 
-                    var created = new OctoTenant(childId, childDatabase, parentId);
-                    byId[childId] = created;
-                    byDatabase[childDatabase] = created;
-                    inserted.Add(entry);
+                    if (!claims.Any(c => string.Equals(c.ParentId, parentId, StringComparison.OrdinalIgnoreCase) &&
+                                         string.Equals(c.DatabaseName, childDatabase,
+                                             StringComparison.OrdinalIgnoreCase)))
+                    {
+                        claims.Add((parentId, childDatabase));
+                    }
                 }
 
                 if (visited.Add(childId))
@@ -617,6 +734,9 @@ public class SystemContext : TenantContext, ISystemContext
                 }
             }
         }
+
+        await InsertUnambiguousCandidatesAsync(adminSession, candidates, candidateOrder, byId, inserted, conflicts,
+            apply);
 
         var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, conflicts, apply);
 
