@@ -63,9 +63,15 @@ child below a lost parent comes back in the same run). Two registries naming the
 row another tenant planted before System 2.11.0 by copying the real row passes the marker check, and a first-claim-wins
 insert would hand the tenant to whichever parent the walk reached first. A missing tenant whose only claiming parent
 stayed unregistered is reported as "unregistered parent". Several platform rows of one id (duplicates) are reported
-once as "duplicate platform row" and none of them gets a parent id. Remaining limit: when the planted row is the
-only claim (the real parent's row is gone too), the marker cannot tell the parents apart; the dry run lists the
-parent of every insert, so check it before applying.
+once as "duplicate platform row" and none of them gets a parent id. So that no claim is missed, the walk reads the
+registry of every registered tenant, also of those no parent-local row leads to, and it fails closed: when any
+registry cannot be read, nothing is inserted in that run and every missing tenant is reported as "incomplete walk"
+(the unread registry may hold the competing claim). To clear an "ambiguous claim", an operator removes the false
+row from the claiming parent's own database by hand: callers can no longer write `System/Tenant`, and
+`RemoveStaleChildTenantEntryAsync` keeps the row because the database exists and no platform row names it. Then run
+the reconcile again; with one claim left it restores the tenant under that parent. Remaining limit: when the planted
+row is the only claim (the real parent's row is gone too), the marker cannot tell the parents apart; the dry run
+lists the parent of every insert, so check it before applying.
 
 **An "unverified entry" has no automated way back.** The state is a parent-local row naming an existing database that
 no platform row registers and whose marker does not name this installation and that tenant (a database of another

@@ -439,6 +439,12 @@ public class SystemContext : TenantContext, ISystemContext
     public const string DuplicatePlatformRowReasonPrefix = "duplicate platform row";
 
     /// <summary>
+    ///     Start of the conflict reason for every missing tenant of a run in which a registry could not be read: a
+    ///     competing claim may be in that registry, so the reconcile inserts nothing (fail closed).
+    /// </summary>
+    public const string IncompleteWalkReasonPrefix = "incomplete walk";
+
+    /// <summary>
     ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
     ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
     ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
@@ -506,8 +512,28 @@ public class SystemContext : TenantContext, ISystemContext
     private async Task InsertUnambiguousCandidatesAsync(IOctoAdminSession adminSession,
         IReadOnlyDictionary<string, List<(string ParentId, string DatabaseName)>> candidates,
         IReadOnlyList<string> candidateOrder, IReadOnlyDictionary<string, OctoTenant> byId,
-        List<TenantRegistryReconcileEntry> inserted, List<TenantRegistryReconcileConflict> conflicts, bool apply)
+        IReadOnlyList<string> unreadable, List<TenantRegistryReconcileEntry> inserted,
+        List<TenantRegistryReconcileConflict> conflicts, bool apply)
     {
+        if (unreadable.Count > 0)
+        {
+            // Fail closed: an unread registry may hold the competing claim of the real parent, so "exactly one claim"
+            // cannot be decided. Nothing is inserted until every registry can be read.
+            var parents = string.Join(", ", unreadable.Order(StringComparer.OrdinalIgnoreCase));
+            foreach (var childId in candidateOrder)
+            {
+                foreach (var claim in candidates[childId].OrderBy(c => c.ParentId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(c => c.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                {
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, claim.ParentId,
+                        $"{IncompleteWalkReasonPrefix}: the registry of {parents} could not be read, so another " +
+                        "parent's claim may be missing; nothing is inserted until every registry can be read"));
+                }
+            }
+
+            return;
+        }
+
         var idsByDatabase = candidates
             .SelectMany(kv => kv.Value.Select(c => (c.DatabaseName, TenantId: kv.Key)))
             .GroupBy(x => x.DatabaseName, StringComparer.OrdinalIgnoreCase)
@@ -532,7 +558,10 @@ public class SystemContext : TenantContext, ISystemContext
                     conflicts.Add(new TenantRegistryReconcileConflict(childId, claim.ParentId,
                         $"{AmbiguousClaimReasonPrefix}: the registries of {parents} name this id (databases " +
                         $"{databases}) and the platform registry has no row for it; a parent-local row is only a " +
-                        "claim, so none is inserted"));
+                        "claim, so none is inserted. To clear it, an operator removes the false row from the " +
+                        "claiming parent's own database by hand (callers cannot write System/Tenant and the " +
+                        "stale-entry removal keeps the row) and runs the reconcile again; see " +
+                        "docs/tenant-registry-and-clients.md"));
                 }
 
                 continue;
@@ -629,8 +658,29 @@ public class SystemContext : TenantContext, ISystemContext
         }
 
         var walked = 0;
-        while (queue.Count > 0)
+        var unreadable = new List<string>();
+        while (true)
         {
+            if (queue.Count == 0)
+            {
+                // Registered tenants that no parent-local row led to (their parent's row is missing or in conflict)
+                // are walked too: a missing tenant counts as claimed by one parent only when every registered
+                // registry was read, so a parent the tree walk misses cannot leave a planted copy as the only claim.
+                foreach (var tenant in registry.Where(t => !visited.Contains(t.TenantId))
+                             .OrderBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (visited.Add(tenant.TenantId))
+                    {
+                        queue.Enqueue((tenant.TenantId, tenant.DatabaseName));
+                    }
+                }
+
+                if (queue.Count == 0)
+                {
+                    break;
+                }
+            }
+
             var (parentId, parentDatabase) = queue.Dequeue();
             walked++;
 
@@ -648,6 +698,7 @@ public class SystemContext : TenantContext, ISystemContext
             {
                 conflicts.Add(new TenantRegistryReconcileConflict(parentId, parentId,
                     $"the registry of tenant '{parentId}' could not be read, its children were not checked: {ex.Message}"));
+                unreadable.Add(parentId);
                 continue;
             }
 
@@ -735,8 +786,8 @@ public class SystemContext : TenantContext, ISystemContext
             }
         }
 
-        await InsertUnambiguousCandidatesAsync(adminSession, candidates, candidateOrder, byId, inserted, conflicts,
-            apply);
+        await InsertUnambiguousCandidatesAsync(adminSession, candidates, candidateOrder, byId, unreadable, inserted,
+            conflicts, apply);
 
         var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, conflicts, apply);
 

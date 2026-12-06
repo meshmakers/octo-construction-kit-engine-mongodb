@@ -596,6 +596,119 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
+    public async Task TheReconcile_CountsTheClaimOfARegisteredParentThatNoParentRowLeadsTo()
+    {
+        // p is registered (platform row, parent q) but q's own registry lost its row for p, so the tree walk never
+        // reaches p. b is p's child and lost its platform row; A planted a copy of p's row. Walking only the tree would
+        // see A's copy as the only claim and insert b under A.
+        var aId = NewName("ura");
+        var qId = NewName("urq");
+        var pId = NewName("urp");
+        var bId = NewName("urb");
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, qId, qId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+        var q = await SystemContext.GetChildTenantContextAsync(qId);
+        ITenantContext? p = null;
+
+        try
+        {
+            await CreateTenantAsync(q, pId, pId);
+            p = await q.GetChildTenantContextAsync(pId);
+            await CreateTenantAsync(p, bId, bId);
+            await RemoveLocalRowsQuietlyAsync(q, pId);
+            await RemovePlatformRowAsync(bId);
+            await PlantLocalRowAsync(a, bId, bId);
+            Assert.Equal(qId, (await GetPlatformRowAsync(pId))?.ParentTenantId);
+
+            var applied = await ReconcileAsync(apply: true);
+
+            Assert.DoesNotContain(applied.Inserted, e => e.TenantId == bId);
+            var claims = applied.Conflicts.Where(c => c.TenantId == bId).ToList();
+            Assert.Equal(new[] { aId, pId }.Order(), claims.Select(c => c.ParentTenantId).Order());
+            Assert.All(claims, c =>
+                Assert.StartsWith(Engine.MongoDb.SystemContext.AmbiguousClaimReasonPrefix, c.Reason));
+            Assert.Null(await GetPlatformRowAsync(bId));
+            await AssertUnreachableFromAsync(a, bId);
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(bId));
+        }
+        finally
+        {
+            await RemoveLocalRowsQuietlyAsync(a, bId);
+            if (await GetPlatformRowAsync(bId) == null)
+            {
+                await InsertPlatformRowAsync(bId, bId, pId);
+            }
+
+            if (p != null)
+            {
+                await DropTenantQuietlyAsync(p, bId);
+            }
+
+            await RemoveLocalRowsQuietlyAsync(q, pId);
+            await PlantLocalRowAsync(q, pId, pId);
+            await DropTenantQuietlyAsync(q, pId);
+            await DropTenantQuietlyAsync(SystemContext, qId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
+    public async Task TheReconcile_InsertsNothing_WhenARegistryCannotBeRead()
+    {
+        // The registry of registered tenant p cannot be read (here: its platform row names a database name MongoDB
+        // refuses; in production a timeout or a failover), so p's competing claim for b may be missing. A's planted
+        // copy must not become the only claim: the run inserts nothing and says why.
+        var aId = NewName("rfa");
+        var pId = NewName("rfp");
+        var bId = NewName("rfb");
+        var unreadableDatabase = $"{NewName("rfx")}/x";
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, bId, bId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+
+        try
+        {
+            await InsertPlatformRowAsync(pId, unreadableDatabase, SystemContext.TenantId);
+            await RemovePlatformRowAsync(bId);
+            await PlantLocalRowAsync(a, bId, bId);
+
+            var dryRun = await ReconcileAsync(apply: false);
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == pId && c.Reason.Contains("could not be read"));
+            var conflict = Assert.Single(dryRun.Conflicts, c => c.TenantId == bId);
+            Assert.StartsWith(Engine.MongoDb.SystemContext.IncompleteWalkReasonPrefix, conflict.Reason);
+            Assert.Equal(aId, conflict.ParentTenantId);
+            Assert.Empty(dryRun.Inserted);
+
+            var applied = await ReconcileAsync(apply: true);
+            Assert.Empty(applied.Inserted);
+            Assert.Null(await GetPlatformRowAsync(bId));
+            await AssertUnreachableFromAsync(a, bId);
+
+            // Once every registry reads again, A's copy is the only claim left and is restored under A: the
+            // documented limit (the dry run names the parent of every insert). The test stops before that apply.
+            await RemovePlatformRowQuietlyAsync(pId, unreadableDatabase);
+            var readable = await ReconcileAsync(apply: false);
+            Assert.DoesNotContain(readable.Conflicts, c => c.TenantId == bId &&
+                                                           c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                               .IncompleteWalkReasonPrefix, StringComparison.Ordinal));
+            Assert.Contains(readable.Inserted, e => e.TenantId == bId && e.ParentTenantId == aId);
+        }
+        finally
+        {
+            await RemovePlatformRowQuietlyAsync(pId, unreadableDatabase);
+            await RemoveLocalRowsQuietlyAsync(a, bId);
+            if (await GetPlatformRowAsync(bId) == null)
+            {
+                await InsertPlatformRowAsync(bId, bId, SystemContext.TenantId);
+            }
+
+            await DropTenantQuietlyAsync(SystemContext, bId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
     public async Task TheReconcile_ReportsDuplicatePlatformRowsOnce_AndBackfillsNoneOfThem()
     {
         // Two platform rows of one id without a parent id (duplicates from before the global uniqueness check). The

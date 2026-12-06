@@ -26,7 +26,10 @@
   conflict with nothing inserted (before, the first parent walked won, so a row planted before System 2.11.0 as a copy
   of a lost tenant's row could make the reconcile insert that tenant under the planting parent). A parent that stays
   unregistered gives its claimed children an "unregistered parent" conflict, and several platform rows of one id are
-  one "duplicate platform row" conflict and are never backfilled.
+  one "duplicate platform row" conflict and are never backfilled. The walk reads the registry of every registered
+  tenant, also one no parent-local row leads to, and fails closed: when any registry cannot be read, nothing is
+  inserted and every missing tenant is an "incomplete walk" conflict, so a missed or unreadable parent cannot leave a
+  planted copy as the only claim.
   Operators: run the
   reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
   the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
