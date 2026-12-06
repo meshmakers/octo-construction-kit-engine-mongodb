@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#10552 Fix: tenant extension values of extensible enums (added with `CustomizeCkEnumAsync`) were lost on every CK
+  model version change. `PreserveExtensibleEnumValues` of `DatabaseCkModelRepository` matched the installed enum rows by
+  the versioned enum id (`CkId` equality includes the model version), so only a re-import of the same version matched;
+  on an upgrade or downgrade the values were not carried over and `DeletePreviousVersion` deleted the old rows with them.
+  The rows are now matched by the version-less enum id (element name and element version within the model name). As on
+  the same-version path, an extension value wins over a value the new model version defines with the same key, the key is
+  stored once and the override is audited once. Values already lost by earlier version changes are not restored. An enum
+  whose element version changes (`Shade-1` to `Shade-2`) is a different enum and keeps no values.
+
 - AB#10578 Fix: the archive delete of an entity with two or more associations failed with E11000 on
   `RtAssociation_uniqueActiveEdge_1`. `RtAssociationMongoDataSourceMapper` wrote the five key fields on every
   association update and never the state, so the archive step of the delete (a partial update that sets only
