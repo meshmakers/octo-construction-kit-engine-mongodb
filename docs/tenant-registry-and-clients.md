@@ -67,7 +67,10 @@ once as "duplicate platform row" and none of them gets a parent id. So that no c
 registry of every platform row (also of tenants no parent-local row leads to, and of each database of a tenant with
 duplicate rows), and it fails closed: when any registry cannot be read, nothing is inserted and no legacy parent id is
 backfilled in that run, and each of those rows is reported as "incomplete walk" (the unread registry may hold the
-competing claim). A registry that never reads (for example a platform row whose database name MongoDB refuses, or a
+competing claim). A platform row whose database name MongoDB refuses (empty, 64 bytes or more, or one of
+`/\. "$*<>:|?` or a NUL or other control character) is never opened: the walk checks the name before any call to the
+server and reports the registry as unreadable with the reason "invalid database name" (opening such a name made mongod
+abort the open transactions of other sessions). A registry that never reads (such a name, or a
 database that is permanently unreachable) blocks every insert and backfill until it is fixed: the "could not be read"
 conflict names the tenant; repair or remove its platform row by hand, then run the reconcile again. To clear an "ambiguous claim", an operator removes the false
 row from the claiming parent's own database by hand: callers can no longer write `System/Tenant`, and

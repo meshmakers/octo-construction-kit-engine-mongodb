@@ -445,6 +445,14 @@ public class SystemContext : TenantContext, ISystemContext
     public const string IncompleteWalkReasonPrefix = "incomplete walk";
 
     /// <summary>
+    ///     Reason, inside the "could not be read" conflict of a tenant, when its platform row names a database name
+    ///     MongoDB does not accept (<see cref="MongoDatabaseNameRules" />). The walk never opens such a database (in
+    ///     AB#10583 opening one made mongod abort the open transactions of other sessions); the registry counts as
+    ///     unreadable, so the run fails closed exactly as for a read that failed.
+    /// </summary>
+    public const string InvalidDatabaseNameReason = "invalid database name";
+
+    /// <summary>
     ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
     ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
     ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
@@ -702,6 +710,18 @@ public class SystemContext : TenantContext, ISystemContext
 
             var (parentId, parentDatabase) = queue.Dequeue();
             walked++;
+
+            // Checked before any call to the server: a name MongoDB refuses is never opened. The registry counts as
+            // unreadable (fail closed), with the same consequences as a read that failed. The normalized name is
+            // checked because that is the name the detached context opens.
+            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(parentDatabase), out var invalidNameReason))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(parentId, parentId,
+                    $"the registry of tenant '{parentId}' could not be read, its children were not checked: " +
+                    $"{InvalidDatabaseNameReason}: {invalidNameReason}"));
+                unreadable.Add(parentId);
+                continue;
+            }
 
             IReadOnlyList<RtTenant> localRows;
             try

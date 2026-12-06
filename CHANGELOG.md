@@ -30,6 +30,9 @@
   row, also of a tenant no parent-local row leads to and of each database of a tenant with duplicate rows, and fails
   closed: when any registry cannot be read, nothing is inserted and no legacy parent id is backfilled, and those rows
   are "incomplete walk" conflicts, so a missed or unreadable parent cannot leave a planted copy as the only claim.
+  A platform row whose database name MongoDB refuses is never opened: the walk checks the name first (shared
+  `MongoDatabaseNameRules`, also used by tenant creation) and counts the registry as unreadable with the reason
+  "invalid database name" (opening such a name made mongod abort the open transactions of other sessions).
   Operators: run the
   reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
   the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,

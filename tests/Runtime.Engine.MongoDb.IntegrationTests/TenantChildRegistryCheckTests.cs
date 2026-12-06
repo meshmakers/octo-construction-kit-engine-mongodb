@@ -657,8 +657,9 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
     public async Task TheReconcile_InsertsNothing_WhenARegistryCannotBeRead()
     {
         // The registry of registered tenant p cannot be read (here: its platform row names a database name MongoDB
-        // refuses; in production a timeout or a failover), so p's competing claim for b may be missing. A's planted
-        // copy must not become the only claim: the run inserts nothing and says why.
+        // refuses, which the walk rejects before any call to the server; in production also a timeout or a
+        // failover), so p's competing claim for b may be missing. A's planted copy must not become the only claim:
+        // the run inserts nothing and says why.
         var aId = NewName("rfa");
         var pId = NewName("rfp");
         var bId = NewName("rfb");
@@ -674,7 +675,9 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             await PlantLocalRowAsync(a, bId, bId);
 
             var dryRun = await ReconcileAsync(apply: false);
-            Assert.Contains(dryRun.Conflicts, c => c.TenantId == pId && c.Reason.Contains("could not be read"));
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == pId && c.Reason.Contains("could not be read") &&
+                                                   c.Reason.Contains(Engine.MongoDb.SystemContext
+                                                       .InvalidDatabaseNameReason));
             var conflict = Assert.Single(dryRun.Conflicts, c => c.TenantId == bId);
             Assert.StartsWith(Engine.MongoDb.SystemContext.IncompleteWalkReasonPrefix, conflict.Reason);
             Assert.Equal(aId, conflict.ParentTenantId);
@@ -775,7 +778,8 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
     public async Task TheReconcile_BackfillsNoLegacyRow_WhenARegistryCannotBeRead()
     {
         // l is a legacy platform row without a parent id that no registry the run could read names. Its real parent's
-        // registry may be the unreadable one, so the backfill to the system tenant waits like the inserts do.
+        // registry may be the unreadable one (here: x's platform row names a database name MongoDB refuses, rejected
+        // before any call to the server), so the backfill to the system tenant waits like the inserts do.
         var lId = NewName("bfl");
         var xId = NewName("bfx");
         var unreadableDatabase = $"{NewName("bfu")}/x";
@@ -788,6 +792,9 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
 
             var applied = await ReconcileAsync(apply: true);
 
+            Assert.Contains(applied.Conflicts, c => c.TenantId == xId &&
+                                                    c.Reason.Contains(Engine.MongoDb.SystemContext
+                                                        .InvalidDatabaseNameReason));
             Assert.DoesNotContain(applied.ParentBackfilled, e => e.TenantId == lId);
             var conflict = Assert.Single(applied.Conflicts, c => c.TenantId == lId);
             Assert.StartsWith(Engine.MongoDb.SystemContext.IncompleteWalkReasonPrefix, conflict.Reason);

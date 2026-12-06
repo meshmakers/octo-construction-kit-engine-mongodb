@@ -49,12 +49,6 @@ public class TenantContext : ITenantContext
     /// <summary>A tenant id travels in URL route segments, so keep it to an unambiguous ASCII subset.</summary>
     private const int MaxTenantIdLength = 64;
 
-    /// <summary>MongoDB rejects database names longer than 63 bytes (64 on Windows hosts).</summary>
-    private const int MaxDatabaseNameLength = 63;
-
-    /// <summary>Characters MongoDB does not accept in a database name.</summary>
-    private static readonly char[] InvalidDatabaseNameCharacters = ['/', '\\', '.', ' ', '"', '$', '*', '<', '>', ':', '|', '?'];
-
     /// <summary>Databases MongoDB owns. They must never be adopted as a tenant database.</summary>
     private static readonly HashSet<string> ReservedDatabaseNames =
         new(StringComparer.OrdinalIgnoreCase) { "admin", "local", "config" };
@@ -2379,15 +2373,13 @@ public class TenantContext : ITenantContext
     {
         // MongoDB measures its limit in BYTES, so a name of multi-byte characters can pass a character
         // count and still be rejected at the first write - inside the create path, i.e. on exactly the
-        // code path AB#4762 was about.
-        var byteLength = System.Text.Encoding.UTF8.GetByteCount(normalizedDatabaseName);
-
-        if (byteLength > MaxDatabaseNameLength ||
-            normalizedDatabaseName.Any(c => InvalidDatabaseNameCharacters.Contains(c) || char.IsControl(c)))
+        // code path AB#4762 was about. The rules check bytes (MongoDatabaseNameRules).
+        if (!MongoDatabaseNameRules.TryValidate(normalizedDatabaseName, out _))
         {
             throw new ArgumentException(
-                $"Database name '{normalizedDatabaseName}' is invalid. Use at most {MaxDatabaseNameLength} " +
-                $"bytes and none of {new string(InvalidDatabaseNameCharacters)}.",
+                $"Database name '{normalizedDatabaseName}' is invalid. Use at most " +
+                $"{MongoDatabaseNameRules.MaxByteLength} bytes and none of " +
+                $"{new string(MongoDatabaseNameRules.InvalidCharacters.Where(c => c != '\0').ToArray())}.",
                 nameof(normalizedDatabaseName));
         }
     }
