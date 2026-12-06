@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
+  `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
+  before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached
+  tenant, or one whose tenant lost its platform row) as its own child and then delete it. A detached tenant is
+  re-attached by an operator through the system tenant and becomes a system child; re-parenting below another
+  non-system tenant has no API yet. The asset-repo `POST {tenantId}/v1/tenants/attach` of a non-system tenant
+  therefore answers 409.
+- AB#10583 Fix (security): a child tenant is reached only through the platform registry. Outside the system tenant,
+  `TryGetChildTenantContextAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, `IsChildTenantExistingAsync`,
+  `TryGetChildTenantAsync` and detach, clear and delete follow a row of the tenant's own registry only when the
+  platform registry holds the same tenant id with the same database and names this tenant as the parent. Before, a
+  `System/Tenant` row a tenant administrator wrote into its own registry made the engine open another tenant's database
+  with the admin client (tree walk, System model import, ownership stamp, recompute scope), and the delete check
+  accepted a platform row without a parent id or a database registered to nobody, so a planted row could drop such a
+  database. Both fallbacks are gone; `RemoveStaleChildTenantEntryAsync` alone keeps the lenient rule so it never removes
+  the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` sets the parent id of legacy
+  platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
+  a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
+  database's ownership marker names this installation and that tenant ("unverified entry" otherwise). Operators: run the
+  reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
+  the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
+  and a claimed row stays reachable from the system tenant only (no automated re-parent yet). Details: `docs/tenant-registry-and-clients.md`.
+
 - AB#10578 Fix: the archive delete of an entity with two or more associations failed with E11000 on
   `RtAssociation_uniqueActiveEdge_1`. `RtAssociationMongoDataSourceMapper` wrote the five key fields on every
   association update and never the state, so the archive step of the delete (a partial update that sets only

@@ -408,6 +408,75 @@ public class SystemContext : TenantContext, ISystemContext
     /// </summary>
     public const string StaleEntryReasonPrefix = "stale entry";
 
+    /// <summary>
+    ///     Start of the conflict reason for a parent-local row whose database's ownership marker does not name this
+    ///     installation and that tenant: the reconcile never inserts it.
+    /// </summary>
+    public const string UnverifiedEntryReasonPrefix = "unverified entry";
+
+    /// <summary>
+    ///     Start of the conflict reason for a platform row without a parent id that the registry of a tenant other
+    ///     than the system tenant names: the reconcile never sets that parent on its own.
+    /// </summary>
+    public const string UnconfirmedParentReasonPrefix = "unconfirmed parent";
+
+    /// <summary>
+    ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
+    ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
+    ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
+    ///     names is a child of the system tenant (its registry is where it lives) and gets the system tenant id. A row
+    ///     that another tenant's registry names is reported as a conflict and stays unchanged: that registry row is
+    ///     only the claim of the parent (a tenant administrator could write it before System 2.11.0), and nothing in
+    ///     the database proves it, so adopting it would hand the tenant to whoever planted the row. There is no
+    ///     automated re-parent yet: the tenant stays reachable from the system tenant only. Detach and attach is
+    ///     no way out (the detach removes the platform row and the ownership marker, and the attach then refuses
+    ///     the claiming parent's remaining row), see docs/tenant-registry-and-clients.md.
+    /// </summary>
+    private async Task<IReadOnlyList<TenantRegistryReconcileEntry>> BackfillParentTenantIdsAsync(
+        IOctoAdminSession adminSession, IReadOnlyDictionary<string, HashSet<string>> parentClaims,
+        List<TenantRegistryReconcileConflict> conflicts, bool apply)
+    {
+        var backfilled = new List<TenantRegistryReconcileEntry>();
+        if (parentClaims.Count == 0)
+        {
+            return backfilled;
+        }
+
+        var systemTenantRepository = GetSystemTenantRepositoryAsAdmin();
+        var rows = await ReadRegistryAsync(() => systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession,
+            RtEntityQueryOptions.Create()));
+        foreach (var row in rows.Items.Where(r => string.IsNullOrWhiteSpace(r.ParentTenantId)))
+        {
+            var childId = row.TenantId.NormalizeString();
+            if (!parentClaims.TryGetValue(childId, out var claims))
+            {
+                continue;
+            }
+
+            if (claims.Count > 0)
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, string.Join(", ", claims.Order()),
+                    $"{UnconfirmedParentReasonPrefix}: the platform row has no parent id and the registry of " +
+                    $"{string.Join(", ", claims.Order())} names it; a parent-local row is no proof, so the parent id is " +
+                    "not set; the tenant stays reachable from the system tenant only (do not detach it: there is no " +
+                    "automated re-parent yet)"));
+                continue;
+            }
+
+            var parentId = TenantId.NormalizeString();
+            if (apply)
+            {
+                row.ParentTenantId = parentId;
+                await systemTenantRepository.ReplaceOneRtEntityByIdAsync(adminSession, row.RtId, row);
+            }
+
+            backfilled.Add(new TenantRegistryReconcileEntry(childId, NormalizeDatabaseName(row.DatabaseName),
+                parentId));
+        }
+
+        return backfilled;
+    }
+
     /// <inheritdoc />
     public async Task<TenantRegistryReconcileResult> ReconcileTenantRegistryAsync(IOctoAdminSession adminSession,
         bool apply = false)
@@ -426,6 +495,11 @@ public class SystemContext : TenantContext, ISystemContext
         var conflicts = new List<TenantRegistryReconcileConflict>();
         var alreadyPresent = 0;
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { systemId };
+        // Platform rows without a parent id, and the parents whose own registry names them (to backfill the id).
+        var parentClaims = registry
+            .Where(t => string.IsNullOrWhiteSpace(t.ParentTenantId))
+            .ToDictionary(t => t.TenantId, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase);
 
         // Start with the tenants the system registry itself names as direct children: rows without a parent id
         // predate the field and belong to the registry owner.
@@ -486,7 +560,13 @@ public class SystemContext : TenantContext, ISystemContext
                         continue;
                     }
 
-                    // A system row without a parent id (written before the field existed) is left as it is.
+                    // A system row without a parent id (written before the field existed): the claim of this parent is
+                    // recorded, and the backfill after the walk reports it as a conflict instead of adopting it.
+                    if (parentClaims.TryGetValue(childId, out var claims))
+                    {
+                        claims.Add(parentId);
+                    }
+
                     alreadyPresent++;
                 }
                 else if (byDatabase.TryGetValue(childDatabase, out var holder))
@@ -503,6 +583,17 @@ public class SystemContext : TenantContext, ISystemContext
                     conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
                         $"{StaleEntryReasonPrefix}: database '{childDatabase}' does not exist; the row is the " +
                         "leftover of a deleted tenant and is not inserted"));
+                    continue;
+                }
+                else if (!await IsDatabaseMarkedForTenantAsync(childDatabase, childId))
+                {
+                    // The parent-local row is only a claim of the parent: anyone who could write that registry could
+                    // name any database of the server. The database itself must say it belongs to this tenant of this
+                    // installation (its ownership marker) before the platform registry adopts it.
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                        $"{UnverifiedEntryReasonPrefix}: the ownership marker of database '{childDatabase}' does not " +
+                        $"name this installation and tenant '{childId}'; the row is not inserted (attach the database " +
+                        "explicitly if the tenant is real)"));
                     continue;
                 }
                 else
@@ -527,10 +618,13 @@ public class SystemContext : TenantContext, ISystemContext
             }
         }
 
+        var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, conflicts, apply);
+
         var result = new TenantRegistryReconcileResult
         {
             Applied = apply,
             Inserted = inserted,
+            ParentBackfilled = parentBackfilled,
             AlreadyPresent = alreadyPresent,
             Conflicts = conflicts,
             Visited = walked

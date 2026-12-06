@@ -28,6 +28,13 @@ public sealed class TenantRegistryReconcileResult
     /// <summary>Rows inserted (apply) or that would be inserted (dry run).</summary>
     public IReadOnlyList<TenantRegistryReconcileEntry> Inserted { get; init; } = [];
 
+    /// <summary>
+    ///     Platform rows without a parent id whose parent id was set (apply) or would be set (dry run) to the system
+    ///     tenant: rows no other tenant's registry names. A child resolve follows only a platform row that names the
+    ///     resolving tenant as the parent; rows another tenant claims are conflicts, never backfilled.
+    /// </summary>
+    public IReadOnlyList<TenantRegistryReconcileEntry> ParentBackfilled { get; init; } = [];
+
     /// <summary>Tenants of the tree whose system registry row already matches.</summary>
     public int AlreadyPresent { get; init; }
 
@@ -41,5 +48,8 @@ public sealed class TenantRegistryReconcileResult
     public string Summary =>
         $"{(Applied ? "Applied" : "Dry run")}: {Visited} tenant(s) walked, " +
         $"{Inserted.Count} {(Applied ? "inserted" : "to insert")}, {AlreadyPresent} already present, " +
-        $"{Conflicts.Count} conflict(s)";
+        $"{Conflicts.Count} conflict(s)" +
+        (ParentBackfilled.Count > 0
+            ? $", {ParentBackfilled.Count} parent id(s) {(Applied ? "backfilled" : "to backfill")}"
+            : "");
 }

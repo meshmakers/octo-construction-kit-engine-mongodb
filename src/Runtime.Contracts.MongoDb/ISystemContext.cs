@@ -60,9 +60,15 @@ public interface ISystemContext : ITenantContext
     /// row is invisible to everything that iterates <see cref="GetAllTenantsAsync"/> — client mirror provisioning,
     /// token cleanup, CORS, health checks. Rows that disagree with the parent-local registry (other parent, other
     /// database, database name used by another tenant) and registries that cannot be read are reported as
-    /// conflicts and never touched; nothing is ever deleted or changed. A row whose database does not exist is the
+    /// conflicts and never touched; nothing is ever deleted, and the only change is the parent-id backfill below. A row whose database does not exist is the
     /// leftover of a deleted tenant (AB#6759): it is reported as a conflict whose reason starts with "stale entry" and
-    /// is never inserted, so the dry run doubles as the read-only detector for stale child entries. Idempotent: a second run inserts nothing.
+    /// is never inserted, so the dry run doubles as the read-only detector for stale child entries. A row whose database's
+    /// ownership marker does not name this installation and that tenant id is reported as an "unverified entry" and never
+    /// inserted: a parent-local row is a claim, the marker in the database is the evidence. Platform rows without a
+    /// parent id that no other tenant's registry names get the system tenant as the parent
+    /// (<see cref="TenantRegistryReconcileResult.ParentBackfilled"/>); a legacy row another tenant's registry names is a
+    /// conflict ("unconfirmed parent") and stays unchanged, because a parent-local row is no proof; child
+    /// resolves follow only platform rows that name the resolving parent. Idempotent: a second run inserts nothing.
     /// The walk reads through detached contexts, so it has none of the resolve-time side effects (CK imports,
     /// ownership stamps). With <paramref name="apply"/> false (the default) nothing is written.
     /// </remarks>
