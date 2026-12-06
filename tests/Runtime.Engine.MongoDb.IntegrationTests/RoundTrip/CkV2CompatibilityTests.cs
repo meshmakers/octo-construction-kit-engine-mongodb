@@ -339,8 +339,9 @@ public class CkV2CompatibilityTests(CkModelImportGuardFixture fixture)
 
     /// <summary>
     ///     The default since AB#6675: a model compiled by the current engine (Test-1.0.0 declares <c>System-[2.0,3.0)</c>)
-    ///     is persisted range-retaining - <c>dependencyRanges</c>, <c>minEngineVersion</c> 3.5.1 and references into System
-    ///     major-qualified (<c>System@2/ParentChild-1</c>). Engines below 3.5.1 refuse such a model, which is why the contract
+    ///     is persisted range-retaining - <c>dependencyRanges</c>, <c>minEngineVersion</c> (3.5.71: the highest minimum of its
+    ///     dependencies, System 2.11.0 with writeAccess, AB#10583) and references into System major-qualified
+    ///     (<c>System@2/ParentChild-1</c>). Engines below that minimum refuse such a model, which is why the contract
     ///     for classic models is "unchanged semantics" (they resolve and behave the same), not "unchanged bytes".
     /// </summary>
     [Fact]
@@ -355,7 +356,7 @@ public class CkV2CompatibilityTests(CkModelImportGuardFixture fixture)
             var database = GetTenantDatabase(tenantId);
             var model = await database.GetCollection<BsonDocument>("CkModel")
                 .Find(new BsonDocument("_id", "Test-1.0.0")).SingleAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("3.5.1", model["minEngineVersion"].AsString);
+            Assert.Equal("3.5.71", model["minEngineVersion"].AsString);
             Assert.Contains("dependencyRanges", model.Names);
             var actual = await CkDocumentSnapshot.TakeAsync(database, ["Test-1.0.0"], TestContext.Current.CancellationToken);
             Assert.Contains("System@2/ParentChild-1", actual);

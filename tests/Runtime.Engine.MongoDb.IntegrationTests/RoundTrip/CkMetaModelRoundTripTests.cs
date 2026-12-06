@@ -175,7 +175,8 @@ public class CkMetaModelRoundTripTests(CkModelImportMigrationFixture fixture)
 
     /// <summary>
     ///     The default since AB#6675: the model compiled by the current engine is range-retaining, so its document
-    ///     carries <c>dependencyRanges</c> and <c>minEngineVersion</c> (3.5.1: engines below refuse it) but still no
+    ///     carries <c>dependencyRanges</c> and <c>minEngineVersion</c> (3.5.71, the highest minimum of its
+    ///     dependencies: System 2.11.0 with writeAccess, AB#10583; engines below refuse it) but still no
     ///     <c>ckLanguage</c>.
     /// </summary>
     [Fact]
@@ -190,7 +191,7 @@ public class CkMetaModelRoundTripTests(CkModelImportMigrationFixture fixture)
             var model = await GetTenantDatabase(tenantId).GetCollection<BsonDocument>("CkModel")
                 .Find(new BsonDocument("_id", TestV1ModelId.FullName))
                 .SingleAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("3.5.1", model["minEngineVersion"].AsString);
+            Assert.Equal("3.5.71", model["minEngineVersion"].AsString);
             Assert.Contains("dependencyRanges", model.Names);
             Assert.DoesNotContain("ckLanguage", model.Names);
         });
