@@ -135,7 +135,8 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
     /// </summary>
     /// <remarks>
     ///     The re-import is of the same version over a <c>ResolveFailed</c> row: an <c>Available</c> row of the same
-    ///     version short-circuits the import, and the extension values are matched by the versioned enum id.
+    ///     version short-circuits the import. The extension values are matched by the version-less enum id, so
+    ///     the same merge also runs on a version change (see the <c>VersionUpgrade_</c>/<c>VersionDowngrade_</c> tests).
     /// </remarks>
     [Fact]
     public async Task ReImport_TransientAbortOfTheElementImport_KeepsEveryExtensionValueOnceAndAuditsTheOverrideOnce()
@@ -213,11 +214,11 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
     }
 
     /// <summary>
-    ///     AB#10552: a version upgrade of a model whose extensible enum has tenant extension values. The installed enum row
+    ///     A version upgrade of a model whose extensible enum has tenant extension values. The installed enum row
     ///     is <c>Model-1.0.0/Shade-1</c>, the imported one <c>Model-1.1.0/Shade-1</c>; the extension values must be
     ///     carried over to the row of the new version before <c>DeletePreviousVersion</c> removes the old one. Suspected
-    ///     defect: <c>PreserveExtensibleEnumValues</c> matches the rows by the versioned enum id, so an upgrade never
-    ///     matches and the tenant's values are lost. Reproduction only: this test is red until the fix.
+    ///     defect (fixed): <c>PreserveExtensibleEnumValues</c> matched the rows by the versioned enum id, so an upgrade
+    ///     never matched and the tenant's values were lost.
     /// </summary>
     [Fact]
     public async Task VersionUpgrade_ExtensibleEnumWithTenantExtensionValues_KeepsTheExtensionValues()
@@ -262,6 +263,116 @@ public class CkModelImportTransientRetryIntegrationTests(CkModelImportMigrationF
             Assert.Equal(
                 new (int Key, string Name, bool IsExtension)[] { (0, "Light", false), (1, "Dark", false), (10, "Custom", true) },
                 EnumValues(after));
+        }
+        finally
+        {
+            await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
+            await DropDatabaseAsync(tenantId);
+        }
+    }
+
+    /// <summary>
+    ///     A version downgrade (1.1.0 back to 1.0.0) keeps the tenant's extension values too: every version
+    ///     change runs the same merge, not only an upgrade.
+    /// </summary>
+    [Fact]
+    public async Task VersionDowngrade_ExtensibleEnumWithTenantExtensionValues_KeepsTheExtensionValues()
+    {
+        var tenantId = NewTenantId("dwnenum");
+        var installedModelId = new CkModelId("DowngradeEnum-1.1.0");
+        var olderModelId = new CkModelId("DowngradeEnum-1.0.0");
+        var installedEnumId = new CkId<CkEnumId>(installedModelId, new CkEnumId("Shade-1"));
+        var olderEnumId = new CkId<CkEnumId>(olderModelId, new CkEnumId("Shade-1"));
+        try
+        {
+            await CreateChildAsync(tenantId);
+            var system = await InstalledSystemAsync(tenantId);
+            var repository = new DatabaseCkModelRepository(NullLogger<DatabaseCkModelRepository>.Instance,
+                fixture.GetService<IRepositoryModelResolver>(), A.Fake<ICkModelImportAuditTrail>());
+            var source = NewSourceIdentifier(tenantId);
+
+            await repository.UpdateModelAsync(ShadeModel(installedModelId, system, (0, "Light"), (1, "Dark")), source);
+            await repository.CustomizeCkEnumAsync(installedEnumId,
+            [
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 10, Name = "Custom", IsExtension = true }
+                }
+            ], source);
+
+            await repository.UpdateModelAsync(ShadeModel(olderModelId, system, (0, "Light"), (1, "Dark")), source);
+
+            Assert.Equal(new (string Id, int State)[] { (olderModelId.FullName, (int)ModelState.Available) },
+                (await ModelStatesAsync(tenantId)).Where(row => row.Id.StartsWith("DowngradeEnum-", StringComparison.Ordinal)));
+            var after = Assert.Single(await ReadSortedAsync(tenantId, CkEnumCollection),
+                row => row["ckModelId"].AsString.StartsWith("DowngradeEnum-", StringComparison.Ordinal));
+            Assert.Equal(olderEnumId.FullName, after["_id"].AsString);
+            Assert.Equal(
+                new (int Key, string Name, bool IsExtension)[] { (0, "Light", false), (1, "Dark", false), (10, "Custom", true) },
+                EnumValues(after));
+        }
+        finally
+        {
+            await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
+            await DropDatabaseAsync(tenantId);
+        }
+    }
+
+    /// <summary>
+    ///     The new model version now defines a key the tenant extended (key 2). Consistent with the same-version
+    ///     path (see the re-import test above): the tenant's extension value wins over the model's value, the key is stored once
+    ///     (no duplicate), and the override is audited exactly once on the enum of the new version.
+    /// </summary>
+    [Fact]
+    public async Task VersionUpgrade_NewVersionDefinesTheExtensionKey_ExtensionWinsOnceAndTheOverrideIsAuditedOnce()
+    {
+        var tenantId = NewTenantId("colenum");
+        var oldModelId = new CkModelId("CollideEnum-1.0.0");
+        var newModelId = new CkModelId("CollideEnum-1.1.0");
+        var oldEnumId = new CkId<CkEnumId>(oldModelId, new CkEnumId("Shade-1"));
+        var newEnumId = new CkId<CkEnumId>(newModelId, new CkEnumId("Shade-1"));
+        try
+        {
+            await CreateChildAsync(tenantId);
+            var system = await InstalledSystemAsync(tenantId);
+            var auditTrail = A.Fake<ICkModelImportAuditTrail>();
+            var repository = new DatabaseCkModelRepository(NullLogger<DatabaseCkModelRepository>.Instance,
+                fixture.GetService<IRepositoryModelResolver>(), auditTrail);
+            var source = NewSourceIdentifier(tenantId);
+
+            await repository.UpdateModelAsync(ShadeModel(oldModelId, system, (0, "Light"), (1, "Dark")), source);
+            await repository.CustomizeCkEnumAsync(oldEnumId,
+            [
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 2, Name = "Mine", IsExtension = true }
+                },
+                new CkEnumUpdate
+                {
+                    Operation = CkExtensionUpdateOperations.Insert,
+                    Value = new CkEnumValueDto { Key = 10, Name = "Custom", IsExtension = true }
+                }
+            ], source);
+            Fake.ClearRecordedCalls(auditTrail);
+
+            await repository.UpdateModelAsync(
+                ShadeModel(newModelId, system, (0, "Light"), (1, "Dark"), (2, "Medium")), source);
+
+            Assert.Equal(new (string Id, int State)[] { (newModelId.FullName, (int)ModelState.Available) },
+                (await ModelStatesAsync(tenantId)).Where(row => row.Id.StartsWith("CollideEnum-", StringComparison.Ordinal)));
+            var after = Assert.Single(await ReadSortedAsync(tenantId, CkEnumCollection),
+                row => row["ckModelId"].AsString.StartsWith("CollideEnum-", StringComparison.Ordinal));
+            Assert.Equal(newEnumId.FullName, after["_id"].AsString);
+            Assert.Equal(
+                new (int Key, string Name, bool IsExtension)[]
+                    { (0, "Light", false), (1, "Dark", false), (2, "Mine", true), (10, "Custom", true) },
+                EnumValues(after));
+            A.CallTo(() => auditTrail.RecordExtensibleEnumValueOverrideAsync(null, null!, null!, null!, null!, 0))
+                .WithAnyArguments().MustHaveHappenedOnceExactly();
+            A.CallTo(() => auditTrail.RecordExtensibleEnumValueOverrideAsync(tenantId, newModelId, newEnumId, "Medium", "Mine", 2))
+                .MustHaveHappenedOnceExactly();
         }
         finally
         {
