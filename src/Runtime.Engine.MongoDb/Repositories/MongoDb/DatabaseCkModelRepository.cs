@@ -1974,16 +1974,27 @@ public class DatabaseCkModelRepository : IDatabaseCkModelRepository, IRepository
             return overrides;
         }
 
-        // Build a dictionary of extension values keyed by enum ID
-        var extensionValuesMap = existingEnums.ToDictionary(
-            e => e.CkEnumId,
-            e => e.Values.Where(v => v.IsExtension).ToList());
+        // Key the extension values by the version-less enum id (element name and element version, without the
+        // model version). CkId equality includes the model version, so a versioned key matched only a re-import of the
+        // same version, and every version change (upgrade or downgrade) lost the tenant's values when
+        // DeletePreviousVersion removed the old rows. Should rows of several versions of the model name exist, the row
+        // of the imported version comes first and each key is taken once.
+        var extensionValuesMap = existingEnums
+            .Where(e => e.CkEnumId.ModelId.Name == ckModelId.Name)
+            .GroupBy(e => e.CkEnumId.ElementId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderByDescending(e => e.CkEnumId.ModelId.Equals(ckModelId))
+                    .SelectMany(e => e.Values.Where(v => v.IsExtension))
+                    .DistinctBy(v => v.Key)
+                    .ToList());
 
         // Merge preserved extension values into the new enums
         // Custom values (extensions) take precedence over CK-defined values with the same key
         foreach (var newEnum in transientCkModel.CkEnums.Where(e => e.IsExtensible))
         {
-            if (extensionValuesMap.TryGetValue(newEnum.CkEnumId, out var extensionValues) && extensionValues.Count > 0)
+            if (extensionValuesMap.TryGetValue(newEnum.CkEnumId.ElementId, out var extensionValues) &&
+                extensionValues.Count > 0)
             {
                 foreach (var extensionValue in extensionValues)
                 {
