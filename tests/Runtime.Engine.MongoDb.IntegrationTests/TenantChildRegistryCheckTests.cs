@@ -246,6 +246,39 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
+    public async Task AForgedRowNamingTheRealIdOfAnotherTenantWithAThirdDatabase_IsRefused_AndNoDatabaseIsTouched()
+    {
+        // Abuse case 7, second variant: B's real id paired with a database the platform registers under another id.
+        var aId = NewName("fja");
+        var bId = NewName("fjb");
+        var cId = NewName("fjc");
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, bId, bId);
+        await CreateTenantAsync(SystemContext, cId, cId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+
+        try
+        {
+            await PlantLocalRowAsync(a, bId, cId);
+
+            await AssertUnreachableFromAsync(a, bId);
+            foreach (var id in new[] { bId, cId })
+            {
+                Assert.True(await SystemContext.IsDatabaseExistingAsync(id));
+                Assert.Equal(SystemContext.TenantId, (await GetPlatformRowAsync(id))?.ParentTenantId);
+                Assert.Equal(id, await GetMarkerTenantIdAsync(id));
+            }
+        }
+        finally
+        {
+            await RemoveLocalRowsQuietlyAsync(a, bId);
+            await DropTenantQuietlyAsync(SystemContext, cId);
+            await DropTenantQuietlyAsync(SystemContext, bId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
     public async Task AForgedRowNamingADatabaseRegisteredToNobody_IsRefused_AndTheReconcileDoesNotAdoptIt()
     {
         // The state of a database whose tenant lost its platform row: it exists, carries its ownership marker and no
@@ -286,6 +319,77 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             }
 
             await DropTenantQuietlyAsync(SystemContext, orphanId);
+            await DropTenantQuietlyAsync(SystemContext, aId);
+        }
+    }
+
+    [Fact]
+    public async Task ANonSystemTenant_CannotAttachADatabaseNoTenantClaims_WhileTheSystemTenantCan()
+    {
+        // Abuse case 11 (AB#10583): an attach makes an existing database a registered child of the caller, which may
+        // then delete it. Two databases no tenant claims: one detached by the system tenant (no registry row, no
+        // ownership marker) and one whose tenant lost its platform row (the staging-1 eegroider case: marker of this
+        // instance, no platform row). Tenant A's attach is refused for both, under the database's own id and under
+        // a new id, and leaves no row and no marker change behind; the operator re-attaches through the system tenant.
+        var aId = NewName("ata");
+        var detachedId = NewName("atd");
+        var lostId = NewName("atl");
+        await CreateTenantAsync(SystemContext, aId, aId);
+        await CreateTenantAsync(SystemContext, detachedId, detachedId);
+        await CreateTenantAsync(SystemContext, lostId, lostId);
+        var a = await SystemContext.GetChildTenantContextAsync(aId);
+
+        try
+        {
+            await RunAsync(SystemContext, s => SystemContext.DetachChildTenantAsync(s, detachedId));
+            Assert.Null(await GetMarkerTenantIdAsync(detachedId));
+            await RemovePlatformRowAsync(lostId);
+            Assert.Equal(lostId, await GetMarkerTenantIdAsync(lostId));
+
+            foreach (var (databaseName, tenantId) in new[]
+                     {
+                         (detachedId, detachedId), (detachedId, NewName("atx")), (lostId, lostId),
+                         (lostId, NewName("aty"))
+                     })
+            {
+                var refused = await Assert.ThrowsAsync<TenantException>(() =>
+                    RunAsync(a, s => a.AttachChildTenantAsync(s, databaseName, tenantId)));
+                Assert.True(refused.IsConflict, refused.Message);
+                Assert.Null(await GetPlatformRowAsync(tenantId));
+                await AssertUnreachableFromAsync(a, tenantId);
+            }
+
+            Assert.Null(await GetMarkerTenantIdAsync(detachedId));
+            Assert.Equal(lostId, await GetMarkerTenantIdAsync(lostId));
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(detachedId));
+            Assert.True(await SystemContext.IsDatabaseExistingAsync(lostId));
+
+            // The operator path: the system tenant attaches the detached database; it becomes a system child.
+            await RunAsync(SystemContext, s => SystemContext.AttachChildTenantAsync(s, detachedId, detachedId));
+            Assert.Equal(SystemContext.TenantId, (await GetPlatformRowAsync(detachedId))?.ParentTenantId);
+            Assert.Equal(detachedId, await GetMarkerTenantIdAsync(detachedId));
+        }
+        finally
+        {
+            if (await GetPlatformRowAsync(lostId) == null)
+            {
+                await InsertPlatformRowAsync(lostId, lostId, SystemContext.TenantId);
+            }
+
+            if (await GetPlatformRowAsync(detachedId) == null)
+            {
+                try
+                {
+                    await RunAsync(SystemContext, s => SystemContext.AttachChildTenantAsync(s, detachedId, detachedId));
+                }
+                catch (Exception)
+                {
+                    // Cleanup only.
+                }
+            }
+
+            await DropTenantQuietlyAsync(SystemContext, detachedId);
+            await DropTenantQuietlyAsync(SystemContext, lostId);
             await DropTenantQuietlyAsync(SystemContext, aId);
         }
     }

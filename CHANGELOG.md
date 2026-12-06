@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
+  `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
+  before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached
+  tenant, or one whose tenant lost its platform row) as its own child and then delete it. A detached tenant is
+  re-attached by an operator through the system tenant and becomes a system child; re-parenting below another
+  non-system tenant has no API yet. The asset-repo `POST {tenantId}/v1/tenants/attach` of a non-system tenant
+  therefore answers 409.
 - AB#10583 Fix (security): a child tenant is reached only through the platform registry. Outside the system tenant,
   `TryGetChildTenantContextAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, `IsChildTenantExistingAsync`,
   `TryGetChildTenantAsync` and detach, clear and delete follow a row of the tenant's own registry only when the

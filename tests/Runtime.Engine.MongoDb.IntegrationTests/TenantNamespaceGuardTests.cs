@@ -284,12 +284,13 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task TenantsCreatedAndAttachedBelowANonSystemParent_AreInTheSystemRegistryWithTheirParent()
+    public async Task TenantsCreatedBelowANonSystemParent_AreInTheSystemRegistryWithTheirParent_AndAReattachGoesThroughTheSystemTenant()
     {
         // AB#6941: ISystemContext.GetAllTenantsAsync is the installation-wide registry that identity's client
-        // mirror provisioning (backfill and tenant setup) iterates. A tenant created or attached below a NON-system
-        // parent must be in it, stamped with that parent — otherwise it never receives the mirrors of the flagged
-        // clients and its CI token carries the wrong tenant_id.
+        // mirror provisioning (backfill and tenant setup) iterates. A tenant created below a NON-system parent must
+        // be in it, stamped with that parent — otherwise it never receives the mirrors of the flagged clients and its
+        // CI token carries the wrong tenant_id. AB#10583: only the system tenant attaches an existing database, so a
+        // detached tenant comes back through the system tenant and is stamped with it.
         var parentId = NewName("nparent");
         var createdId = NewName("ncreated");
         var attachedId = NewName("nattached");
@@ -313,7 +314,15 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             using (var session = await parent.GetAdminSessionAsync())
             {
                 session.StartTransaction();
-                await parent.AttachChildTenantAsync(session, attachedId, attachedId);
+                var refused = await Assert.ThrowsAsync<TenantException>(() =>
+                    parent.AttachChildTenantAsync(session, attachedId, attachedId));
+                Assert.True(refused.IsConflict, refused.Message);
+            }
+
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.AttachChildTenantAsync(session, attachedId, attachedId);
                 await session.CommitTransactionAsync();
             }
 
@@ -328,7 +337,8 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             Assert.Equal(Configuration.SystemTenantId, all.Single(t => t.TenantId == parentId).ParentTenantId,
                 ignoreCase: true);
             Assert.Equal(parentId, all.Single(t => t.TenantId == createdId).ParentTenantId);
-            Assert.Equal(parentId, all.Single(t => t.TenantId == attachedId).ParentTenantId);
+            Assert.Equal(Configuration.SystemTenantId, all.Single(t => t.TenantId == attachedId).ParentTenantId,
+                ignoreCase: true);
 
             // The tenants resolve from the system context, which is what the mirror provisioning needs.
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(createdId));
@@ -337,7 +347,7 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
         finally
         {
             await DropTenantQuietlyAsync(parent, createdId);
-            await DropTenantQuietlyAsync(parent, attachedId);
+            await DropTenantQuietlyAsync(SystemContext, attachedId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
         }
     }
@@ -473,8 +483,11 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task DetachAndReattachChildTenant_FromSubTenant_Succeeds()
+    public async Task DetachFromSubTenant_ThenReattachThroughTheSystemTenant_Succeeds()
     {
+        // AB#10583: the sub-tenant itself may no longer attach the database it detached (nothing proves it was the
+        // last parent); the operator re-attaches it through the system tenant, which also proves the detach cleared
+        // the platform-wide record (AB#4763) and that a mixed-case attach is stored normalized.
         var parentId = NewName("parent");
         // Mixed case on purpose: attach used to store the raw values while every lookup normalizes.
         var childId = $"Child{Guid.NewGuid():N}"[..16];
@@ -499,15 +512,25 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             using (var session = await parent.GetAdminSessionAsync())
             {
                 session.StartTransaction();
-                await parent.AttachChildTenantAsync(session, childDatabase, childId);
+                var refused = await Assert.ThrowsAsync<TenantException>(() =>
+                    parent.AttachChildTenantAsync(session, childDatabase, childId));
+                Assert.True(refused.IsConflict, refused.Message);
+            }
+
+            Assert.False(await IsChildTenantExistingAsync(parent, childId));
+
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.AttachChildTenantAsync(session, childDatabase, childId);
                 await session.CommitTransactionAsync();
             }
 
-            Assert.True(await IsChildTenantExistingAsync(parent, childId));
+            Assert.True(await IsChildTenantExistingAsync(SystemContext, childId));
 
-            using var readSession = await parent.GetAdminSessionAsync();
+            using var readSession = await SystemContext.GetAdminSessionAsync();
             readSession.StartTransaction();
-            var reattached = await parent.GetChildTenantAsync(readSession, childId);
+            var reattached = await SystemContext.GetChildTenantAsync(readSession, childId);
             await readSession.CommitTransactionAsync();
 
             Assert.Equal(childId.NormalizeString(), reattached.TenantId);
@@ -516,6 +539,7 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
         finally
         {
             await DropTenantQuietlyAsync(parent, childId);
+            await DropTenantQuietlyAsync(SystemContext, childId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
         }
     }

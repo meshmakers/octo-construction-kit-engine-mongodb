@@ -854,6 +854,20 @@ public class TenantContext : ITenantContext
 
         Guid correlationId = Guid.NewGuid();
 
+        // AB#10583: an attach turns an existing database into a registered child of this tenant, which may then
+        // resolve, clear and delete it. Nothing proves that a tenant other than the system tenant was that database's
+        // last parent (the detach removes the ownership marker and both registry rows), so a tenant administrator
+        // could otherwise adopt any database no tenant claims - a detached tenant or one that lost its platform row -
+        // and drop it. Attaching an existing database is therefore an operator action of the system tenant. Checked
+        // before the namespace gate and answered with the same generic conflict, so it reveals nothing about the
+        // database.
+        if (!IsSystemTenant)
+        {
+            throw RejectDatabaseName(normalizedTenantId, normalizedDatabaseName, correlationId,
+                $"only the system tenant attaches an existing database; tenant '{TenantId}' cannot prove it was the " +
+                "database's last parent (AB#10583)");
+        }
+
         // Attach shares both namespaces with create, so it goes through the same gate: it must not be
         // able to claim the system tenant id, the system database, or a database that another tenant
         // is already registered against (AB#4763). The gate also rejects a database owned by another
@@ -911,20 +925,8 @@ public class TenantContext : ITenantContext
 
             claimedByThisCall = transactionSession == null && !hadOwnMarkerBefore;
 
-            // Add the new tenant as child tenant of the current one
-            if (TenantId != _systemConfiguration.Value.SystemTenantId.NormalizeString())
-            {
-                // Normalized, like the system-registry record below: every lookup normalizes, so a
-                // mixed-case attach used to write a record its own reads could never find.
-                var octoTenant = new RtTenant
-                {
-                    TenantId = normalizedTenantId, DatabaseName = normalizedDatabaseName
-                };
-
-                var tenantRepository = GetTenantRepositoryAsAdmin();
-                await tenantRepository.InsertOneRtEntityAsync(adminSession, octoTenant);
-            }
-
+            // Only the system tenant attaches (AB#10583, above), and its own registry IS the platform registry, so
+            // the one row below is both: no separate parent-local row.
             await _adminRepositoryClient.CreateUser(_systemConfiguration.Value.AuthenticationDatabaseName,
                 normalizedDatabaseName, string.Format(_systemConfiguration.Value.DatabaseUser, normalizedDatabaseName),
                 _systemConfiguration.Value.DatabaseUserPassword);

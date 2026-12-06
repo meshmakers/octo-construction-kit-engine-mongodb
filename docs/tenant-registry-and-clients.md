@@ -18,9 +18,14 @@ Two enumeration APIs with distinct semantics:
 | `ITenantContext.GetChildTenantsAsync` | **Direct children only** — filters `ParentTenantId == own id` (unset only in the system tenant) | Logical hierarchy: child-tenant listings (`GetTenants`), client-mirror backfill |
 | `ISystemContext.GetAllTenantsAsync` | **Full registry**, unfiltered | Installation-wide concerns: token cleanup, CORS, health checks, observability, rollup orchestration, tenant discovery |
 
-Re-parenting an existing tenant = `Detach` (old parent context; requires tenant capabilities
-disabled) + `Attach` (new parent context). Attach writes both registry rows; routing keeps
-working because the system registry always holds every tenant.
+Only the system tenant attaches an existing database (AB#10583). Another tenant's `AttachChildTenantAsync` gets
+the generic "database name not available" conflict: the detach removes the ownership marker and both registry
+rows, so nothing proves that the caller was the database's last parent, and an attached database becomes a
+child the caller may delete (a tenant administrator could otherwise adopt any detached database, or one whose
+tenant lost its platform row, and drop it). A tenant detached from any parent (`Detach`, requires tenant
+capabilities disabled) is therefore re-attached by an operator through the system tenant and becomes a child of
+the system tenant. Re-parenting below another non-system tenant has no API yet. Routing keeps working because
+the system registry always holds every tenant.
 
 **Registry reconcile:** a tenant can be listed by its parent's own registry (and so by the recursive
 `GET tenants/descendants` / `GetTenants -r`) yet lack its system registry row (`GetTenants -a`) — then client mirror
