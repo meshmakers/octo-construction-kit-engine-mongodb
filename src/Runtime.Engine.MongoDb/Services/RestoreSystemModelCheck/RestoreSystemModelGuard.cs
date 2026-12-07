@@ -227,25 +227,37 @@ internal sealed class RestoreSystemModelGuard(
         foreach (var (row, compiled) in dumpModels)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            RestoreSystemModelDecision decision;
-            try
-            {
-                var facts = await GatherFactsAsync(row.Id, compiled, platformModels);
-                decision = RestoreSystemModelDecider.Decide(facts);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Restore of tenant '{TenantId}': the CK catalog could not be read for " +
-                                    "'{CkModelId}'", tenantId, row.Id);
-                decision = RestoreSystemModelDecision.Refuse(row.Id, RestoreSystemModelRefusalReason.CatalogUnavailable,
-                    "the CK catalog could not be read, so the model cannot be verified");
-            }
-
-            decisions.Add(decision);
+            decisions.Add(await DecideModelAsync(tenantId, row.Id, compiled, platformModels));
         }
 
         return new RestoreSystemModelCheckResult(decisions,
             decisions.Where(d => d.Action == RestoreSystemModelAction.Refuse).ToList());
+    }
+
+    /// <summary>
+    ///     Decides keep, raise or refuse for one service-managed model of the dump from the catalog's facts
+    ///     (<see cref="RestoreSystemModelDecider" />). Fails closed: a catalog that cannot be read at any point refuses the
+    ///     model (<c>catalog_unavailable</c>).
+    /// </summary>
+    /// <param name="tenantId">The tenant being restored (log only).</param>
+    /// <param name="dumpModelId">The model id of the dump's row.</param>
+    /// <param name="restored">The model read back from the restored database.</param>
+    /// <param name="platformModels">The service-managed models installed in the system tenant.</param>
+    internal async Task<RestoreSystemModelDecision> DecideModelAsync(string tenantId, CkModelId dumpModelId,
+        CkCompiledModelRoot restored, IReadOnlyList<(CkModel Row, CkCompiledModelRoot Compiled)> platformModels)
+    {
+        try
+        {
+            var facts = await GatherFactsAsync(dumpModelId, restored, platformModels);
+            return RestoreSystemModelDecider.Decide(facts);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Restore of tenant '{TenantId}': the CK catalog could not be read for " +
+                                "'{CkModelId}'", tenantId, dumpModelId);
+            return RestoreSystemModelDecision.Refuse(dumpModelId, RestoreSystemModelRefusalReason.CatalogUnavailable,
+                "the CK catalog could not be read, so the model cannot be verified");
+        }
     }
 
     private async Task<RestoreSystemModelFacts> GatherFactsAsync(CkModelId dumpModelId, CkCompiledModelRoot restored,

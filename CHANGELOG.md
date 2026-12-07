@@ -8,7 +8,8 @@
   them compiled against System-2.11.0 with 3.5.71, so the restore answered `RESTORE_SYSTEM_MODEL_REFUSED`
   (`content_differs`). The stamp is now left out of the exact comparison and validated instead
   (`RestoreSystemModelEngineStamp`): it must be exactly the compiler's stamp for the restored closure (the highest of the
-  published stamp and the catalog stamps of the closure entries) and satisfied by the running engine; a higher, lower,
+  published stamp, or the model's own derived requirement when it is published without one, and the catalog stamps of
+  the closure entries) and satisfied by the running engine; a higher, lower,
   removed or unparsable stamp and a restamp next to any other change stay `content_differs`.
 - AB#10552 Fix: tenant extension values of extensible enums (added with `CustomizeCkEnumAsync`) were lost on every CK
   model version change. `PreserveExtensibleEnumValues` of `DatabaseCkModelRepository` matched the installed enum rows by

@@ -169,6 +169,38 @@ public class RestoreSystemModelEngineStampTests
     }
 
     [Fact]
+    public void ClassicModel_StampOnlyChangeWithAnUnchangedClosure_FabricatedStampIsRefused()
+    {
+        // Classic model (exact pins), closure unchanged: the comparison routes the stamp into validation ...
+        var restored = Ui("System-2.8.0", "3.5.71", false);
+        var published = Ui("System-2.8.0", "3.5.1", false);
+        var comparison = RestoreSystemModelGuard.CompareContent(restored, published);
+
+        Assert.Equal(RestoreSystemModelContentMatch.CompilerStamped, comparison.Match);
+        Assert.Empty(comparison.MovedClosureEntries);
+        Assert.True(RestoreSystemModelEngineStamp.IsValidationRequired(comparison));
+        // ... where System-2.8.0 brings in only 3.5.1, so 3.5.71 is not what the compiler writes.
+        Assert.False(RestoreSystemModelEngineStamp.IsGenuine(restored, published,
+            [SystemModel("System-2.8.0", "3.5.1")], RunningEngine));
+        Assert.False(RestoreSystemModelGuard.IsSameContent(restored, published));
+    }
+
+    [Fact]
+    public void PublishedWithoutAStamp_CountsWithItsOwnDerivedRequirement()
+    {
+        // Published without minEngineVersion, its own writeAccess needs 3.5.71; the closure moved to a System that
+        // brings in only 3.5.1. The compiler writes 3.5.71, so a restored 3.5.1 is below the model's own requirement.
+        var published = Ui("System-2.8.0", null);
+        var closure = SystemModel("System-2.10.0", "3.5.1");
+
+        Assert.Equal("3.5.71", RestoreSystemModelEngineStamp.Expected(published, [closure]));
+        Assert.False(RestoreSystemModelEngineStamp.IsGenuine(Ui("System-2.10.0", "3.5.1"), published, [closure],
+            RunningEngine));
+        Assert.True(RestoreSystemModelEngineStamp.IsGenuine(Ui("System-2.10.0", "3.5.71"), published, [closure],
+            RunningEngine));
+    }
+
+    [Fact]
     public void IsSameContent_DoesNotAcceptAnUnvalidatedStamp()
     {
         Assert.False(RestoreSystemModelGuard.IsSameContent(Ui("System-2.11.0", "3.5.71"), Ui("System-2.8.0", "3.5.1")));

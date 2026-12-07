@@ -587,7 +587,9 @@ closure (keeping the catalog's 3.5.1 next to System-2.11.0 is a stamp below the 
 
 - it is exactly the value the compiler writes for the restored closure, `Max(published stamp, stamp of every restored
   closure entry as the catalog publishes it, or its derived requirement when it carries none)` - the published stamp is
-  the floor because it already holds the model's own requirement (`3.5.71 = Max(3.5.1, System-2.11.0: 3.5.71)`);
+  the floor because it already holds the model's own requirement (`3.5.71 = Max(3.5.1, System-2.11.0: 3.5.71)`); a
+  model the catalog publishes without a stamp counts with its own derived requirement
+  (`CkEngineVersion.GetRequiredMinEngineVersion`), so its own requirement is never left out;
 - the running engine satisfies it (`CkEngineVersion.IsSatisfiedBy`);
 - every entry of the restored closure is published (a moved unpublished entry is refused as `dependency_unpublished`
   before the stamp is looked at; any other unpublished entry makes the stamp unverifiable and counts as another content).

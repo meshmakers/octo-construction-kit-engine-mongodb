@@ -15,7 +15,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelChec
 ///         A restored stamp that differs from the catalog's, or any stamp next to a moved closure, is genuine only
 ///         when it is exactly the value the compiler writes for the restored closure, <c>Max(published stamp, stamp of every restored closure entry as the catalog
 ///         publishes it, or its derived requirement when it carries none)</c>, and the running engine satisfies it. The
-///         published stamp is the floor because it already holds the model's own requirement. A stamp above that value
+///         published stamp is the floor because it already holds the model's own requirement; a model the catalog
+///         publishes without a stamp counts with its own derived requirement instead. A stamp above that value
 ///         (fabricated), below it, removed or unparsable (an older engine would load a model whose dependencies need a
 ///         newer one) is another content.
 ///     </para>
@@ -35,13 +36,14 @@ internal static class RestoreSystemModelEngineStamp
     /// <summary>
     ///     The stamp the compiler writes for <paramref name="published" /> when it resolves the closure
     ///     <paramref name="closureAsPublished" /> (the catalog's models of the restored closure entries); null when none of
-    ///     them requires an engine version.
+    ///     them requires an engine version. A model published without a stamp counts with its own derived requirement,
+    ///     like every closure entry without one, so its own requirement is never left out of the floor.
     /// </summary>
     internal static string? Expected(CkCompiledModelRoot published,
         IEnumerable<CkCompiledModelRoot> closureAsPublished) =>
         CkEngineVersion.Max(closureAsPublished
             .Select(d => d.MinEngineVersion ?? CkEngineVersion.GetRequiredMinEngineVersion(d))
-            .Prepend(published.MinEngineVersion));
+            .Prepend(published.MinEngineVersion ?? CkEngineVersion.GetRequiredMinEngineVersion(published)));
 
     /// <summary>
     ///     True when the <c>minEngineVersion</c> of <paramref name="restored" /> is the stamp the compiler writes for its
