@@ -5,6 +5,7 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
 using MongoDB.Bson;
+using MongoDB.Bson.IO;
 using MongoDB.Driver;
 
 using TestCkModel.Generated.Test.v1;
@@ -15,8 +16,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
 ///     The snapshot reset of <see cref="ImportTestCkModelFixture.ClearCollectionAsync" /> leaves nothing of the previous
-///     test behind: no document, no collection, no index it added, and no baseline collection or document it dropped or
-///     changed. A change the snapshot cannot undo cheaply (a CK model collection) falls back to the full re-create.
+///     test behind: no document, no collection, no index it added, and no baseline collection, document or index it
+///     dropped or changed - compared byte for byte, so a value that only changed its numeric type or its fraction counts
+///     too. A change the snapshot cannot undo cheaply (a CK model collection) falls back to the full re-create.
 ///     The class has its own fixture instance, so its counters are its own.
 /// </summary>
 public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture)
@@ -64,7 +66,20 @@ public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture
             .First().Key;
         await database.DropCollectionAsync(droppedCollection, Ct);
 
+        // An index keeps its name and keys but changes an option.
+        var (hiddenCollection, hiddenIndex) = baseline.IndexSpecs
+            .Where(c => !c.Key.StartsWith("Ck", StringComparison.Ordinal) && c.Key != entityCollection &&
+                        c.Key != droppedCollection)
+            .SelectMany(c => c.Value.Where(i => i.Key != "_id_").Select(i => (Collection: c.Key, Index: i.Key)))
+            .First();
+        await database.RunCommandAsync<BsonDocument>(new BsonDocument
+        {
+            { "collMod", hiddenCollection },
+            { "index", new BsonDocument { { "name", hiddenIndex }, { "hidden", true } } }
+        }, cancellationToken: Ct);
+
         var dirty = await ReadStateAsync(database);
+        Assert.NotEqual(baseline.IndexSpecs[hiddenCollection][hiddenIndex], dirty.IndexSpecs[hiddenCollection][hiddenIndex]);
         Assert.Contains(LeftoverCollection, dirty.Counts.Keys);
         Assert.Contains(LeftoverIndex, dirty.Indexes[entityCollection]);
         Assert.DoesNotContain(droppedCollection, dirty.Counts.Keys);
@@ -87,6 +102,8 @@ public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture
         foreach (var (collection, indexes) in baseline.Indexes)
         {
             Assert.Equal(indexes, restored.Indexes[collection]);
+            Assert.Equal(baseline.IndexSpecs[collection], restored.IndexSpecs[collection]);
+            Assert.Equal(baseline.Documents[collection], restored.Documents[collection]);
         }
 
         using (var session = await repository.GetSessionAsync())
@@ -123,6 +140,53 @@ public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture
         Assert.Equal(fallbacksBefore + 1, fixture.SnapshotFallbackCount);
     }
 
+    /// <summary>
+    ///     A baseline document whose number changes only its BSON type, or gains a fraction, is seen as changed. The
+    ///     bootstrapped system database holds its baseline documents in the CK model collections, so the change falls
+    ///     back to the full re-create, which brings the value back with its original type.
+    /// </summary>
+    [Theory]
+    [InlineData("type")]
+    [InlineData("fraction")]
+    public async Task Reset_AfterANumberChangedOnlyItsTypeOrFraction_SeesTheChange(string change)
+    {
+        await fixture.ClearCollectionAsync();
+        var database = fixture.OpenRawSystemDatabase();
+        var baseline = await ReadStateAsync(database);
+        var fallbacksBefore = fixture.SnapshotFallbackCount;
+
+        var (collection, id, field, value) = Assert.Single(await FindBaselineNumbersAsync(database, 1));
+        BsonValue changed = change == "type" ? OtherNumericType(value) : new BsonDouble(value.ToDouble() + 0.0000001);
+        await database.GetCollection<BsonDocument>(collection).UpdateOneAsync(new BsonDocument("_id", id),
+            new BsonDocument("$set", new BsonDocument(field, changed)), cancellationToken: Ct);
+        Assert.NotEqual(baseline.Documents[collection], (await ReadStateAsync(database)).Documents[collection]);
+
+        await fixture.ClearCollectionAsync();
+
+        Assert.Equal(fallbacksBefore + 1, fixture.SnapshotFallbackCount);
+        Assert.Contains(collection, fixture.LastSnapshotFallbackReason);
+        // The full re-create imports the CK model again: the value is back with its original BSON type, and every
+        // collection holds as many documents as the baseline.
+        var document = await database.GetCollection<BsonDocument>(collection)
+            .Find(new BsonDocument("_id", id)).SingleAsync(Ct);
+        var restoredValue = ValueAt(document, field);
+        Assert.Equal(value.BsonType, restoredValue.BsonType);
+        Assert.Equal(value, restoredValue);
+        Assert.Equal(baseline.Counts, (await ReadStateAsync(database)).Counts);
+    }
+
+    private static BsonValue ValueAt(BsonValue value, string path)
+    {
+        foreach (var part in path.Split('.'))
+        {
+            value = value is BsonArray array
+                ? array[int.Parse(part, System.Globalization.CultureInfo.InvariantCulture)]
+                : value.AsBsonDocument[part];
+        }
+
+        return value;
+    }
+
     [Fact]
     public async Task Reset_DoesNotWaitForATransactionAnotherTestLeftOpen()
     {
@@ -144,12 +208,14 @@ public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture
         Assert.Equal(restoresBefore + 1, fixture.SnapshotRestoreCount);
     }
 
-    /// <summary>Document count and index names of every collection (system collections left out).</summary>
-    private static async Task<(Dictionary<string, long> Counts, Dictionary<string, List<string>> Indexes)>
-        ReadStateAsync(IMongoDatabase database)
+    /// <summary>
+    ///     Per collection (system collections left out): document count, index names, every index spec (without the
+    ///     version fields) as canonical JSON and every document, in <c>_id</c> order, as its BSON bytes - so equal values
+    ///     of another numeric type do not compare equal.
+    /// </summary>
+    private static async Task<CollectionStates> ReadStateAsync(IMongoDatabase database)
     {
-        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
-        var indexes = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var state = new CollectionStates();
         foreach (var name in await (await database.ListCollectionNamesAsync(cancellationToken: Ct)).ToListAsync(Ct))
         {
             if (name.StartsWith("system.", StringComparison.Ordinal))
@@ -158,11 +224,117 @@ public class SystemTenantSnapshotIsolationTests(ImportTestCkModelFixture fixture
             }
 
             var collection = database.GetCollection<BsonDocument>(name);
-            counts[name] = await collection.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty, cancellationToken: Ct);
+            var documents = await collection.Find(FilterDefinition<BsonDocument>.Empty)
+                .Sort(new BsonDocument("_id", 1))
+                .ToListAsync(Ct);
+            state.Counts[name] = documents.Count;
+            state.Documents[name] = documents.Select(d => Convert.ToBase64String(d.ToBson())).ToList();
             var specs = await (await collection.Indexes.ListAsync(Ct)).ToListAsync(Ct);
-            indexes[name] = specs.Select(s => s["name"].AsString).Order(StringComparer.Ordinal).ToList();
+            state.Indexes[name] = specs.Select(s => s["name"].AsString).Order(StringComparer.Ordinal).ToList();
+            state.IndexSpecs[name] = specs.ToDictionary(s => s["name"].AsString, s =>
+            {
+                s.Remove("v");
+                s.Remove("ns");
+                return s.ToJson(new JsonWriterSettings { OutputMode = JsonOutputMode.CanonicalExtendedJson });
+            }, StringComparer.Ordinal);
         }
 
-        return (counts, indexes);
+        return state;
+    }
+
+    /// <summary>
+    ///     Whole-number fields (Int32, Int64, Double; at any depth of embedded documents and arrays, not <c>_id</c>) of
+    ///     the baseline documents of the CK model collections, as dotted paths: they hold the documents of a freshly
+    ///     bootstrapped system database (the runtime collections start empty).
+    /// </summary>
+    private static async Task<List<(string Collection, BsonValue Id, string Field, BsonValue Value)>> FindBaselineNumbersAsync(
+        IMongoDatabase database, int count)
+    {
+        var result = new List<(string, BsonValue, string, BsonValue)>();
+        var names = (await (await database.ListCollectionNamesAsync(cancellationToken: Ct)).ToListAsync(Ct))
+            .Where(n => n.StartsWith("Ck", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            foreach (var document in await database.GetCollection<BsonDocument>(name)
+                         .Find(FilterDefinition<BsonDocument>.Empty).ToListAsync(Ct))
+            {
+                foreach (var (path, value) in WholeNumbers(document, ""))
+                {
+                    result.Add((name, document["_id"], path, value));
+                    if (result.Count == count)
+                    {
+                        return result;
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static IEnumerable<(string Path, BsonValue Value)> WholeNumbers(BsonDocument document, string prefix)
+    {
+        foreach (var element in document.Elements)
+        {
+            var path = prefix + element.Name;
+            if (path == "_id" || element.Name.Contains('.') || element.Name.StartsWith('$'))
+            {
+                continue;
+            }
+
+            foreach (var found in WholeNumbers(element.Value, path))
+            {
+                yield return found;
+            }
+        }
+    }
+
+    private static IEnumerable<(string Path, BsonValue Value)> WholeNumbers(BsonValue value, string path)
+    {
+        switch (value)
+        {
+            case BsonDocument nested:
+                foreach (var inner in WholeNumbers(nested, path + "."))
+                {
+                    yield return inner;
+                }
+
+                break;
+            case BsonArray array:
+                for (var i = 0; i < array.Count; i++)
+                {
+                    foreach (var inner in WholeNumbers(array[i], path + "." + i))
+                    {
+                        yield return inner;
+                    }
+                }
+
+                break;
+            default:
+                if (value.BsonType is BsonType.Int32 or BsonType.Int64 or BsonType.Double &&
+                    Math.Abs(value.ToDouble()) < 1e9 && value.ToDouble() == Math.Floor(value.ToDouble()))
+                {
+                    yield return (path, value);
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>The same whole number in another BSON type.</summary>
+    private static BsonValue OtherNumericType(BsonValue value) => value.BsonType switch
+    {
+        BsonType.Int32 => new BsonInt64(value.AsInt32),
+        BsonType.Int64 => new BsonDouble(value.AsInt64),
+        _ => new BsonInt64((long)value.AsDouble)
+    };
+
+    private sealed class CollectionStates
+    {
+        public Dictionary<string, long> Counts { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> Indexes { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Dictionary<string, string>> IndexSpecs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> Documents { get; } = new(StringComparer.Ordinal);
     }
 }

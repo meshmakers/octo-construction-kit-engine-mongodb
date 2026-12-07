@@ -5,7 +5,7 @@
 - AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
   system tenant before every test (`ImportTestCkModelFixture.ClearCollectionAsync` and the fixtures derived from it)
   now restores a snapshot taken right after its bootstrap (`Fixtures/SystemTenantSnapshot.cs`: collections, documents
-  and indexes, checked with a checksum per collection). The old reset dropped the database and bootstrapped it again, about one second
+  and indexes, checked with a type-exact checksum per collection). The old reset dropped the database and bootstrapped it again, about one second
   each, several hundred times per run. A change the snapshot cannot undo cheaply (a CK model collection, collection
   options, a view) falls back to the full re-create. The longest collections are split by measured duration: the test
   CK model classes into four collections, with `ExpectedRtVersionTests` on its own, and auto-increment and data

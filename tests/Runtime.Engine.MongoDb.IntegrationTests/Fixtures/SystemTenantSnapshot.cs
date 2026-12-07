@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
 using MongoDB.Bson;
@@ -13,7 +15,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 ///         A test that needs a clean system tenant used to drop the database and bootstrap it again (create, System CK
 ///         model import, test CK model import): about one second per test, several hundred times per run, all of it in
 ///         one serial collection. The snapshot holds every collection of the bootstrapped database with its options,
-///         its indexes and all of its documents, plus a checksum per collection (<see cref="ChecksumAsync" />). A
+///         its indexes and all of its documents, plus a type-exact checksum per collection (<see cref="ChecksumAsync" />). A
 ///         restore lists the collections, reads the checksums and the indexes, and touches only what differs: it drops
 ///         collections a test created, re-creates collections a test dropped, replaces the documents of every
 ///         collection whose checksum changed, and drops or re-creates indexes that differ. At the end the checksums of
@@ -298,14 +300,18 @@ internal sealed class SystemTenantSnapshot
     }
 
     /// <summary>
-    ///     A checksum of the documents of every collection: count and the sum of the documents' hashes
-    ///     (<c>$toHashedIndexKey</c> of the whole document), in one aggregation over all collections (<c>$unionWith</c>).
+    ///     A type-exact checksum of the documents of every collection: count and a SHA-256 over the BSON bytes of every
+    ///     document in <c>_id</c> order, read in one aggregation over all collections (<c>$unionWith</c>).
     /// </summary>
     /// <remarks>
-    ///     Not <c>dbHash</c>: it takes a shared lock on the whole database and waits behind every open transaction in
-    ///     it - a test that leaves a transaction open (an undisposed session) stalled the next reset until mongod aborted
-    ///     the transaction after its lifetime limit (measured: 87 s). An aggregation reads from a snapshot and waits for
-    ///     nothing. The sum does not depend on the order of the documents.
+    ///     The bytes carry every value with its BSON type, so a change of the numeric type alone (an Int32 that becomes
+    ///     the equal Int64 or Double) or of the fraction of a double changes the checksum. A server-side sum of
+    ///     <c>$toHashedIndexKey</c> would not: that hash treats equal numbers of different types as one and cuts doubles
+    ///     down to whole numbers. Not <c>dbHash</c> either: it takes a shared lock on the whole database and waits behind
+    ///     every open transaction in it - a test that leaves a transaction open (an undisposed session) stalled the next
+    ///     reset until mongod aborted the transaction after its lifetime limit (measured: 87 s). An aggregation reads from
+    ///     a snapshot and waits for nothing. A document whose fields were only reordered counts as changed and is
+    ///     restored, which is safe.
     /// </remarks>
     private static async Task<(string Signature, Dictionary<string, string> Collections)> ChecksumAsync(IMongoDatabase database,
         CancellationToken cancellationToken)
@@ -313,28 +319,53 @@ internal sealed class SystemTenantSnapshot
         var names = (await ListCollectionsAsync(database, cancellationToken)).Keys
             .Order(StringComparer.Ordinal)
             .ToList();
-        var collections = names.ToDictionary(n => n, _ => "0:0", StringComparer.Ordinal);
+        var collections = names.ToDictionary(n => n, _ => "0:", StringComparer.Ordinal);
         if (names.Count > 0)
         {
-            static BsonDocument Group(string name) => new("$group", new BsonDocument
-            {
-                { "_id", name },
-                { "n", new BsonDocument("$sum", 1) },
-                { "h", new BsonDocument("$sum", new BsonDocument("$toHashedIndexKey", "$$ROOT")) }
-            });
+            static BsonDocument[] Stages(string name) =>
+            [
+                new("$sort", new BsonDocument("_id", 1)),
+                new("$replaceWith", new BsonDocument { { "c", new BsonDocument("$literal", name) }, { "d", "$$ROOT" } })
+            ];
 
-            var pipeline = new List<BsonDocument> { Group(names[0]) };
+            var pipeline = new List<BsonDocument>(Stages(names[0]));
             pipeline.AddRange(names.Skip(1).Select(name => new BsonDocument("$unionWith", new BsonDocument
             {
                 { "coll", name },
-                { "pipeline", new BsonArray { Group(name) } }
+                { "pipeline", new BsonArray(Stages(name)) }
             })));
-            var rows = await database.GetCollection<BsonDocument>(names[0])
-                .Aggregate<BsonDocument>(pipeline, cancellationToken: cancellationToken)
-                .ToListAsync(cancellationToken);
-            foreach (var row in rows)
+
+            var hashes = new Dictionary<string, (long Count, IncrementalHash Hash)>(StringComparer.Ordinal);
+            try
             {
-                collections[row["_id"].AsString] = row["n"].ToString() + ":" + row["h"].ToString();
+                using var cursor = await database.GetCollection<BsonDocument>(names[0])
+                    .AggregateAsync<BsonDocument>(pipeline, cancellationToken: cancellationToken);
+                while (await cursor.MoveNextAsync(cancellationToken))
+                {
+                    foreach (var row in cursor.Current)
+                    {
+                        var name = row["c"].AsString;
+                        if (!hashes.TryGetValue(name, out var entry))
+                        {
+                            entry = (0, IncrementalHash.CreateHash(HashAlgorithmName.SHA256));
+                        }
+
+                        entry.Hash.AppendData(row["d"].AsBsonDocument.ToBson());
+                        hashes[name] = (entry.Count + 1, entry.Hash);
+                    }
+                }
+
+                foreach (var (name, (count, hash)) in hashes)
+                {
+                    collections[name] = count + ":" + Convert.ToHexString(hash.GetHashAndReset());
+                }
+            }
+            finally
+            {
+                foreach (var (_, hash) in hashes.Values)
+                {
+                    hash.Dispose();
+                }
             }
         }
 

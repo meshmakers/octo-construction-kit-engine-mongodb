@@ -119,9 +119,11 @@ The failed reset still fails its own test; the next one starts over (`SystemTena
 run in parallel on databases of their own, so one bootstrap cannot be shared between them. A fixture whose tests reset
 before they write (`ImportTestCkModelFixture` and the fixtures derived from it, `ClearCollectionAsync`) captures its
 freshly bootstrapped database once (`Fixtures/SystemTenantSnapshot.cs`: every collection with its options, indexes
-and documents, plus a checksum per collection) and resets from that snapshot in place. The reset drops the collections a test created,
+and documents, plus a type-exact checksum per collection: a SHA-256 over the BSON bytes of every document in `_id`
+order, so a value that only changes its numeric type or its fraction is seen) and resets from that snapshot in place. The reset drops the collections a test created,
 re-creates the ones it dropped, replaces the documents of every collection whose hash changed, and drops or re-creates
-the indexes that differ. At the end the checksums must match the captured ones (not `dbHash`, which waits behind every open transaction in the database). Two pieces of process state go with it: the
+the indexes that differ. At the end the checksums must match the captured ones (not `dbHash`, which waits behind every open transaction in the database, and not a sum of `$toHashedIndexKey`,
+which treats equal numbers of different types as one and cuts doubles down to whole numbers). Two pieces of process state go with it: the
 reset invalidates the cached index lists of the sort index hints (`CollectionIndexCache`), which the full re-create
 invalidated as a side effect of the bootstrap, and the capture waits until no engine lock is held (`SysLock`), so that a
 lock the bootstrap's background work held at that moment is never put back. The snapshot cannot undo some changes
@@ -130,7 +132,8 @@ collection, or changed collection options. For those, the reset falls back to th
 (`ResetSystemTenantAsync` plus the test CK model import) and captures the snapshot again; the fallback is reported
 with its reason. The run's last line counts bootstraps, snapshot restores and fallbacks (`SystemTenantResetCounters`).
 `SystemTenantSnapshotIsolationTests` proves that a reset leaves no document, collection or index of the previous test
-and that a CK change falls back.
+(compared byte for byte, including a value that only changed its numeric type or fraction and an index
+option) and that a CK change falls back.
 
 Swallowing a teardown failure loses it as a test result, deliberately: the reported line is the only
 trace, and the run's red/green verdict is already decided by the tests themselves.
