@@ -168,11 +168,15 @@ three assignment sites, using `Test/OwnershipEntity`, `Test/OwnershipOverrideEnt
 
 `DatabaseCkModelRepository.PreserveExtensibleEnumValues` runs inside `ExecuteImport`
 **before** `DeletePreviousVersion` so custom enum extensions (`CkEnumValue.IsExtension == true`)
-survive a model upgrade:
+survive every import of the model: a re-import of the same version and every version change
+(upgrade or downgrade):
 
-1. Load all `CkEnum` rows for the current model where `IsExtensible == true`.
+1. Load all `CkEnum` rows of the model name (any installed version) where `IsExtensible == true`.
 2. For each extensible enum in the new compiled model, copy back every preserved extension
-   value.
+   value of the installed enum with the same version-less id (enum name and element version,
+   e.g. `Shade-1`; the model version is ignored). An enum whose element version changes
+   (`Shade-1` to `Shade-2`) is a different enum and gets no values. Should rows of several
+   versions exist, the row of the imported version comes first and each key is taken once.
 3. If a preserved extension value's `Key` collides with a CK-defined value, the extension
    value wins (CK-defined value is removed first). The collision is reported via
    `ICkModelImportAuditTrail.RecordExtensibleEnumValueOverrideAsync`. The default audit-trail
