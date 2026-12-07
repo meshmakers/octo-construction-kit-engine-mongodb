@@ -571,6 +571,26 @@ the dump's own System satisfies the declared ranges - that is the same question 
 answers it when the model loads (a model whose range is not satisfied becomes `ResolveFailed`, which removes its types
 and grants no write).
 
+**Compiler-stamped `minEngineVersion` (AB#10648).** The compiler stamps `minEngineVersion` from the closure it resolved:
+the highest of the model's own requirement and the `minEngineVersion` of every resolved dependency (`CatalogModelResolver`,
+`CkEngineVersion.Max`). System-2.11.0 restricts writers and carries 3.5.71, so the same System.UI-2.12.0 and
+System.Files-1.1.0 that the catalog publishes with 3.5.1 (first publish, compiled against System-2.8.0 / System-2.5.0) are
+embedded by platform-services with 3.5.71, and every genuine dump of a tenant it set up was refused (`content_differs`).
+The publish gate already ignores the stamp (`CkPublishEquivalence.NormalizeCompilerStampedMetadata`). The restore check
+leaves it out of the exact comparison too (`CkCompiledModelCanonicalizer.MinEngineVersionPath`) and validates it instead
+(`RestoreSystemModelEngineStamp`): a restored stamp that differs from the catalog's is accepted only when
+
+- it is exactly the value the compiler writes for the restored closure, `Max(published stamp, stamp of every restored
+  closure entry as the catalog publishes it, or its derived requirement when it carries none)` - the published stamp is
+  the floor because it already holds the model's own requirement (`3.5.71 = Max(3.5.1, System-2.11.0: 3.5.71)`);
+- the running engine satisfies it (`CkEngineVersion.IsSatisfiedBy`);
+- every entry of the restored closure is published (a moved unpublished entry is refused as `dependency_unpublished`
+  before the stamp is looked at; any other unpublished entry makes the stamp unverifiable and counts as another content).
+
+A stamp above that value (fabricated), below it, removed or unparsable (an older engine would load a model whose
+dependencies need a newer one), one the running engine does not satisfy, and a restamp next to any other change are
+`content_differs`. The same validation applies to the platform's version a genuine older model is raised to.
+
 Which catalog the check reads: `ICatalogService` asks the catalogs by `Order` (embedded models of the host, then the
 local file system catalog, then the private GitHub catalog). The bot host binds no catalog options, so its local catalog
 is the default `~/.octo/local-catalog`, which holds no System models on a shared environment: there the reference is the
@@ -625,8 +645,9 @@ Consequence: a dump that holds an unpublished System version (e.g. from a dev la
 is not in the catalog, and a restore needs the catalog to be reachable.
 
 Tests: `RestoreSystemModelDeciderTests`, `RestoreSystemModelContentTests`, `RestoreSystemModelClosureTests`,
-`RestoringTenantScopeTests` (unit), `RestoreSystemModelCheckTests` (the closure cases of AB#10061 with the published
-System.UI, System.Notification and System.Files files under `testData/publishedSystemModels`), `PublishedSystemModelRoundTripTests` (MongoDB, mongodump/mongorestore). The staged flow is covered with failure injection (`RestoreSystemModelFixture.Faults`, `TestSystemIdentityCatalog.UnreachableAfter`): a
+`RestoreSystemModelEngineStampTests`, `RestoringTenantScopeTests` (unit), `RestoreSystemModelCheckTests` (the closure
+cases of AB#10061 and the stamp cases of AB#10648 with the published System.UI, System.Notification and System.Files
+files under `testData/publishedSystemModels`, installed with the closure and stamp of a service build), `PublishedSystemModelRoundTripTests` (MongoDB, mongodump/mongorestore). The staged flow is covered with failure injection (`RestoreSystemModelFixture.Faults`, `TestSystemIdentityCatalog.UnreachableAfter`): a
 migration that throws or reports a failure, a catalog that goes away after 0, 1, 2, ... reads, a manipulated dump and a
 genuine older dump over an existing tenant and a pre-filled other target, each asserting the existing tenant, the
 staging database and its user; and a failed attach of a restore into a new tenant, asserting the user the raise created.

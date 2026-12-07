@@ -64,16 +64,33 @@ internal static class CkCompiledModelCanonicalizer
     /// </summary>
     internal const string ResolvedClosurePath = "$.dependencies";
 
-    /// <summary>The canonical JSON node of <paramref name="model" />.</summary>
-    internal static JsonNode? ToCanonicalNode(CkCompiledModelRoot model) => ToCanonicalNode(model, false);
+    /// <summary>
+    ///     AB#10648: the JSON path of <see cref="CkCompiledModelRoot.MinEngineVersion" />, which the compiler stamps from the
+    ///     resolved closure (the highest requirement of the model and of every resolved dependency). Left out only by
+    ///     <see cref="ToCanonicalJson(CkCompiledModelRoot, bool, bool)" /> with <c>withoutMinEngineVersion</c>, after the
+    ///     caller validated the stamp on its own (<see cref="RestoreSystemModelEngineStamp" />).
+    /// </summary>
+    internal const string MinEngineVersionPath = "$.minEngineVersion";
 
-    private static JsonNode? ToCanonicalNode(CkCompiledModelRoot model, bool withoutResolvedClosure)
+    /// <summary>The canonical JSON node of <paramref name="model" />.</summary>
+    internal static JsonNode? ToCanonicalNode(CkCompiledModelRoot model) => ToCanonicalNode(model, false, false);
+
+    private static JsonNode? ToCanonicalNode(CkCompiledModelRoot model, bool withoutResolvedClosure,
+        bool withoutMinEngineVersion)
     {
         var node = JsonSerializer.SerializeToNode(model, Options);
         NormalizeAttributeDefaultValues(node);
-        if (withoutResolvedClosure && node is JsonObject root)
+        if (node is JsonObject root)
         {
-            root.Remove("dependencies");
+            if (withoutResolvedClosure)
+            {
+                root.Remove("dependencies");
+            }
+
+            if (withoutMinEngineVersion)
+            {
+                root.Remove("minEngineVersion");
+            }
         }
 
         return Canonicalize(node, "$");
@@ -146,10 +163,12 @@ internal static class CkCompiledModelCanonicalizer
 
     /// <summary>
     ///     The canonical JSON text of <paramref name="model" />; with <paramref name="withoutResolvedClosure" /> without the
-    ///     resolved dependency closure (<see cref="ResolvedClosurePath" />). The declared <c>dependencyRanges</c> stay.
+    ///     resolved dependency closure (<see cref="ResolvedClosurePath" />), with <paramref name="withoutMinEngineVersion" />
+    ///     without the compiler-stamped <see cref="MinEngineVersionPath" />. The declared <c>dependencyRanges</c> stay.
     /// </summary>
-    internal static string ToCanonicalJson(CkCompiledModelRoot model, bool withoutResolvedClosure) =>
-        ToCanonicalNode(model, withoutResolvedClosure)?.ToJsonString() ?? "null";
+    internal static string ToCanonicalJson(CkCompiledModelRoot model, bool withoutResolvedClosure,
+        bool withoutMinEngineVersion = false) =>
+        ToCanonicalNode(model, withoutResolvedClosure, withoutMinEngineVersion)?.ToJsonString() ?? "null";
 
     /// <summary>
     ///     The SHA-256 of the canonical JSON as lower-case hex. It names a content without carrying it, so a log line or a

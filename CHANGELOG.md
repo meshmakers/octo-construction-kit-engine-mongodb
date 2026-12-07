@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
+  The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
+  publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds
+  them compiled against System-2.11.0 with 3.5.71, so the restore answered `RESTORE_SYSTEM_MODEL_REFUSED`
+  (`content_differs`). The stamp is now left out of the exact comparison and validated instead
+  (`RestoreSystemModelEngineStamp`): it must be exactly the compiler's stamp for the restored closure (the highest of the
+  published stamp and the catalog stamps of the closure entries) and satisfied by the running engine; a higher, lower,
+  removed or unparsable stamp and a restamp next to any other change stay `content_differs`.
 - AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
   `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
   before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached

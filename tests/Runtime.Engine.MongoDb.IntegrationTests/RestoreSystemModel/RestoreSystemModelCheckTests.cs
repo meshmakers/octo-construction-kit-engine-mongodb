@@ -2,6 +2,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.ConstructionKit.Engine.Versioning;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
@@ -316,6 +317,12 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     ///     closure (the services' build: the tenant's System) differs from the catalog's (its first publish: System-2.8.0,
     ///     System.Files System-2.5.0), exactly the skew of the published catalog. Fails at ac936506 (content_differs for
     ///     every one of them).
+    ///     <para>
+    ///         AB#10648: the models also carry the <c>minEngineVersion</c> the compiler stamps for that closure (the
+    ///         tenant's System restricts writers, 3.5.71, while the catalog's files carry the 3.5.1 of their first
+    ///         publish), as platform-services embeds them. Fails at 6cd9ea14 (content_differs for System.UI and
+    ///         System.Files).
+    ///     </para>
     /// </summary>
     [Fact]
     public async Task GenuineDumpOfAFreshTenant_ClosuresOfAnotherBuildThanThePublishedOnes_RestoresUnchanged()
@@ -344,7 +351,11 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         { "closure entry of another major", "content_differs" },
         { "closure entry added", "content_differs" },
         { "declared floor lowered", "content_differs" },
-        { "writeAccess removed next to a moved closure", "content_differs" }
+        { "writeAccess removed next to a moved closure", "content_differs" },
+        // AB#10648: the minEngineVersion must be exactly the compiler's stamp for the restored closure.
+        { "minEngineVersion raised above the compiler's stamp", "content_differs" },
+        { "minEngineVersion lowered to the published one next to a moved closure", "content_differs" },
+        { "minEngineVersion removed", "content_differs" }
     };
 
     [Theory]
@@ -426,10 +437,12 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
             var source = NewTenantId("skew");
             await CreateTenantAsync(source);
             var system = await SystemIdAsync(source);
+            var catalogService = fixture.GetService<ICatalogService>();
+            var systemModel = await catalogService.GetAsync(system, new OperationResult());
+            Assert.NotNull(systemModel);
 
             // The engine's embedded System.StreamData, installed as the service embeds it (built against the tenant's
             // System) and published with the closure of the real catalog.
-            var catalogService = fixture.GetService<ICatalogService>();
             var found = await catalogService.IsExistingAsync(new CkModelIdVersionRange("System.StreamData", "0.0.1"));
             Assert.True(found is { Exists: true, ModelId: not null }, "the engine embeds System.StreamData");
             var streamData = await catalogService.GetAsync(found.ModelId!, new OperationResult());
@@ -453,12 +466,16 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
                     "publishedSystemModels", file));
                 var published = await DeserializeAsync(json);
                 Assert.Equal([new CkModelId(closure)], published.Dependencies);
+                Assert.Equal(CkEngineVersion.CkV2MinEngineVersion, published.MinEngineVersion);
                 fixture.Catalog.PublishFile(published.ModelId, json);
                 withdraw.Add(published.ModelId);
-                await InstallAsync(source, WithClosureOf(published, system));
+                var built = AsServiceBuild(published, systemModel);
+                // The skew of AB#10648: the stamp of the service build is above the catalog's.
+                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, built.MinEngineVersion);
+                await InstallAsync(source, built);
             }
 
-            await InstallAsync(source, WithClosureOf(await fixture.Catalog.LoadAsync(Identity380), system));
+            await InstallAsync(source, AsServiceBuild(await fixture.Catalog.LoadAsync(Identity380), systemModel));
 
             var names = (await ModelIdsAsync(source)).Select(i => new CkModelId(i).Name).ToList();
             Assert.Equal(["System", "System.Files", IdentityName, "System.Notification", "System.StreamData", "System.UI"],
@@ -472,6 +489,19 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
                 fixture.Catalog.Withdraw(id);
             }
         }
+    }
+
+    /// <summary>
+    ///     <paramref name="model" /> as a service build against <paramref name="system" /> writes it: the closure names
+    ///     that System and the <c>minEngineVersion</c> is the compiler's stamp for it (AB#10648, CatalogModelResolver).
+    /// </summary>
+    private static CkCompiledModelRoot AsServiceBuild(CkCompiledModelRoot model, CkCompiledModelRoot system)
+    {
+        WithClosureOf(model, system.ModelId);
+        model.MinEngineVersion = CkEngineVersion.Max([
+            model.MinEngineVersion, system.MinEngineVersion ?? CkEngineVersion.GetRequiredMinEngineVersion(system)
+        ]);
+        return model;
     }
 
     private static CkCompiledModelRoot WithClosureOf(CkCompiledModelRoot model, CkModelId system)
@@ -504,6 +534,17 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
             case "declared floor lowered":
                 Assert.Equal("2.5.0", row["dependencyRanges"].AsBsonArray.Single()["floor"].AsString);
                 update = Builders<BsonDocument>.Update.Set("dependencyRanges.0.floor", "2.0.0");
+                break;
+            case "minEngineVersion raised above the compiler's stamp":
+                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, row["minEngineVersion"].AsString);
+                update = Builders<BsonDocument>.Update.Set("minEngineVersion", "999.0.0");
+                break;
+            case "minEngineVersion lowered to the published one next to a moved closure":
+                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, row["minEngineVersion"].AsString);
+                update = Builders<BsonDocument>.Update.Set("minEngineVersion", CkEngineVersion.CkV2MinEngineVersion);
+                break;
+            case "minEngineVersion removed":
+                update = Builders<BsonDocument>.Update.Unset("minEngineVersion");
                 break;
             case "writeAccess removed next to a moved closure":
                 var types = await database.GetCollection<BsonDocument>("CkType").UpdateManyAsync(
