@@ -33,9 +33,13 @@
   count was the count of all of them. Now only matching entities are returned, best match first (sorted by text score)
   unless the caller sorts, and the total count, the count-only form and every page agree; field filters, attribute
   search and a caller sort apply on top. Results and counts of such queries change: today only `System.Ai/KnowledgePage`
-  (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index. A CK type without a Text index keeps
+  (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index; the check is per collection, so
+  every CK type stored in the collection root of such a type filters too. A CK type without a Text index keeps
   the unfiltered result it returned before (MongoDB refuses a text search without one), and the repository logs one
-  warning per tenant and CK type and process ("Text search ignored ... has no text index"). GraphQL treats a
+  warning per tenant and CK type and process ("Text search ignored ... has no text index"). The same answer comes when the
+  indexes cannot be listed, and outside a transaction when the server refuses the text search because another process
+  dropped the text index while this one still had it cached: the cached indexes are forgotten and the read runs once
+  more without the text search. GraphQL treats a
   `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
   `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
   `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the

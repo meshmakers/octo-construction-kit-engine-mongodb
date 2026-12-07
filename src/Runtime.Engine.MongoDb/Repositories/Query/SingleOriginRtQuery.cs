@@ -2,6 +2,7 @@ using Meshmakers.Common.Metrics.Context;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
@@ -209,6 +210,7 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     /// </summary>
     internal async Task ApplyTextSearchFilterAsync(TextSearchFilter? textSearchFilter, ILogger? logger)
     {
+        _textSearchLogger = logger;
         AddTextSearchFilter(textSearchFilter);
         if (!HasTextSearchFilter)
         {
@@ -219,16 +221,46 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         RefuseTextSearchWithGeospatialFilter();
 
         var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
-        if (indexes == null || TextSearchIndexCheck.HasTextIndex(indexes))
+        if (TextSearchIndexCheck.CanRunTextSearch(indexes))
         {
             return;
         }
 
+        DropTextSearchWithWarning();
+    }
+
+    /// <summary>
+    ///     A text search the server refuses for want of a text index - dropped by another process while this one
+    ///     still had it cached - is answered as without a text index: the cached indexes are forgotten and the read
+    ///     runs once more without the text search. Not in a transaction, which the refusal has already aborted.
+    /// </summary>
+    protected override async Task<TResult> RunWithFallbackAsync<TResult>(IOctoSession octoSession,
+        Func<Task<TResult>> run)
+    {
+        try
+        {
+            return await run();
+        }
+        catch (MongoCommandException exception) when (HasTextSearchFilter &&
+                                                       TextSearchIndexCheck.IsMissingTextIndex(exception) &&
+                                                       octoSession is not IOctoSessionInternal
+                                                           { IsTransactionActive: true })
+        {
+            CollectionIndexCache.Invalidate(GetMongoCollection());
+            DropTextSearchWithWarning();
+            return await run();
+        }
+    }
+
+    private ILogger? _textSearchLogger;
+
+    private void DropTextSearchWithWarning()
+    {
         RemoveTextSearchFilter();
         var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
         if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId))
         {
-            logger?.LogWarning(
+            _textSearchLogger?.LogWarning(
                 "Text search ignored: the collection of CK type '{CkTypeId}' in tenant '{TenantId}' has no text index, " +
                 "so the query returns its result unfiltered. Use an attribute search or add a Text index to the CK type",
                 ckTypeId, _tenantId);

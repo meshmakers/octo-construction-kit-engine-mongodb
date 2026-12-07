@@ -33,6 +33,21 @@ public class TextSearchIndexCheckTests
     }
 
     [Fact]
+    public void CanRunTextSearch_OnlyWithAListedTextIndex()
+    {
+        var textIndex = new BsonDocument
+        {
+            { "name", "text" },
+            { "key", new BsonDocument { { "_fts", "text" }, { "_ftsx", 1 } } }
+        };
+        var idIndex = new BsonDocument { { "name", "_id_" }, { "key", new BsonDocument("_id", 1) } };
+
+        Assert.True(TextSearchIndexCheck.CanRunTextSearch([idIndex, textIndex]));
+        Assert.False(TextSearchIndexCheck.CanRunTextSearch([idIndex]));
+        Assert.False(TextSearchIndexCheck.CanRunTextSearch(null));
+    }
+
+    [Fact]
     public void ShouldWarn_OncePerTenantAndCkType()
     {
         var tenantId = "warn-" + Guid.NewGuid().ToString("N");
