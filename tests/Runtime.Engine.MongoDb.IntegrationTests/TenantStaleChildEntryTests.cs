@@ -358,7 +358,7 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task ALiveTenantThatOnlyLostItsRegistryRow_IsNotStale_ButNeedsTheReconcileBeforeItsParentReachesIt()
+    public async Task ALiveTenantThatOnlyLostItsRegistryRow_IsNotStale_AndTheReconcileRestoresItUnderTheSystemTenant()
     {
         // The parent row and the database exist, the platform registry row is gone. That tenant is live: its row is
         // not removed as stale and a create of its id elsewhere is refused instead of orphaning it. But the parent's
@@ -386,17 +386,22 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
             Assert.True(notReached.IsTenantNotFound);
             Assert.True(await SystemContext.IsDatabaseExistingAsync(lostId));
 
+            // The parent's row is only a claim: the reconcile restores the row under the system tenant and reports
+            // the claim; the parent reaches the tenant only after an operator re-parents it.
             var reconciled = await ReconcileAsync(apply: true);
-            Assert.Contains(reconciled.Inserted, e => e.TenantId == lostId && e.ParentTenantId == parentId);
-            Assert.Contains(await GetChildrenAsync(parent), t => t.TenantId == lostId);
-
-            await DropTenantAsync(parent, lostId);
-            Assert.False(await SystemContext.IsDatabaseExistingAsync(lostId));
+            Assert.Contains(reconciled.Inserted, e => e.TenantId == lostId && e.ParentTenantId == SystemContext.TenantId);
+            Assert.Contains(reconciled.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
+                                                       c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                           .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.DoesNotContain(await GetChildrenAsync(parent), t => t.TenantId == lostId);
+
+            await DropTenantAsync(SystemContext, lostId);
+            Assert.False(await SystemContext.IsDatabaseExistingAsync(lostId));
         }
         finally
         {
             await DropTenantQuietlyAsync(parent, lostId);
+            await DropTenantQuietlyAsync(SystemContext, lostId);
             await DeleteLocalRowsQuietlyAsync(parent, lostId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
             await DropTenantQuietlyAsync(SystemContext, otherParentId);

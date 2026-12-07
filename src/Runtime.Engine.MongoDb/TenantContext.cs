@@ -1823,6 +1823,18 @@ public class TenantContext : ITenantContext
 
         foreach (var owner in owners)
         {
+            // A platform row whose database name MongoDB refuses is never opened (AB#10583: opening one made mongod
+            // abort the open transactions of other sessions). Skipped like a registry that cannot be read.
+            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(owner.DatabaseName),
+                    out var invalidNameReason))
+            {
+                _logger.LogWarning(
+                    "Could not check the registry of tenant '{OwnerTenantId}' for stale entries of '{TenantId}': " +
+                    "{InvalidDatabaseNameReason}: {Reason} (AB#6759, AB#10583)",
+                    owner.TenantId, normalizedTenantId, SystemContext.InvalidDatabaseNameReason, invalidNameReason);
+                continue;
+            }
+
             using var session = await GetAdminSessionAsync();
             session.StartTransaction();
 

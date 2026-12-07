@@ -6,11 +6,14 @@ namespace Meshmakers.Octo.Runtime.Contracts.MongoDb;
 /// </summary>
 /// <param name="TenantId">Normalized tenant id.</param>
 /// <param name="DatabaseName">Normalized database name.</param>
-/// <param name="ParentTenantId">The tenant whose own registry names this tenant as a child.</param>
+/// <param name="ParentTenantId">
+///     The parent id written into the platform row: always the system tenant (AB#10583). A non-system parent whose
+///     registry claims an inserted tenant is reported as an "unconfirmed parent claim" conflict instead.
+/// </param>
 public sealed record TenantRegistryReconcileEntry(string TenantId, string DatabaseName, string ParentTenantId);
 
 /// <summary>
-///     A tenant the reconcile found but did not touch, with the reason (AB#6941).
+///     A tenant the reconcile found but did not touch, or a claim it did not follow, with the reason (AB#6941).
 /// </summary>
 /// <param name="TenantId">Tenant id as named by the parent-local registry.</param>
 /// <param name="ParentTenantId">The tenant whose own registry names this tenant as a child.</param>

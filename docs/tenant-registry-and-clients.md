@@ -31,7 +31,8 @@ the system registry always holds every tenant.
 `GET tenants/descendants` / `GetTenants -r`) yet lack its system registry row (`GetTenants -a`) — then client mirror
 provisioning, token cleanup, CORS and health checks never see it. `ISystemContext.ReconcileTenantRegistryAsync(session,
 apply)` walks the tree through the parent-local registries (detached contexts, no CK import or ownership stamp) and
-inserts the missing system rows with the parent set and id/database normalized. Dry run by default (`apply = false`);
+inserts the missing system rows with the system tenant as parent (a parent-local row is only a claim, see below)
+and id/database normalized. Dry run by default (`apply = false`);
 it never deletes a row and changes only the parent id of legacy rows (below): a row that disagrees (other database, other parent, database used by another
 tenant) or a parent registry that cannot be read is returned as a conflict. Idempotent. It is an explicit admin
 operation, not run at start-up; `TenantRegistryReconcileResult.Summary` is the one-line report (walked, inserted /
@@ -46,8 +47,8 @@ and the operations refuse with "tenant does not exist" before any event or write
 (System model import, ownership stamp) never run for it. A tenant administrator could write `System/Tenant` rows into
 its own registry until System 2.11.0 closed the type, and a resolve opens the named database with the admin client.
 Not confirmed are also a platform row without a parent id (written before the field existed) and a database
-registered to nobody (a tenant that lost its platform row): the reconcile restores the lost row (marker check
-below), after which the parent reaches the tenant again. It sets the parent id of a legacy row only to the system
+registered to nobody (a tenant that lost its platform row): the reconcile restores the lost row under the system
+tenant (marker check below); the claiming parent reaches the tenant again only after an operator re-parents it. It sets the parent id of a legacy row only to the system
 tenant, and only when no other tenant's registry names the row; a legacy row another tenant's registry claims is
 reported as "unconfirmed parent" and stays as it is, because the claim could be a planted row. Such a tenant stays reachable from the system tenant only; there is no
 automated re-parent yet. Do not detach it to move it: the detach removes the platform row and the ownership marker,
@@ -58,7 +59,11 @@ The reconcile inserts a missing platform row only when the database's ownership 
 that tenant id ("unverified entry" otherwise), and only when the claim is unambiguous: it first walks the whole tree
 and collects the missing rows, then inserts a row only when exactly one parent registry names the id, with one
 database, no other missing id names that database, and the parent is registered (before the run or by it, so a lost
-child below a lost parent comes back in the same run). Two registries naming the same missing tenant are reported as
+child below a lost parent comes back in the same run). The row is inserted with the **system tenant** as parent, never
+the claiming parent: the marker proves the tenant id, not the parent, and a row planted before System 2.11.0 as a copy
+of a lost tenant's row is indistinguishable from the real parent's row when it is the only claim. The claim of the
+non-system parent is reported as "unconfirmed parent claim" (dry run and apply), so no non-system tenant gains a tenant
+from the reconcile. Two registries naming the same missing tenant are reported as
 "ambiguous claim" for each claim and nothing is inserted: a tenant that lost its platform row keeps its marker, so a
 row another tenant planted before System 2.11.0 by copying the real row passes the marker check, and a first-claim-wins
 insert would hand the tenant to whichever parent the walk reached first. A missing tenant whose only claiming parent
@@ -70,14 +75,23 @@ backfilled in that run, and each of those rows is reported as "incomplete walk" 
 competing claim). A platform row whose database name MongoDB refuses (empty, 64 bytes or more, or one of
 `/\. "$*<>:|?` or a NUL or other control character) is never opened: the walk checks the name before any call to the
 server and reports the registry as unreadable with the reason "invalid database name" (opening such a name made mongod
-abort the open transactions of other sessions). A registry that never reads (such a name, or a
+abort the open transactions of other sessions). The stale-entry purge that runs before a tenant create or attach
+skips such a row the same way, with a warning that gives the reason. A registry that never reads (such a name, or a
 database that is permanently unreachable) blocks every insert and backfill until it is fixed: the "could not be read"
 conflict names the tenant; repair or remove its platform row by hand, then run the reconcile again. To clear an "ambiguous claim", an operator removes the false
 row from the claiming parent's own database by hand: callers can no longer write `System/Tenant`, and
 `RemoveStaleChildTenantEntryAsync` keeps the row because the database exists and no platform row names it. Then run
-the reconcile again; with one claim left it restores the tenant under that parent. Remaining limit: when the planted
-row is the only claim (the real parent's row is gone too), the marker cannot tell the parents apart; the dry run
-lists the parent of every insert, so check it before applying.
+the reconcile again; with one claim left it restores the tenant under the system tenant and reports that claim as
+"unconfirmed parent claim".
+
+**Re-parenting a restored tenant (operator, by hand).** For each "unconfirmed parent claim": confirm the real parent
+outside the platform (who created the tenant, the parent's records, the customer); the claiming registry alone proves
+nothing. Then, with database admin access and a backup of the system database, set `ParentTenantId` of that tenant's
+`System/Tenant` row in the **system** database to the confirmed parent id (one row, matched by tenant id and database
+name; callers cannot write `System/Tenant`, so there is no API for it). Make sure the confirmed parent's own registry
+holds the row `{tenant id, database}`; remove any other parent's row for that tenant from that parent's database. Run
+the reconcile as a dry run afterwards: the tenant must show as already present and without conflict. Until then the
+tenant is reachable from the system tenant only, which grants nobody else anything.
 
 **An "unverified entry" has no automated way back.** The state is a parent-local row naming an existing database that
 no platform row registers and whose marker does not name this installation and that tenant (a database of another

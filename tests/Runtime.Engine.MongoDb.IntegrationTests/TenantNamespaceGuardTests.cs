@@ -402,32 +402,48 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             // Dry run: reports, writes nothing.
             var dryRun = await ReconcileAsync(apply: false);
             Assert.False(dryRun.Applied);
-            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostId && e.ParentTenantId == parentId && e.DatabaseName == lostId);
-            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostChildId && e.ParentTenantId == lostId);
+            // A parent-local row is only a claim: both rows come back under the system tenant, the claims of parent
+            // and lost are reported for an operator to confirm (AB#10583).
+            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostId && e.ParentTenantId == SystemContext.TenantId && e.DatabaseName == lostId);
+            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostChildId && e.ParentTenantId == SystemContext.TenantId);
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
+                                                   c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                       .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostChildId && c.ParentTenantId == lostId &&
+                                                   c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                       .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.DoesNotContain(dryRun.Inserted, e => e.TenantId == healthyId);
             Assert.DoesNotContain(await GetRegistryAsync(), t => t.TenantId == lostId || t.TenantId == lostChildId);
 
-            // Apply: the rows come back with their parent and the tenants resolve from the system context.
+            // Apply: the rows come back under the system tenant and the tenants resolve from the system context.
             var applied = await ReconcileAsync(apply: true);
             Assert.True(applied.Applied);
             Assert.Contains(applied.Inserted, e => e.TenantId == lostId);
             Assert.Contains(applied.Inserted, e => e.TenantId == lostChildId);
             var registry = await GetRegistryAsync();
-            Assert.Equal(parentId, Assert.Single(registry, t => t.TenantId == lostId).ParentTenantId);
-            Assert.Equal(lostId, Assert.Single(registry, t => t.TenantId == lostChildId).ParentTenantId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(registry, t => t.TenantId == lostId).ParentTenantId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(registry, t => t.TenantId == lostChildId).ParentTenantId);
             Assert.Single(registry, t => t.TenantId == healthyId);
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(lostId));
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(lostChildId));
             Assert.Contains("inserted", applied.Summary);
 
-            // Second run: nothing left to do.
+            // Second run: nothing is written again. The parent-local rows of parent and lost now disagree with the
+            // platform parent (the system tenant) and stay reported until an operator re-parents the rows.
             var again = await ReconcileAsync(apply: true);
             Assert.DoesNotContain(again.Inserted, e => e.TenantId == lostId || e.TenantId == lostChildId || e.TenantId == healthyId);
-            Assert.True(again.AlreadyPresent >= 3);
+            Assert.True(again.AlreadyPresent >= 1);
+            Assert.Contains(again.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
+                                                  c.Reason.Contains(SystemContext.TenantId));
+            Assert.Contains(again.Conflicts, c => c.TenantId == lostChildId && c.ParentTenantId == lostId &&
+                                                  c.Reason.Contains(SystemContext.TenantId));
             Assert.Single(await GetRegistryAsync(), t => t.TenantId == lostId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(await GetRegistryAsync(), t => t.TenantId == lostId).ParentTenantId);
         }
         finally
         {
+            await DropTenantQuietlyAsync(SystemContext, lostChildId);
+            await DropTenantQuietlyAsync(SystemContext, lostId);
             await DropTenantQuietlyAsync(parent, lostId);
             await DropTenantQuietlyAsync(parent, healthyId);
             await DropTenantQuietlyAsync(SystemContext, parentId);

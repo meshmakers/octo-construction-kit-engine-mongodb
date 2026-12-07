@@ -427,6 +427,14 @@ public class SystemContext : TenantContext, ISystemContext
     public const string AmbiguousClaimReasonPrefix = "ambiguous claim";
 
     /// <summary>
+    ///     Start of the conflict reason for a lost tenant the reconcile restored under the system tenant although a
+    ///     non-system parent's registry claims it: the claim is no proof (the ownership marker names the tenant, not
+    ///     the parent, and a copy of a lost tenant's row planted before System 2.11.0 passes it), so an operator
+    ///     re-parents the row by hand once the real parent is confirmed.
+    /// </summary>
+    public const string UnconfirmedParentClaimReasonPrefix = "unconfirmed parent claim";
+
+    /// <summary>
     ///     Start of the conflict reason for a missing tenant whose only claiming parent has no platform row itself and
     ///     was not inserted by the same run (for example because its own claim was ambiguous).
     /// </summary>
@@ -526,7 +534,11 @@ public class SystemContext : TenantContext, ISystemContext
     ///     other missing id names that database, and the parent itself is registered (before the run or by it).
     ///     Everything else is reported and nothing of it is written: when two registries claim a tenant that lost its
     ///     platform row, one of the claims may be a row a tenant administrator planted before System 2.11.0 (a copy
-    ///     of the real row passes the marker check, which names the tenant, not the parent).
+    ///     of the real row passes the marker check, which names the tenant, not the parent). For the same reason a
+    ///     single claim is no proof either: the row is inserted with the system tenant as parent, never the claiming
+    ///     parent, and a claim of a non-system parent is reported as "unconfirmed parent claim" so that an operator
+    ///     re-parents the row by hand (docs/tenant-registry-and-clients.md). No non-system tenant gains a tenant from
+    ///     the reconcile.
     /// </summary>
     private async Task InsertUnambiguousCandidatesAsync(IOctoAdminSession adminSession,
         IReadOnlyDictionary<string, List<(string ParentId, string DatabaseName)>> candidates,
@@ -603,14 +615,24 @@ public class SystemContext : TenantContext, ISystemContext
                 continue;
             }
 
+            // The marker proves the tenant id, not the parent: the row goes under the system tenant.
+            var systemParentId = TenantId.NormalizeString();
             if (apply)
             {
                 await GetSystemTenantRepositoryAsAdmin().InsertOneRtEntityAsync(adminSession,
-                    new RtTenant { TenantId = childId, ParentTenantId = parentId, DatabaseName = childDatabase });
+                    new RtTenant { TenantId = childId, ParentTenantId = systemParentId, DatabaseName = childDatabase });
             }
 
             registered.Add(childId);
-            inserted.Add(new TenantRegistryReconcileEntry(childId, childDatabase, parentId));
+            inserted.Add(new TenantRegistryReconcileEntry(childId, childDatabase, systemParentId));
+            if (!string.Equals(parentId, systemParentId, StringComparison.OrdinalIgnoreCase))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{UnconfirmedParentClaimReasonPrefix}: the registry of '{parentId}' names this lost tenant; a " +
+                    "parent-local row is no proof, so the platform row is restored with the system tenant as parent " +
+                    "and the tenant is reachable from the system tenant only. Once the real parent is confirmed, an " +
+                    "operator re-parents the row by hand; see docs/tenant-registry-and-clients.md"));
+            }
         }
     }
 
