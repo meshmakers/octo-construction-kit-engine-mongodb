@@ -97,6 +97,22 @@ a finished run could otherwise be held open. Tests that create a throwaway tenan
 `Fixtures/ThrowawayTenant.cs` in a `finally`, so a failing test no longer leaves `streamdrop*` tenants
 and their databases behind in the shared container.
 
+**Fixtures drop their databases on teardown.** `DatabaseFixture.DisposeServicesAsync` drops every child tenant
+database the fixture's system registry still names, then the fixture's system database, raw through the admin client
+(not a tenant delete, whose ownership and two-phase rules a test may have left refusing on purpose). This holds for the
+shared Testcontainer as well as for a local MongoDB: a database left behind keeps its WiredTiger data handles and cache
+pages in the shared mongod for the rest of the run. Database users stay; they cost no measurable memory.
+
+**A failed system tenant reset does not wedge the fixture.** Resets go through `SystemFixture.ResetSystemTenantAsync`,
+never `ISystemContext.ClearSystemTenantAsync` directly. The clear drops the system tenant and creates it again; when the
+re-creation fails (one mongod stall is enough), its rollback removes the database and the database user, and every
+later clear refuses with "system tenant database does not exist"; the cached repository clients keep connections whose
+user was dropped, so every later access answers "requires authentication", even after the user exists again. The
+fixture reset clears an existing system tenant as before; when the tenant is missing or the check fails, it drops the
+cached clients of the system database (`InvalidateTenantRepositoryClientsAsync`), drops what a failed attempt left of
+the fixture's own database and creates the system tenant again.
+The failed reset still fails its own test; the next one starts over (`SystemTenantResetRecoveryTests`).
+
 Swallowing a teardown failure loses it as a test result, deliberately: the reported line is the only
 trace, and the run's red/green verdict is already decided by the tests themselves.
 

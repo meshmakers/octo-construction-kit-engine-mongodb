@@ -30,7 +30,7 @@ public class InterfaceQueryFixture : SystemFixture
     public async Task ResetAsync()
     {
         Resolver.Table = RtDataPolicyTable.Empty;
-        await GetSystemContext().ClearSystemTenantAsync();
+        await ResetSystemTenantAsync();
         await ImportModelAsync();
     }
 

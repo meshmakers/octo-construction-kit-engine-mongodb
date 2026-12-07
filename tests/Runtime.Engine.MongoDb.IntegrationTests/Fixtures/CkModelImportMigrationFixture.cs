@@ -27,7 +27,6 @@ public class CkModelImportMigrationFixture : SystemFixture
     /// </summary>
     public async Task ResetTenantAsync()
     {
-        var systemContext = GetSystemContext();
-        await systemContext.ClearSystemTenantAsync();
+        await ResetSystemTenantAsync();
     }
 }

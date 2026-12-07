@@ -65,7 +65,8 @@ internal static class TestContainerLimits
     ///     its databases in the shared server (130,000-140,000 WiredTiger data handles per run, up to ~1,300
     ///     connections). A 3 GiB limit was OOM-killed in the middle of the run. 12 GiB leaves headroom over the highest
     ///     peak; when the suite outgrows it the container is OOM-killed and the tests fail with "Connection refused" -
-    ///     raise the limit with a new measurement, or let fixtures drop their databases.
+    ///     raise the limit with a new measurement. Fixtures drop their databases on teardown
+    ///     (<see cref="DatabaseFixture" />), so the databases of finished collections no longer add to the peak.
     /// </summary>
     public const long MongoMemoryLimitBytes = 12 * GiB;
 

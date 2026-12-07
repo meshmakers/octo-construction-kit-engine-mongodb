@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Configuration;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -58,39 +59,93 @@ public class DatabaseFixture : ConfigurationFixture
         await base.InitializeServicesAsync();
     }
 
+    /// <summary>
+    ///     Drops the fixture's databases: every child tenant database the system registry still names, then the system
+    ///     database itself.
+    /// </summary>
+    /// <remarks>
+    ///     All fixtures share one mongod, and a database left behind keeps its WiredTiger data handles, cache pages and
+    ///     connections for the rest of the run - with more than a hundred fixtures that dominates the memory of the
+    ///     shared container (see <see cref="TestContainerLimits.MongoMemoryLimitBytes" />). Local MongoDB mode has no
+    ///     reaper at all, so without the drop repeated runs accumulate orphaned databases. The drop is raw (admin
+    ///     client), not a tenant delete: the tenant rules (ownership markers, two-phase delete) are what the tests
+    ///     exercise, and a test may have left them in a state a tenant delete refuses on purpose. Best effort: a
+    ///     teardown that escalates would turn a finished run into a cleanup failure, and every step reports what it did.
+    /// </remarks>
     protected override async Task DisposeServicesAsync()
     {
-        // The shared container (SharedMongoDbContainer) outlives every individual fixture and is
-        // torn down by Testcontainers' Ryuk reaper when the test process exits, not here. Local
-        // MongoDB mode has no such reaper, so best-effort drop the GUID-suffixed database this
-        // fixture created — otherwise repeated local runs accumulate orphaned databases.
-        //
-        // Both branches report what they did (AB#5436): a teardown that silently does nothing is
-        // indistinguishable from a teardown that is stuck, and that reading cost real time once.
-        if (!_useLocalDatabase)
-        {
-            RunProgress.Report(
-                $"{GetType().Name}: nothing to drop — the shared Testcontainer takes database " +
-                $"'{SystemDatabaseName}' with it when Ryuk reaps it at process exit");
-            return;
-        }
-
-        RunProgress.Report($"{GetType().Name}: dropping local system database '{SystemDatabaseName}'");
         try
         {
-            var systemContext = GetSystemContext();
-            if (await systemContext.IsSystemTenantExistingAsync())
-            {
-                await systemContext.DeleteSystemTenantAsync();
-            }
+            await DropRegisteredChildTenantDatabasesAsync();
         }
         catch (Exception ex)
         {
-            // Best-effort by design: an orphaned local database is a nuisance, a teardown that
-            // escalates would turn a finished run into a cleanup failure.
             RunProgress.Report(
-                $"{GetType().Name}: dropping local system database '{SystemDatabaseName}' failed — " +
+                $"{GetType().Name}: dropping the child tenant databases of '{SystemDatabaseName}' failed - " +
+                $"{ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            await DropSystemDatabaseIfPresentAsync();
+        }
+        catch (Exception ex)
+        {
+            RunProgress.Report(
+                $"{GetType().Name}: dropping system database '{SystemDatabaseName}' failed - " +
                 $"{ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    ///     Drops the fixture's system database if it exists, without the system tenant checks and notifications of
+    ///     <see cref="Meshmakers.Octo.Runtime.Contracts.MongoDb.ISystemContext.DeleteSystemTenantAsync" />.
+    /// </summary>
+    protected async Task DropSystemDatabaseIfPresentAsync()
+    {
+        var adminClient = GetAdminClient();
+        if (!await adminClient.IsRepositoryExistingAsync(SystemDatabaseName))
+        {
+            return;
+        }
+
+        RunProgress.Report($"{GetType().Name}: dropping system database '{SystemDatabaseName}'");
+        await adminClient.DropRepositoryAsync(SystemDatabaseName);
+    }
+
+    private async Task DropRegisteredChildTenantDatabasesAsync()
+    {
+        var systemContext = GetSystemContext();
+        if (!await systemContext.IsSystemTenantExistingAsync())
+        {
+            return;
+        }
+
+        List<string> databaseNames;
+        using (var session = await systemContext.GetAdminSessionAsync())
+        {
+            var tenants = await systemContext.GetAllTenantsAsync(session);
+            databaseNames = tenants.Items
+                .Select(t => t.DatabaseName)
+                .Where(name => !string.IsNullOrWhiteSpace(name) &&
+                               !string.Equals(name, SystemDatabaseName, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        var adminClient = GetAdminClient();
+        foreach (var databaseName in databaseNames)
+        {
+            if (!await adminClient.IsRepositoryExistingAsync(databaseName))
+            {
+                continue;
+            }
+
+            RunProgress.Report($"{GetType().Name}: dropping child tenant database '{databaseName}'");
+            await adminClient.DropRepositoryAsync(databaseName);
+        }
+    }
+
+    private IAdminRepositoryClient GetAdminClient() =>
+        GetService<IAdminRepositoryAccess>().GetRepositoryClient(SystemDatabaseName);
 }

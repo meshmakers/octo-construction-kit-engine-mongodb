@@ -15,8 +15,8 @@ public class ImportTestCkModelFixture : SystemFixture
 
     public async Task ClearCollectionAsync()
     {
+        await ResetSystemTenantAsync();
         var systemContext = GetSystemContext();
-        await systemContext.ClearSystemTenantAsync();
         OperationResult operationResult = new();
         await systemContext.ImportCkModelAsync(new CkModelId("Test"), operationResult);
     }

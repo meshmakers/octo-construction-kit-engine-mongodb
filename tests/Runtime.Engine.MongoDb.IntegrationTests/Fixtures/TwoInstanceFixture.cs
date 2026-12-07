@@ -60,7 +60,14 @@ public sealed class HookableTenantNotifications : ITenantNotifications
     public Task NotifyPreTenantCreateAsync(string tenantId, Guid correlationId) =>
         OnPreTenantCreate?.Invoke(tenantId) ?? Task.CompletedTask;
 
-    public Task NotifyPosTenantCreateAsync(string tenantId, Guid correlationId) => Task.CompletedTask;
+    /// <summary>
+    ///     Runs on every post-create notification while set; null by default. A create that throws here has already
+    ///     created the database and the database user, so its rollback removes both.
+    /// </summary>
+    public Func<string, Task>? OnPosTenantCreate { get; set; }
+
+    public Task NotifyPosTenantCreateAsync(string tenantId, Guid correlationId) =>
+        OnPosTenantCreate?.Invoke(tenantId) ?? Task.CompletedTask;
 
     public Task NotifyPreTenantUpdateAsync(string tenantId, Guid correlationId) => Task.CompletedTask;
 

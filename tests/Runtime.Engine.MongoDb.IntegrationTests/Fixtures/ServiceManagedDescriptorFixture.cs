@@ -27,7 +27,6 @@ public class ServiceManagedDescriptorFixture : SystemFixture
     /// <summary>Resets the system tenant to a clean state (no imported CK models).</summary>
     public async Task ResetTenantAsync()
     {
-        var systemContext = GetSystemContext();
-        await systemContext.ClearSystemTenantAsync();
+        await ResetSystemTenantAsync();
     }
 }
