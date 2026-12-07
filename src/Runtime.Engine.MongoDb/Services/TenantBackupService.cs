@@ -661,7 +661,9 @@ internal class TenantBackupService(
                         throw new InvalidOperationException(
                             $"Tenant '{tenantId}' was restored into database '{databaseName}' but could not be " +
                             $"attached under its parent '{parentToKeep}': {ex.Message} No registry row was written; " +
-                            "the database stays unattached.", ex);
+                            "the database stays unattached. An attach by an operator puts the tenant under the " +
+                            $"system tenant, not under '{parentToKeep}'; restore it again once '{parentToKeep}' is " +
+                            "registered to keep it under its parent.", ex);
                     }
                 }
                 else
