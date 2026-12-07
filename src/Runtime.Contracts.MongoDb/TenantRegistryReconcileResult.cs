@@ -8,7 +8,7 @@ namespace Meshmakers.Octo.Runtime.Contracts.MongoDb;
 /// <param name="DatabaseName">Normalized database name.</param>
 /// <param name="ParentTenantId">
 ///     The parent id written into the platform row: always the system tenant (AB#10583). A non-system parent whose
-///     registry claims an inserted tenant is reported as an "unconfirmed parent claim" conflict instead.
+///     registry claims an inserted tenant is reported as an "unproven parent claim" conflict instead.
 /// </param>
 public sealed record TenantRegistryReconcileEntry(string TenantId, string DatabaseName, string ParentTenantId);
 
@@ -41,7 +41,10 @@ public sealed class TenantRegistryReconcileResult
     /// <summary>Tenants of the tree whose system registry row already matches.</summary>
     public int AlreadyPresent { get; init; }
 
-    /// <summary>Tenants left untouched because the registries disagree or a registry is unreadable.</summary>
+    /// <summary>
+    ///     Tenants left untouched, or claims not followed, with the reason. An "unproven parent claim" tenant is
+    ///     also in <see cref="Inserted" /> (restored under the system tenant).
+    /// </summary>
     public IReadOnlyList<TenantRegistryReconcileConflict> Conflicts { get; init; } = [];
 
     /// <summary>Tenants visited by the walk (the system tenant is not counted).</summary>

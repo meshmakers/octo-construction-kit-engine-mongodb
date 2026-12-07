@@ -69,7 +69,7 @@ public interface ISystemContext : ITenantContext
     /// database, no other missing id names that database and the parent is registered; otherwise every claim is an
     /// "ambiguous claim" (or "unregistered parent") conflict and nothing is inserted for it. An inserted row always
     /// gets the system tenant as parent, never the claiming parent (the marker proves the tenant id, not the parent;
-    /// AB#10583); the claim of a non-system parent is reported as an "unconfirmed parent claim" conflict for an
+    /// AB#10583); the claim of a non-system parent is reported as an "unproven parent claim" conflict for an
     /// operator to re-parent by hand. Several platform rows of
     /// one id are one "duplicate platform row" conflict and are never changed. The walk reads the registry of every
     /// platform row (also of tenants no parent-local row leads to); when any registry cannot be read, nothing is

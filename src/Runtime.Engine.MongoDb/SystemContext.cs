@@ -432,7 +432,11 @@ public class SystemContext : TenantContext, ISystemContext
     ///     the parent, and a copy of a lost tenant's row planted before System 2.11.0 passes it), so an operator
     ///     re-parents the row by hand once the real parent is confirmed.
     /// </summary>
-    public const string UnconfirmedParentClaimReasonPrefix = "unconfirmed parent claim";
+    /// <remarks>
+    ///     Deliberately not starting with <see cref="UnconfirmedParentReasonPrefix" />, so a caller that sorts conflicts
+    ///     by prefix does not count a restored tenant as an untouched legacy row.
+    /// </remarks>
+    public const string UnprovenParentClaimReasonPrefix = "unproven parent claim";
 
     /// <summary>
     ///     Start of the conflict reason for a missing tenant whose only claiming parent has no platform row itself and
@@ -536,7 +540,7 @@ public class SystemContext : TenantContext, ISystemContext
     ///     platform row, one of the claims may be a row a tenant administrator planted before System 2.11.0 (a copy
     ///     of the real row passes the marker check, which names the tenant, not the parent). For the same reason a
     ///     single claim is no proof either: the row is inserted with the system tenant as parent, never the claiming
-    ///     parent, and a claim of a non-system parent is reported as "unconfirmed parent claim" so that an operator
+    ///     parent, and a claim of a non-system parent is reported as "unproven parent claim" so that an operator
     ///     re-parents the row by hand (docs/tenant-registry-and-clients.md). No non-system tenant gains a tenant from
     ///     the reconcile.
     /// </summary>
@@ -628,7 +632,7 @@ public class SystemContext : TenantContext, ISystemContext
             if (!string.Equals(parentId, systemParentId, StringComparison.OrdinalIgnoreCase))
             {
                 conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
-                    $"{UnconfirmedParentClaimReasonPrefix}: the registry of '{parentId}' names this lost tenant; a " +
+                    $"{UnprovenParentClaimReasonPrefix}: the registry of '{parentId}' names this lost tenant; a " +
                     "parent-local row is no proof, so the platform row is restored with the system tenant as parent " +
                     "and the tenant is reachable from the system tenant only. Once the real parent is confirmed, an " +
                     "operator re-parents the row by hand; see docs/tenant-registry-and-clients.md"));

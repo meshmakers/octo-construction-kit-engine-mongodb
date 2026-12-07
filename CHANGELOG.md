@@ -35,7 +35,7 @@
   "invalid database name" (opening such a name made mongod abort the open transactions of other sessions). The
   stale-entry purge of a tenant create or attach skips such a platform row the same way (logged with that reason).
   **Behaviour change:** the reconcile restores a lost platform row with the system tenant as parent, never the
-  claiming parent, and reports the claim as "unconfirmed parent claim": a single parent-local claim is no proof (a copy
+  claiming parent, and reports the claim as "unproven parent claim": a single parent-local claim is no proof (a copy
   planted before System 2.11.0 passes the marker check). An operator re-parents the row by hand once the real parent
   is confirmed (`docs/tenant-registry-and-clients.md`).
   Operators: run the

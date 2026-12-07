@@ -392,7 +392,7 @@ public class TenantStaleChildEntryTests(TenantNamespaceFixture fixture)
             Assert.Contains(reconciled.Inserted, e => e.TenantId == lostId && e.ParentTenantId == SystemContext.TenantId);
             Assert.Contains(reconciled.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
                                                        c.Reason.StartsWith(Engine.MongoDb.SystemContext
-                                                           .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
+                                                           .UnprovenParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.DoesNotContain(await GetChildrenAsync(parent), t => t.TenantId == lostId);
 
             await DropTenantAsync(SystemContext, lostId);

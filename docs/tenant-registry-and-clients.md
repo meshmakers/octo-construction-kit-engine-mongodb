@@ -62,7 +62,7 @@ database, no other missing id names that database, and the parent is registered 
 child below a lost parent comes back in the same run). The row is inserted with the **system tenant** as parent, never
 the claiming parent: the marker proves the tenant id, not the parent, and a row planted before System 2.11.0 as a copy
 of a lost tenant's row is indistinguishable from the real parent's row when it is the only claim. The claim of the
-non-system parent is reported as "unconfirmed parent claim" (dry run and apply), so no non-system tenant gains a tenant
+non-system parent is reported as "unproven parent claim" (dry run and apply), so no non-system tenant gains a tenant
 from the reconcile. Two registries naming the same missing tenant are reported as
 "ambiguous claim" for each claim and nothing is inserted: a tenant that lost its platform row keeps its marker, so a
 row another tenant planted before System 2.11.0 by copying the real row passes the marker check, and a first-claim-wins
@@ -82,9 +82,9 @@ conflict names the tenant; repair or remove its platform row by hand, then run t
 row from the claiming parent's own database by hand: callers can no longer write `System/Tenant`, and
 `RemoveStaleChildTenantEntryAsync` keeps the row because the database exists and no platform row names it. Then run
 the reconcile again; with one claim left it restores the tenant under the system tenant and reports that claim as
-"unconfirmed parent claim".
+"unproven parent claim".
 
-**Re-parenting a restored tenant (operator, by hand).** For each "unconfirmed parent claim": confirm the real parent
+**Re-parenting a restored tenant (operator, by hand).** For each "unproven parent claim": confirm the real parent
 outside the platform (who created the tenant, the parent's records, the customer); the claiming registry alone proves
 nothing. Then, with database admin access and a backup of the system database, set `ParentTenantId` of that tenant's
 `System/Tenant` row in the **system** database to the confirmed parent id (one row, matched by tenant id and database

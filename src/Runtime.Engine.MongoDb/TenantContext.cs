@@ -1825,7 +1825,9 @@ public class TenantContext : ITenantContext
         {
             // A platform row whose database name MongoDB refuses is never opened (AB#10583: opening one made mongod
             // abort the open transactions of other sessions). Skipped like a registry that cannot be read.
-            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(owner.DatabaseName),
+            // A row edited by hand may have no database name at all: it counts as empty (invalid) and is skipped.
+            var ownerDatabaseName = owner.DatabaseName ?? string.Empty;
+            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(ownerDatabaseName),
                     out var invalidNameReason))
             {
                 _logger.LogWarning(
@@ -1843,7 +1845,7 @@ public class TenantContext : ITenantContext
             try
             {
                 repository = GetTenantRepositoryAsAdmin(owner.TenantId.NormalizeString(),
-                    NormalizeDatabaseName(owner.DatabaseName));
+                    NormalizeDatabaseName(ownerDatabaseName));
                 rows = await GetRegistryRowsAsync(session, repository, normalizedTenantId);
             }
             catch (Exception ex)

@@ -10,6 +10,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using MongoDB.Bson;
@@ -580,7 +581,7 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             Assert.Contains(restored.Inserted, e => e.TenantId == bId && e.ParentTenantId == SystemContext.TenantId &&
                                                     e.DatabaseName == bId);
             var claim = Assert.Single(restored.Conflicts, c => c.TenantId == bId);
-            Assert.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentClaimReasonPrefix, claim.Reason);
+            Assert.StartsWith(Engine.MongoDb.SystemContext.UnprovenParentClaimReasonPrefix, claim.Reason);
             Assert.Equal(pId, claim.ParentTenantId);
             Assert.Equal(SystemContext.TenantId, (await GetPlatformRowAsync(bId))?.ParentTenantId);
             await AssertUnreachableFromAsync(p, bId);
@@ -624,14 +625,14 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             var planned = Assert.Single(dryRun.Inserted, e => e.TenantId == oId);
             Assert.Equal(SystemContext.TenantId, planned.ParentTenantId);
             var dryClaim = Assert.Single(dryRun.Conflicts, c => c.TenantId == oId);
-            Assert.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentClaimReasonPrefix, dryClaim.Reason);
+            Assert.StartsWith(Engine.MongoDb.SystemContext.UnprovenParentClaimReasonPrefix, dryClaim.Reason);
             Assert.Equal(aId, dryClaim.ParentTenantId);
             Assert.Null(await GetPlatformRowAsync(oId));
 
             var applied = await ReconcileAsync(apply: true);
             Assert.Contains(applied.Inserted, e => e.TenantId == oId && e.ParentTenantId == SystemContext.TenantId);
             Assert.Contains(applied.Conflicts, c => c.TenantId == oId && c.ParentTenantId == aId &&
-                                                    c.Reason.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentClaimReasonPrefix,
+                                                    c.Reason.StartsWith(Engine.MongoDb.SystemContext.UnprovenParentClaimReasonPrefix,
                                                         StringComparison.Ordinal));
             var row = await GetPlatformRowAsync(oId);
             Assert.NotNull(row);
@@ -761,7 +762,7 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
                                                                .IncompleteWalkReasonPrefix, StringComparison.Ordinal));
             Assert.Contains(readable.Inserted, e => e.TenantId == bId && e.ParentTenantId == SystemContext.TenantId);
             Assert.Contains(readable.Conflicts, c => c.TenantId == bId && c.ParentTenantId == aId &&
-                                                     c.Reason.StartsWith(Engine.MongoDb.SystemContext.UnconfirmedParentClaimReasonPrefix,
+                                                     c.Reason.StartsWith(Engine.MongoDb.SystemContext.UnprovenParentClaimReasonPrefix,
                                                          StringComparison.Ordinal));
         }
         finally
@@ -910,6 +911,13 @@ public class TenantChildRegistryCheckTests(TenantNamespaceFixture fixture)
             }
 
             Assert.NotNull(await GetPlatformRowAsync(cId));
+            // The purge skipped the row by its name, before any call to the server (the old code only skipped it after
+            // the read had failed, which is what aborted the other transactions).
+            Assert.Contains(fixture.Logs.Entries, e => e.Level == LogLevel.Warning &&
+                                                       e.Message.Contains(xId) &&
+                                                       e.Message.Contains(cId) &&
+                                                       e.Message.Contains(
+                                                           Engine.MongoDb.SystemContext.InvalidDatabaseNameReason));
             var committed = await ReadAsync(a, s => a.GetTenantRepositoryAsAdmin().GetRtEntitiesByTypeAsync<RtTenant>(s,
                 RtEntityQueryOptions.Create().FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals,
                     pendingId)));

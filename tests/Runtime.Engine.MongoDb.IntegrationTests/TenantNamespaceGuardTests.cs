@@ -408,10 +408,10 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             Assert.Contains(dryRun.Inserted, e => e.TenantId == lostChildId && e.ParentTenantId == SystemContext.TenantId);
             Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
                                                    c.Reason.StartsWith(Engine.MongoDb.SystemContext
-                                                       .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
+                                                       .UnprovenParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostChildId && c.ParentTenantId == lostId &&
                                                    c.Reason.StartsWith(Engine.MongoDb.SystemContext
-                                                       .UnconfirmedParentClaimReasonPrefix, StringComparison.Ordinal));
+                                                       .UnprovenParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.DoesNotContain(dryRun.Inserted, e => e.TenantId == healthyId);
             Assert.DoesNotContain(await GetRegistryAsync(), t => t.TenantId == lostId || t.TenantId == lostChildId);
 
