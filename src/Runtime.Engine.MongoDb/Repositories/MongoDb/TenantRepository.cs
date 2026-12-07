@@ -1230,7 +1230,7 @@ internal class TenantRepository(
                 queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
-        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
+        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1294,7 +1294,7 @@ internal class TenantRepository(
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
         query.AddIdFilter(rtIds);
-        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
+        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1345,7 +1345,7 @@ internal class TenantRepository(
                 queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
         query.AddSecurityFilter(securityQueryFilter);
         query.AddFieldFilterCriteria(queryOptions);
-        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
+        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1425,7 +1425,7 @@ internal class TenantRepository(
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
         query.AddIdFilter(rtIds);
-        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
+        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);

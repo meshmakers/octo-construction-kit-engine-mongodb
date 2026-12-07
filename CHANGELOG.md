@@ -26,6 +26,22 @@
   engine's `DataPermissionAudit`, so their log form (`AuditEvent.LogMessage`) and the counter
   `octo.datapermissions.audit.violations` (tag `client_id`, formerly `subject`) name the client, never the `sub`. The
   audit trail keeps the subject. Needs the engine package of AB#10636.
+- AB#8914 Fix (behaviour change): a runtime-entity query by CK type (`GetRtEntitiesByTypeAsync`,
+  `CountRtEntitiesByTypeAsync`, the graph queries by type and by id, GraphQL `runtime` type queries) filters by its text
+  search when the collection of the type has a Text index. Before, `SingleOriginRtQuery` replaced the text-search stages
+  by a second caller sort, so the text search was silently ignored: every entity of the type came back and the total
+  count was the count of all of them. Now only matching entities are returned, best match first (sorted by text score)
+  unless the caller sorts, and the total count, the count-only form and every page agree; field filters, attribute
+  search and a caller sort apply on top. Results and counts of such queries change: today only `System.Ai/KnowledgePage`
+  (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index. A CK type without a Text index keeps
+  the unfiltered result it returned before (MongoDB refuses a text search without one), and the repository logs one
+  warning per tenant and CK type and process ("Text search ignored ... has no text index"). GraphQL treats a
+  `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
+  `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
+  `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the
+  first stage. A page read with navigation enrichment keeps the order of the page (text score, distance). The
+  multiple-origin association and deep-graph queries are unchanged. Integration tests `RtTypeQueryTextSearchTests`,
+  `TextSearchIndexCheckTests`.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds

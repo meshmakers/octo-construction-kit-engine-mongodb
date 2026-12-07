@@ -63,6 +63,30 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             "CreateIdInFilter must be overridden when enrichment stages are used with $facet optimization.");
     }
 
+    /// <summary>The rtId of <paramref name="entity" />, or null for a query whose entities have none.</summary>
+    protected virtual OctoObjectId? GetRtIdOf(TEntity entity) => null;
+
+    /// <summary>
+    ///     <paramref name="entities" /> in the order of <paramref name="orderedRtIds" />. A read by id cannot repeat an
+    ///     order the page got from its pre-stages (text score, distance), so the enrichment restores it. Unchanged when
+    ///     the entities have no rtId.
+    /// </summary>
+    private List<TEntity> InOrderOf(IReadOnlyList<OctoObjectId> orderedRtIds, List<TEntity> entities)
+    {
+        var positionByRtId = new Dictionary<OctoObjectId, int>();
+        for (var position = 0; position < orderedRtIds.Count; position++)
+        {
+            positionByRtId.TryAdd(orderedRtIds[position], position);
+        }
+
+        if (entities.Any(entity => GetRtIdOf(entity) is not { } rtId || !positionByRtId.ContainsKey(rtId)))
+        {
+            return entities;
+        }
+
+        return entities.OrderBy(entity => positionByRtId[GetRtIdOf(entity)!.Value]).ToList();
+    }
+
     /// <summary>
     /// Collects all matching entity IDs by running the base pipeline (match + existence check + sort)
     /// with a projection to _id only. Used to populate the query result cache.
@@ -181,7 +205,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
         meter.SetCheckpoint("enrichment for ids pipeline created");
 
         var pipeline = PipelineDefinition<TEntity, TEntity>.Create(pipelineStages);
-        var result = await AggregateToListAsync(octoSession, "enrichment", pipeline);
+        var result = InOrderOf(entityIds, await AggregateToListAsync(octoSession, "enrichment", pipeline));
 
         meter.SetCheckpoint("enrichment for ids executed");
 
@@ -515,8 +539,9 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             enrichmentPipelineStages.AddRange(CreatePageSortStageDefinitions(idTiebreak));
             enrichmentPipelineStages.AddRange(enrichmentStages);
 
-            pageEntities = await AggregateToListAsync(octoSession, "enrichment",
-                PipelineDefinition<TEntity, TEntity>.Create(enrichmentPipelineStages));
+            var pageRtIds = pageEntities.Select(GetRtIdOf).OfType<OctoObjectId>().ToList();
+            pageEntities = InOrderOf(pageRtIds, await AggregateToListAsync(octoSession, "enrichment",
+                PipelineDefinition<TEntity, TEntity>.Create(enrichmentPipelineStages)));
             Observe<TEntity>("enrichment", enrichmentPipelineStages, pageEntities.Count);
 
             meter.SetCheckpoint("enrichment executed");

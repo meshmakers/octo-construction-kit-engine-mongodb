@@ -16,6 +16,8 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.GeoJsonObjectModel;
 
+using Microsoft.Extensions.Logging;
+
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
 internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TEntity> where TEntity : RtEntity, new()
@@ -195,6 +197,55 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
                 _geospatialFilters.Add(OctoPipelineStageBuilder.GeoNear<TEntity, GeoJsonCoordinates>(
                     resolvedAttributeName, point, nearGeospatialFilter.MinDistance, nearGeospatialFilter.MaxDistance));
             }
+        }
+
+        RefuseTextSearchWithGeospatialFilter();
+    }
+
+    /// <summary>
+    ///     Adds the text search of the query when the collection of its CK type has a text index, the only case in which
+    ///     MongoDB runs it. Without a text index the query keeps its unfiltered result, as before, and a warning names
+    ///     tenant and CK type once per process. A text search together with a geospatial filter is refused.
+    /// </summary>
+    internal async Task ApplyTextSearchFilterAsync(TextSearchFilter? textSearchFilter, ILogger? logger)
+    {
+        AddTextSearchFilter(textSearchFilter);
+        if (!HasTextSearchFilter)
+        {
+            return;
+        }
+
+        _textSearchRequested = true;
+        RefuseTextSearchWithGeospatialFilter();
+
+        var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
+        if (indexes == null || TextSearchIndexCheck.HasTextIndex(indexes))
+        {
+            return;
+        }
+
+        RemoveTextSearchFilter();
+        var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
+        if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId))
+        {
+            logger?.LogWarning(
+                "Text search ignored: the collection of CK type '{CkTypeId}' in tenant '{TenantId}' has no text index, " +
+                "so the query returns its result unfiltered. Use an attribute search or add a Text index to the CK type",
+                ckTypeId, _tenantId);
+        }
+    }
+
+    /// <summary>
+    ///     True once the caller asked for a text search, also when it is not run for want of a text index: the
+    ///     combination with a geospatial filter is refused whatever the indexes of the collection are.
+    /// </summary>
+    private bool _textSearchRequested;
+
+    private void RefuseTextSearchWithGeospatialFilter()
+    {
+        if ((_textSearchRequested || HasTextSearchFilter) && _geospatialFilters.Count > 0)
+        {
+            throw TextSearchWithGeospatialFilterException.Create(_ckTypeGraph.CkTypeId.ToString());
         }
     }
 
@@ -793,38 +844,48 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    ///     A geospatial filter or a text search, never both (<see cref="RefuseTextSearchWithGeospatialFilter" />): each
+    ///     must be the first stage. The text search sorts by text score; the caller's sort follows in
+    ///     <see cref="AddPostStagesToPipeline" />.
+    /// </remarks>
     protected override void AddPreStagesToPipelines(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
 
-        base.AddPostStagesToPipeline(pipelineStageDefinitions);
+        base.AddPreStagesToPipelines(pipelineStageDefinitions);
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    ///     The geospatial stages only: they filter (and must come first). <see cref="AddPreStagesToPipelines" />
-    ///     adds the sort as well, which a count does not need; it adds no text-search stage, so neither does this.
-    /// </remarks>
+    /// <remarks>The geospatial stages or the text-search <c>$match</c>: they filter (and must come first).</remarks>
     protected override void AddCountPreStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
+
+        base.AddCountPreStagesToPipeline(pipelineStageDefinitions);
     }
 
     /// <inheritdoc />
     /// <remarks>
-    ///     The geospatial stages only (AB#8896): the sort of <see cref="AddPreStagesToPipelines" /> is repeated by
-    ///     <see cref="AddPostStagesToPipeline" /> after the association stages, and the last sort alone decides the
-    ///     order. Without the first one the page pipeline sorts once, right before <c>$skip</c>/<c>$limit</c>, and
-    ///     never sorts the whole matching set ahead of the association lookups.
+    ///     The geospatial stages or the text-search <c>$match</c>. The sort by text score only without a caller sort:
+    ///     with one, the page sorts once by the caller's keys, right before <c>$skip</c>/<c>$limit</c>.
     /// </remarks>
     protected override void AddPagePreStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
+
+        AddTextSearchStages(pipelineStageDefinitions, orderByScore: !HasSortDefinitions);
     }
 
     /// <inheritdoc />
-    /// <remarks>A <c>$geoNear</c> returns the entities nearest first (AB#8960: an unsorted page keeps that order).</remarks>
-    protected override bool PreStagesDefineOrder => _geospatialFilters.Count > 0;
+    /// <remarks>
+    ///     A <c>$geoNear</c> returns the entities nearest first, a text search best match first: an unsorted page keeps
+    ///     that order.
+    /// </remarks>
+    protected override bool PreStagesDefineOrder => _geospatialFilters.Count > 0 || base.PreStagesDefineOrder;
+
+    protected override OctoObjectId? GetRtIdOf(TEntity entity) => entity.RtId;
 
     protected override void AddPostStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
