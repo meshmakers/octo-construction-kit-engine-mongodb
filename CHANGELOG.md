@@ -8,6 +8,25 @@
   naming a parent that is not registered refuses the restore before anything is dropped; a failed attach under the
   parent writes no registry row and names the parent. Top-level tenants and restores into a new tenant id are
   unchanged (system tenant). No CK model change.
+
+- AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
+  The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
+  publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds
+  them compiled against System-2.11.0 with 3.5.71, so the restore answered `RESTORE_SYSTEM_MODEL_REFUSED`
+  (`content_differs`). The stamp is now left out of the exact comparison and validated instead
+  (`RestoreSystemModelEngineStamp`): it must be exactly the compiler's stamp for the restored closure (the highest of the
+  published stamp, or the model's own derived requirement when it is published without one, and the catalog stamps of
+  the closure entries) and satisfied by the running engine; a higher, lower,
+  removed or unparsable stamp and a restamp next to any other change stay `content_differs`.
+- AB#10552 Fix: tenant extension values of extensible enums (added with `CustomizeCkEnumAsync`) were lost on every CK
+  model version change. `PreserveExtensibleEnumValues` of `DatabaseCkModelRepository` matched the installed enum rows by
+  the versioned enum id (`CkId` equality includes the model version), so only a re-import of the same version matched;
+  on an upgrade or downgrade the values were not carried over and `DeletePreviousVersion` deleted the old rows with them.
+  The rows are now matched by the version-less enum id (element name and element version within the model name). As on
+  the same-version path, an extension value wins over a value the new model version defines with the same key, the key is
+  stored once and the override is audited once. Values already lost by earlier version changes are not restored. An enum
+  whose element version changes (`Shade-1` to `Shade-2`) is a different enum and keeps no values.
+
 - AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
   `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
   before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached

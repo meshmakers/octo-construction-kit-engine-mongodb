@@ -168,11 +168,15 @@ three assignment sites, using `Test/OwnershipEntity`, `Test/OwnershipOverrideEnt
 
 `DatabaseCkModelRepository.PreserveExtensibleEnumValues` runs inside `ExecuteImport`
 **before** `DeletePreviousVersion` so custom enum extensions (`CkEnumValue.IsExtension == true`)
-survive a model upgrade:
+survive every import of the model: a re-import of the same version and every version change
+(upgrade or downgrade):
 
-1. Load all `CkEnum` rows for the current model where `IsExtensible == true`.
+1. Load all `CkEnum` rows of the model name (any installed version) where `IsExtensible == true`.
 2. For each extensible enum in the new compiled model, copy back every preserved extension
-   value.
+   value of the installed enum with the same version-less id (enum name and element version,
+   e.g. `Shade-1`; the model version is ignored). An enum whose element version changes
+   (`Shade-1` to `Shade-2`) is a different enum and gets no values. Should rows of several
+   versions exist, the row of the imported version comes first and each key is taken once.
 3. If a preserved extension value's `Key` collides with a CK-defined value, the extension
    value wins (CK-defined value is removed first). The collision is reported via
    `ICkModelImportAuditTrail.RecordExtensibleEnumValueOverrideAsync`. The default audit-trail
@@ -571,6 +575,40 @@ the dump's own System satisfies the declared ranges - that is the same question 
 answers it when the model loads (a model whose range is not satisfied becomes `ResolveFailed`, which removes its types
 and grants no write).
 
+**Compiler-stamped `minEngineVersion`.** The compiler stamps `minEngineVersion` from the closure it resolved:
+the highest of the model's own requirement and the `minEngineVersion` of every resolved dependency (`CatalogModelResolver`,
+`CkEngineVersion.Max`). System-2.11.0 restricts writers and carries 3.5.71, so the same System.UI-2.12.0 and
+System.Files-1.1.0 that the catalog publishes with 3.5.1 (first publish, compiled against System-2.8.0 / System-2.5.0) are
+embedded by platform-services with 3.5.71, and every genuine dump of a tenant it set up was refused (`content_differs`).
+The publish gate already ignores the stamp (`CkPublishEquivalence.NormalizeCompilerStampedMetadata`). The restore check
+leaves it out of the exact comparison too (`CkCompiledModelCanonicalizer.MinEngineVersionPath`) and validates it instead
+(`RestoreSystemModelEngineStamp`): a restored stamp that differs from the catalog's, and any stamp next to a moved
+closure (keeping the catalog's 3.5.1 next to System-2.11.0 is a stamp below the compiler's), is accepted only when
+
+- it is exactly the value the compiler writes for the restored closure, `Max(published stamp, stamp of every restored
+  closure entry as the catalog publishes it, or its derived requirement when it carries none)` - the published stamp is
+  the floor because it already holds the model's own requirement (`3.5.71 = Max(3.5.1, System-2.11.0: 3.5.71)`); a
+  model the catalog publishes without a stamp counts with its own derived requirement
+  (`CkEngineVersion.GetRequiredMinEngineVersion`), so its own requirement is never left out;
+- the running engine satisfies it (`CkEngineVersion.IsSatisfiedBy`);
+- every entry of the restored closure is published (a moved unpublished entry is refused as `dependency_unpublished`
+  before the stamp is looked at; any other unpublished entry makes the stamp unverifiable and counts as another content).
+
+A stamp above that value (fabricated), below it, removed or unparsable (an older engine would load a model whose
+dependencies need a newer one), one the running engine does not satisfy, and a restamp next to any other change are
+`content_differs`, and so is a published or closure stamp the check cannot parse (the expected value cannot be
+computed). The same validation applies to the platform's version a genuine older model is raised to.
+Known limit (fails closed): the expected value is the compiler's stamp only while the published stamp holds no more
+than the model's own requirement and what the restored closure brings in. When a model version was first published
+against a newer dependency than the service builds it with, the published stamp is higher than the compiler's stamp
+for the restored closure, and genuine dumps are refused. A published stamp below the model's own current requirement
+(an older first publish) is refused the same way. Dropping the published floor would accept stamps that are too low.
+Known limit (fails closed, a false refusal, never an acceptance): the compiler also raises the stamp to 3.5.90 when a
+type of the model gets a multi-valued owner attribute from a base type of another model
+(`CkEngineVersion.MultiValuedOwnerMinEngineVersion`); the check does not resolve the model graph, so a genuine service
+build whose closure brings that in would be refused. No model of the local catalog carries that stamp (checked
+2026-12-07).
+
 Which catalog the check reads: `ICatalogService` asks the catalogs by `Order` (embedded models of the host, then the
 local file system catalog, then the private GitHub catalog). The bot host binds no catalog options, so its local catalog
 is the default `~/.octo/local-catalog`, which holds no System models on a shared environment: there the reference is the
@@ -625,8 +663,9 @@ Consequence: a dump that holds an unpublished System version (e.g. from a dev la
 is not in the catalog, and a restore needs the catalog to be reachable.
 
 Tests: `RestoreSystemModelDeciderTests`, `RestoreSystemModelContentTests`, `RestoreSystemModelClosureTests`,
-`RestoringTenantScopeTests` (unit), `RestoreSystemModelCheckTests` (the closure cases of AB#10061 with the published
-System.UI, System.Notification and System.Files files under `testData/publishedSystemModels`), `PublishedSystemModelRoundTripTests` (MongoDB, mongodump/mongorestore). The staged flow is covered with failure injection (`RestoreSystemModelFixture.Faults`, `TestSystemIdentityCatalog.UnreachableAfter`): a
+`RestoreSystemModelEngineStampTests`, `RestoringTenantScopeTests` (unit), `RestoreSystemModelCheckTests` (the closure
+cases and the compiler-stamp cases with the published System.UI, System.Notification and System.Files
+files under `testData/publishedSystemModels`, installed with the closure and stamp of a service build), `PublishedSystemModelRoundTripTests` (MongoDB, mongodump/mongorestore). The staged flow is covered with failure injection (`RestoreSystemModelFixture.Faults`, `TestSystemIdentityCatalog.UnreachableAfter`): a
 migration that throws or reports a failure, a catalog that goes away after 0, 1, 2, ... reads, a manipulated dump and a
 genuine older dump over an existing tenant and a pre-filled other target, each asserting the existing tenant, the
 staging database and its user; and a failed attach of a restore into a new tenant, asserting the user the raise created.

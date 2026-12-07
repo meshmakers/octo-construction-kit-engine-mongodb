@@ -56,9 +56,11 @@ public class RestoreSystemModelClosureTests
     {
         var result = Compare(Model([entry]), Model(["System-2.8.0"]));
 
-        Assert.Equal(RestoreSystemModelContentMatch.ClosureMoved, result.Match);
+        Assert.Equal(RestoreSystemModelContentMatch.CompilerStamped, result.Match);
         Assert.Equal([new CkModelId(entry)], result.MovedClosureEntries);
-        Assert.True(RestoreSystemModelGuard.IsSameContent(Model([entry]), Model(["System-2.8.0"])));
+        Assert.True(result.IsGenuineContent);
+        // A moved closure needs the catalog to validate the stamp, which IsSameContent cannot read.
+        Assert.False(RestoreSystemModelGuard.IsSameContent(Model([entry]), Model(["System-2.8.0"])));
     }
 
     [Theory]
@@ -78,7 +80,7 @@ public class RestoreSystemModelClosureTests
 
         Assert.Equal(RestoreSystemModelContentMatch.Differs,
             Compare(Model(["System-2.6.0"], floor: "2.7.0"), published).Match);
-        Assert.Equal(RestoreSystemModelContentMatch.ClosureMoved,
+        Assert.Equal(RestoreSystemModelContentMatch.CompilerStamped,
             Compare(Model(["System-2.7.0"], floor: "2.7.0"), published).Match);
     }
 
@@ -126,7 +128,7 @@ public class RestoreSystemModelClosureTests
     {
         var published = Model(["System-2.8.0", "System.Bot-3.9.0"]);
 
-        Assert.Equal(RestoreSystemModelContentMatch.ClosureMoved,
+        Assert.Equal(RestoreSystemModelContentMatch.CompilerStamped,
             Compare(Model(["System-2.8.0", "System.Bot-3.4.0"]), published).Match);
         Assert.Equal(RestoreSystemModelContentMatch.Differs,
             Compare(Model(["System-2.8.0", "System.Bot-4.0.0"]), published).Match);
