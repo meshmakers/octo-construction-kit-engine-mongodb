@@ -5,8 +5,9 @@
 - AB#9630 Fix: a restore over an existing child tenant keeps the tenant's parent. `RestoreTenantAsync` reads the
   parent from the tenant's platform registry row before the drop and attaches the restored database under that parent
   (platform row and the parent's own child row in one transaction) instead of under the system tenant. A platform row
-  naming a parent that is not registered refuses the restore before anything is dropped; a failed attach under the
-  parent writes no registry row and names the parent. Top-level tenants and restores into a new tenant id are
+  naming a parent that is not registered refuses the restore before anything is dropped; a failure after the drop
+  (mongorestore, re-claim, attach) writes no registry row and its error names the parent (a new restore or an attach
+  would make the tenant a system child). Top-level tenants and restores into a new tenant id are
   unchanged (system tenant). No CK model change.
 
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.

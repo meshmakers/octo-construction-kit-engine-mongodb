@@ -1,9 +1,11 @@
 using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Services;
 
 using Microsoft.Extensions.Options;
 
@@ -448,5 +450,41 @@ public class RestoreKeepsParentTests(SystemFixture systemFixture)
             await DropTenantQuietlyAsync(SystemContext, parentId);
             DeleteQuietly(archive);
         }
+    }
+
+    /// <summary>
+    ///     Abuse case 4, any failure after the drop (mongorestore, re-claim, attach): no registry row of the tenant is
+    ///     left, so the error names the parent the tenant had and says that a new restore or an attach does not put it
+    ///     back there. Once, also when the error already carries the note.
+    /// </summary>
+    [Fact]
+    public void NameTheLostParent_AFailureAfterTheDrop_NamesTheParentOnce()
+    {
+        var failure = CommandResult.Failure("mongorestore timed out");
+
+        TenantBackupService.NameTheLostParent(failure, "child1", "parent1");
+        TenantBackupService.NameTheLostParent(failure, "child1", "parent1");
+
+        Assert.StartsWith("mongorestore timed out ", failure.Error, StringComparison.Ordinal);
+        Assert.Contains("it was a child of 'parent1'", failure.Error, StringComparison.Ordinal);
+        Assert.Contains("puts it under the system tenant, not under 'parent1'", failure.Error,
+            StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(failure.Error, "it was a child of"));
+    }
+
+    /// <summary>
+    ///     A failure before the drop (no parent dropped from) and a successful restore keep their result unchanged.
+    /// </summary>
+    [Fact]
+    public void NameTheLostParent_NoDropOrSuccess_LeavesTheResultAlone()
+    {
+        var beforeTheDrop = CommandResult.Failure("refused before the drop");
+        var succeeded = new CommandResult { Success = true };
+
+        TenantBackupService.NameTheLostParent(beforeTheDrop, "child1", null);
+        TenantBackupService.NameTheLostParent(succeeded, "child1", "parent1");
+
+        Assert.Equal("refused before the drop", beforeTheDrop.Error);
+        Assert.Equal(string.Empty, succeeded.Error);
     }
 }
