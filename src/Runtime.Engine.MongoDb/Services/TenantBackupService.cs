@@ -419,6 +419,23 @@ internal class TenantBackupService(
         StrongBox<string?> deleteNotificationWarning, TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         var existingTenantContext = await systemContext.TryFindTenantContextAsync(tenantId);
+
+        // AB#9630: a restore over an existing tenant keeps the tenant's position in the tenant tree. Its parent is read
+        // here, from the platform registry only (never from the archive or the caller) and before anything is dropped;
+        // a parent that is not registered refuses the restore while the existing tenant is still intact.
+        string? parentToKeep = null;
+        if (existingTenantContext != null && dropExistingTenant && systemContext is TenantContext parentLookupContext)
+        {
+            var (parentTenantId, parentRefusal) = await parentLookupContext.GetParentToKeepForRestoreAsync(tenantId);
+            if (parentRefusal != null)
+            {
+                logger.LogError("Restore of tenant '{TenantId}' refused: {Message}", tenantId, parentRefusal);
+                return CommandResult.Failure(parentRefusal);
+            }
+
+            parentToKeep = parentTenantId;
+        }
+
         StagedRestore? staged = null;
         try
         {
@@ -465,7 +482,7 @@ internal class TenantBackupService(
 
             return await RestoreIntoTargetAsync(tenantId, databaseName, archivePath, effectiveSourceDatabaseName,
                 detectedDatabases, dropExistingTenant, attachTenant, overrideForeignOwnership, claim,
-                deleteNotificationWarning, existingTenantContext, staged, timeout, cancellationToken);
+                deleteNotificationWarning, existingTenantContext, staged, parentToKeep, timeout, cancellationToken);
         }
         finally
         {
@@ -481,7 +498,7 @@ internal class TenantBackupService(
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
         bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
         StrongBox<string?> deleteNotificationWarning, ITenantContext? existingTenantContext, StagedRestore? staged,
-        TimeSpan? timeout, CancellationToken? cancellationToken)
+        string? parentToKeep, TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         // Check if tenant exists and optionally drop it
         if (existingTenantContext != null)
@@ -629,7 +646,29 @@ internal class TenantBackupService(
                 using var session = await systemContext.GetAdminSessionAsync();
                 using var notification = TenantNotificationScope.Begin(session);
                 session.StartTransaction();
-                await systemContext.AttachChildTenantAsync(session, databaseName, tenantId);
+                if (parentToKeep != null && systemContext is TenantContext attachContext)
+                {
+                    // AB#9630: back under the parent the tenant had before the drop - the platform row names it and the
+                    // parent's registry gets its child row, in this one transaction. A failure throws before the commit,
+                    // so no registry row of the tenant is left behind, and its message names the parent.
+                    try
+                    {
+                        await attachContext.AttachRestoredChildTenantAsync(session, databaseName, tenantId,
+                            parentToKeep);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            $"Tenant '{tenantId}' was restored into database '{databaseName}' but could not be " +
+                            $"attached under its parent '{parentToKeep}': {ex.Message} No registry row was written; " +
+                            "the database stays unattached.", ex);
+                    }
+                }
+                else
+                {
+                    await systemContext.AttachChildTenantAsync(session, databaseName, tenantId);
+                }
+
                 await session.CommitTransactionAsync();
                 attached = true;
 
