@@ -49,12 +49,6 @@ public class TenantContext : ITenantContext
     /// <summary>A tenant id travels in URL route segments, so keep it to an unambiguous ASCII subset.</summary>
     private const int MaxTenantIdLength = 64;
 
-    /// <summary>MongoDB rejects database names longer than 63 bytes (64 on Windows hosts).</summary>
-    private const int MaxDatabaseNameLength = 63;
-
-    /// <summary>Characters MongoDB does not accept in a database name.</summary>
-    private static readonly char[] InvalidDatabaseNameCharacters = ['/', '\\', '.', ' ', '"', '$', '*', '<', '>', ':', '|', '?'];
-
     /// <summary>Databases MongoDB owns. They must never be adopted as a tenant database.</summary>
     private static readonly HashSet<string> ReservedDatabaseNames =
         new(StringComparer.OrdinalIgnoreCase) { "admin", "local", "config" };
@@ -854,6 +848,20 @@ public class TenantContext : ITenantContext
 
         Guid correlationId = Guid.NewGuid();
 
+        // AB#10583: an attach turns an existing database into a registered child of this tenant, which may then
+        // resolve, clear and delete it. Nothing proves that a tenant other than the system tenant was that database's
+        // last parent (the detach removes the ownership marker and both registry rows), so a tenant administrator
+        // could otherwise adopt any database no tenant claims - a detached tenant or one that lost its platform row -
+        // and drop it. Attaching an existing database is therefore an operator action of the system tenant. Checked
+        // before the namespace gate and answered with the same generic conflict, so it reveals nothing about the
+        // database.
+        if (!IsSystemTenant)
+        {
+            throw RejectDatabaseName(normalizedTenantId, normalizedDatabaseName, correlationId,
+                $"only the system tenant attaches an existing database; tenant '{TenantId}' cannot prove it was the " +
+                "database's last parent (AB#10583)");
+        }
+
         // Attach shares both namespaces with create, so it goes through the same gate: it must not be
         // able to claim the system tenant id, the system database, or a database that another tenant
         // is already registered against (AB#4763). The gate also rejects a database owned by another
@@ -911,20 +919,8 @@ public class TenantContext : ITenantContext
 
             claimedByThisCall = transactionSession == null && !hadOwnMarkerBefore;
 
-            // Add the new tenant as child tenant of the current one
-            if (TenantId != _systemConfiguration.Value.SystemTenantId.NormalizeString())
-            {
-                // Normalized, like the system-registry record below: every lookup normalizes, so a
-                // mixed-case attach used to write a record its own reads could never find.
-                var octoTenant = new RtTenant
-                {
-                    TenantId = normalizedTenantId, DatabaseName = normalizedDatabaseName
-                };
-
-                var tenantRepository = GetTenantRepositoryAsAdmin();
-                await tenantRepository.InsertOneRtEntityAsync(adminSession, octoTenant);
-            }
-
+            // Only the system tenant attaches (AB#10583, above), and its own registry IS the platform registry, so
+            // the one row below is both: no separate parent-local row.
             await _adminRepositoryClient.CreateUser(_systemConfiguration.Value.AuthenticationDatabaseName,
                 normalizedDatabaseName, string.Format(_systemConfiguration.Value.DatabaseUser, normalizedDatabaseName),
                 _systemConfiguration.Value.DatabaseUserPassword);
@@ -1301,6 +1297,10 @@ public class TenantContext : ITenantContext
             throw TenantException.TenantDoesNotExist(tenantId);
         }
 
+        // Before the update notification: the drop below re-checks, but no event may go out for a row the platform
+        // registry does not confirm.
+        await EnsureLiveChildRowAsync(adminSession, octoTenant, "clear");
+
         Guid correlationId = Guid.NewGuid();
 
         try
@@ -1632,7 +1632,7 @@ public class TenantContext : ITenantContext
         ArgumentValidation.ValidateString(nameof(tenantId), tenantId);
 
         var localRow = await GetRtTenantAsync(adminSession, tenantId);
-        if (localRow == null || await IsLiveChildRowAsync(adminSession, localRow))
+        if (localRow == null || await MayBeLiveChildRowAsync(adminSession, localRow))
         {
             return false;
         }
@@ -1651,14 +1651,59 @@ public class TenantContext : ITenantContext
     }
 
     /// <summary>
-    ///     Whether a row of THIS tenant's registry names a live child (AB#6759): the platform registry holds the same
-    ///     tenant id with the same database and names this tenant as the parent (or no parent, for rows written
-    ///     before the field existed) — or holds no row for the id while the database exists and is registered to
-    ///     nobody (a lost registry row, AB#6941). In the system tenant the row IS the platform registry row.
+    ///     Whether a row of THIS tenant's registry names a child the platform registry confirms: the system tenant's
+    ///     registry holds the same tenant id with the same database and names this tenant as the parent. The local
+    ///     row is only an index and is never trusted on its own: a tenant administrator could write it (before the
+    ///     System model closed the type), and it would point this context at any database of the server. A platform
+    ///     row without a parent id (written before the field existed) and a database registered to nobody are
+    ///     not confirmed; the registry reconcile restores lost rows and backfills the parent id of a legacy row only
+    ///     to the system tenant, and only when no other registry claims the row. In the system tenant
+    ///     the row IS the platform registry row.
     /// </summary>
-    private async Task<bool> IsLiveChildRowAsync(IOctoAdminSession adminSession, RtTenant localRow)
+    private async Task<bool> IsRegisteredChildRowAsync(IOctoAdminSession adminSession, RtTenant localRow)
     {
-        if (TenantId == _systemConfiguration.Value.SystemTenantId.NormalizeString())
+        if (IsSystemTenant)
+        {
+            return true;
+        }
+
+        // Every platform row of the id counts (as in FilterRegisteredChildRowsAsync): with duplicate rows, an
+        // arbitrary first one must not decide differently for the listing and for resolve or delete.
+        var systemTenantRepository = GetSystemTenantRepositoryAsAdmin();
+        var queryOptions = RtEntityQueryOptions.Create()
+            .FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals, localRow.TenantId.NormalizeString());
+        var systemRows = await ReadRegistryAsync(() =>
+            systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
+        return systemRows.Items.Any(systemRow =>
+            IsRegisteredChildOfThisTenant(systemRow, localRow.TenantId, localRow.DatabaseName));
+    }
+
+    /// <summary>
+    ///     True when <paramref name="systemRow" /> (a row of the platform registry) names exactly this tenant id and
+    ///     database and this tenant as the parent.
+    /// </summary>
+    private bool IsRegisteredChildOfThisTenant(RtTenant? systemRow, string tenantId, string databaseName) =>
+        systemRow != null
+        && string.Equals(systemRow.TenantId.NormalizeString(), tenantId.NormalizeString(), StringComparison.Ordinal)
+        && string.Equals(NormalizeDatabaseName(systemRow.DatabaseName), NormalizeDatabaseName(databaseName),
+            StringComparison.Ordinal)
+        && !string.IsNullOrWhiteSpace(systemRow.ParentTenantId)
+        && string.Equals(systemRow.ParentTenantId.NormalizeString(), TenantId.NormalizeString(), StringComparison.Ordinal);
+
+    /// <summary>True for the context of the system tenant, whose registry is the platform registry.</summary>
+    private bool IsSystemTenant =>
+        TenantId.NormalizeString() == _systemConfiguration.Value.SystemTenantId.NormalizeString();
+
+    /// <summary>
+    ///     The lenient counterpart of <see cref="IsRegisteredChildRowAsync" />, used ONLY to decide whether a local
+    ///     row may be removed as stale (which removes nothing but that row): a confirmed child, a platform row without
+    ///     a parent id, or a tenant that lost its platform row (its database exists and no tenant is registered on
+    ///     it) keep their row, because the registry reconcile needs it to restore the platform row. Never use it to
+    ///     resolve, detach, clear or drop a tenant.
+    /// </summary>
+    private async Task<bool> MayBeLiveChildRowAsync(IOctoAdminSession adminSession, RtTenant localRow)
+    {
+        if (IsSystemTenant)
         {
             return true;
         }
@@ -1666,9 +1711,6 @@ public class TenantContext : ITenantContext
         var systemRow = await GetRtSystemTenantAsync(adminSession, localRow.TenantId);
         if (systemRow == null)
         {
-            // A tenant that only lost its platform registry row (AB#6941; ReconcileTenantRegistryAsync restores it)
-            // is still live: its database exists and no other tenant is registered on it. Without the database, or
-            // with the database registered to somebody else, the row is a leftover.
             var databaseName = NormalizeDatabaseName(localRow.DatabaseName);
             return await GetRtSystemTenantByDatabaseNameAsync(adminSession, databaseName) == null
                    && await IsDatabaseExistingAsync(databaseName);
@@ -1676,7 +1718,7 @@ public class TenantContext : ITenantContext
 
         return string.Equals(NormalizeDatabaseName(systemRow.DatabaseName),
                    NormalizeDatabaseName(localRow.DatabaseName), StringComparison.Ordinal)
-               && (systemRow.ParentTenantId == null ||
+               && (string.IsNullOrWhiteSpace(systemRow.ParentTenantId) ||
                    string.Equals(systemRow.ParentTenantId, TenantId, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -1700,17 +1742,22 @@ public class TenantContext : ITenantContext
             TenantRegistryFilter(tenantId, normalizedDatabaseName), DeleteOptions.Erase);
     }
 
-    /// <summary>Throws "tenant does not exist" for a stale row, before anything with a side effect (AB#6759).</summary>
+    /// <summary>
+    ///     Throws "tenant does not exist" for a row the platform registry does not confirm, before anything with a
+    ///     side effect.
+    /// </summary>
     private async Task EnsureLiveChildRowAsync(IOctoAdminSession adminSession, RtTenant localRow, string operation)
     {
-        if (await IsLiveChildRowAsync(adminSession, localRow))
+        if (await IsRegisteredChildRowAsync(adminSession, localRow))
         {
             return;
         }
 
         _logger.LogWarning(
-            "Refused to {Operation} tenant '{TenantId}' from '{ParentTenantId}': the registry row (database " +
-            "'{DatabaseName}') is stale, the tenant is not registered as its child (AB#6759)",
+            "Refused to {Operation} tenant '{TenantId}' from '{ParentTenantId}': the platform registry does not " +
+            "register database '{DatabaseName}' under this id as its child (a stale or forged row, a lost registry " +
+            "row or a legacy row without a parent id; the registry reconcile restores a lost row and gives an " +
+            "unclaimed legacy row the system tenant as parent, a claimed one stays a conflict)",
             operation, localRow.TenantId, TenantId, localRow.DatabaseName);
         throw TenantException.TenantDoesNotExist(localRow.TenantId);
     }
@@ -1776,6 +1823,20 @@ public class TenantContext : ITenantContext
 
         foreach (var owner in owners)
         {
+            // A platform row whose database name MongoDB refuses is never opened (AB#10583: opening one made mongod
+            // abort the open transactions of other sessions). Skipped like a registry that cannot be read.
+            // A row edited by hand may have no database name at all: it counts as empty (invalid) and is skipped.
+            var ownerDatabaseName = owner.DatabaseName ?? string.Empty;
+            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(ownerDatabaseName),
+                    out var invalidNameReason))
+            {
+                _logger.LogWarning(
+                    "Could not check the registry of tenant '{OwnerTenantId}' for stale entries of '{TenantId}': " +
+                    "{InvalidDatabaseNameReason}: {Reason} (AB#6759, AB#10583)",
+                    owner.TenantId, normalizedTenantId, SystemContext.InvalidDatabaseNameReason, invalidNameReason);
+                continue;
+            }
+
             using var session = await GetAdminSessionAsync();
             session.StartTransaction();
 
@@ -1784,7 +1845,7 @@ public class TenantContext : ITenantContext
             try
             {
                 repository = GetTenantRepositoryAsAdmin(owner.TenantId.NormalizeString(),
-                    NormalizeDatabaseName(owner.DatabaseName));
+                    NormalizeDatabaseName(ownerDatabaseName));
                 rows = await GetRegistryRowsAsync(session, repository, normalizedTenantId);
             }
             catch (Exception ex)
@@ -1869,8 +1930,10 @@ public class TenantContext : ITenantContext
     {
         ArgumentValidation.ValidateString(nameof(tenantId), tenantId);
 
+        // A child only when the platform registry confirms the local row: callers decide on this answer whether
+        // they may touch the tenant's lifecycle record, capabilities or database.
         var octoTenant = await GetRtTenantAsync(adminSession, tenantId);
-        return octoTenant != null;
+        return octoTenant != null && await IsRegisteredChildRowAsync(adminSession, octoTenant);
     }
 
     /// <summary>
@@ -2244,6 +2307,21 @@ public class TenantContext : ITenantContext
     private TenantOwnershipStore GetTenantOwnershipStore() =>
         _serviceProvider.GetRequiredService<TenantOwnershipStore>();
 
+    /// <summary>
+    ///     True when the ownership marker of <paramref name="normalizedDatabaseName" /> names this installation and
+    ///     <paramref name="normalizedTenantId" />: the database itself says whose it is. An unmarked database and a
+    ///     marker of another instance or another tenant id answer false.
+    /// </summary>
+    private protected async Task<bool> IsDatabaseMarkedForTenantAsync(string normalizedDatabaseName,
+        string normalizedTenantId)
+    {
+        var marker = await GetTenantOwnershipStore().GetAsync(normalizedDatabaseName);
+        return marker != null
+               && string.Equals(marker.OwnerSystemDatabaseName, OwnerInstanceIdentity, StringComparison.Ordinal)
+               && string.Equals(marker.TenantId.NormalizeString(), normalizedTenantId.NormalizeString(),
+                   StringComparison.Ordinal);
+    }
+
     private Exception RejectTenantId(string normalizedTenantId, string normalizedDatabaseName, Guid correlationId,
         string reason)
     {
@@ -2309,15 +2387,13 @@ public class TenantContext : ITenantContext
     {
         // MongoDB measures its limit in BYTES, so a name of multi-byte characters can pass a character
         // count and still be rejected at the first write - inside the create path, i.e. on exactly the
-        // code path AB#4762 was about.
-        var byteLength = System.Text.Encoding.UTF8.GetByteCount(normalizedDatabaseName);
-
-        if (byteLength > MaxDatabaseNameLength ||
-            normalizedDatabaseName.Any(c => InvalidDatabaseNameCharacters.Contains(c) || char.IsControl(c)))
+        // code path AB#4762 was about. The rules check bytes (MongoDatabaseNameRules).
+        if (!MongoDatabaseNameRules.TryValidate(normalizedDatabaseName, out _))
         {
             throw new ArgumentException(
-                $"Database name '{normalizedDatabaseName}' is invalid. Use at most {MaxDatabaseNameLength} " +
-                $"bytes and none of {new string(InvalidDatabaseNameCharacters)}.",
+                $"Database name '{normalizedDatabaseName}' is invalid. Use at most " +
+                $"{MongoDatabaseNameRules.MaxByteLength} bytes and none of " +
+                $"{new string(MongoDatabaseNameRules.InvalidCharacters.Where(c => c != '\0').ToArray())}.",
                 nameof(normalizedDatabaseName));
         }
     }
@@ -2337,11 +2413,64 @@ public class TenantContext : ITenantContext
             .FieldEquals(nameof(RtTenant.ParentTenantId), TenantId)
             .FieldEquals(nameof(RtTenant.ParentTenantId), null);
 
+        if (!IsSystemTenant)
+        {
+            // Outside the system tenant the local rows are only an index: list just the children the platform
+            // registry confirms, so a forged row neither shows up nor leads a caller into another tenant. The
+            // registry is small, so it is filtered and paged in memory.
+            var localRows = await ReadRegistryAsync(() =>
+                tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions));
+            var confirmed = await FilterRegisteredChildRowsAsync(adminSession, localRows.Items);
+            var page = confirmed.Skip(skip ?? 0);
+            if (take != null)
+            {
+                page = page.Take(take.Value);
+            }
+
+            return new ResultSet<OctoTenant>(
+                page.Select(d => new OctoTenant(d.TenantId, d.DatabaseName, d.ParentTenantId)).ToList(),
+                confirmed.Count, null, null);
+        }
+
         var result = await ReadRegistryAsync(() =>
             tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, queryOptions, skip, take));
         return new ResultSet<OctoTenant>(
             result.Items.Select(d => new OctoTenant(d.TenantId, d.DatabaseName, d.ParentTenantId)),
             result.TotalCount, null, null);
+    }
+
+    /// <summary>
+    ///     The rows of <paramref name="localRows" /> (this tenant's own registry) that the platform registry confirms as
+    ///     children of this tenant: same id, same database, this tenant as the parent. One read of the platform
+    ///     registry for all of them.
+    /// </summary>
+    private async Task<IReadOnlyList<RtTenant>> FilterRegisteredChildRowsAsync(IOctoAdminSession adminSession,
+        IEnumerable<RtTenant> localRows)
+    {
+        var platformRows = await ReadRegistryAsync(() => GetSystemTenantRepositoryAsAdmin()
+            .GetRtEntitiesByTypeAsync<RtTenant>(adminSession, RtEntityQueryOptions.Create()));
+        var platformById = platformRows.Items
+            .GroupBy(r => r.TenantId.NormalizeString())
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var confirmed = new List<RtTenant>();
+        foreach (var row in localRows)
+        {
+            if (platformById.TryGetValue(row.TenantId.NormalizeString(), out var candidates) &&
+                candidates.Any(c => IsRegisteredChildOfThisTenant(c, row.TenantId, row.DatabaseName)))
+            {
+                confirmed.Add(row);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Left child entry '{TenantId}' (database '{DatabaseName}') of tenant '{ParentTenantId}' out of the " +
+                    "listing: the platform registry does not register it as this tenant's child", row.TenantId,
+                    row.DatabaseName, TenantId);
+            }
+        }
+
+        return confirmed;
     }
 
     public async Task<IResultSet<OctoTenant>> GetDirectChildTenantsAsync(IOctoAdminSession adminSession)
@@ -2361,9 +2490,16 @@ public class TenantContext : ITenantContext
 
         var result = await ReadRegistryAsync(() =>
             tenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession, RtEntityQueryOptions.Create()));
-        var directChildren = result.Items
+        IEnumerable<RtTenant> rows = result.Items
             .Where(d => d.ParentTenantId == null ||
-                        string.Equals(d.ParentTenantId, TenantId, StringComparison.OrdinalIgnoreCase))
+                        string.Equals(d.ParentTenantId, TenantId, StringComparison.OrdinalIgnoreCase));
+        if (!IsSystemTenant)
+        {
+            // Outside the system tenant only the children the platform registry confirms (see GetChildTenantsAsync).
+            rows = await FilterRegisteredChildRowsAsync(adminSession, rows);
+        }
+
+        var directChildren = rows
             .Select(d => new OctoTenant(d.TenantId, d.DatabaseName, TenantId))
             .ToList();
 
@@ -2388,7 +2524,7 @@ public class TenantContext : ITenantContext
         var normalizedTenantId = tenantId.NormalizeString();
 
         var rtSystemTenant = await GetRtTenantAsync(adminSession, normalizedTenantId);
-        if (rtSystemTenant == null)
+        if (rtSystemTenant == null || !await IsRegisteredChildRowAsync(adminSession, rtSystemTenant))
         {
             return null;
         }
@@ -2487,6 +2623,17 @@ public class TenantContext : ITenantContext
         var registryRecord = await GetRtTenantAsync(adminSession, tenantId.NormalizeString());
         if (registryRecord == null)
         {
+            return null;
+        }
+
+        // The local row names the database the child context opens with the admin client, and the steps below write
+        // into it (System model import, ownership stamp). Only a row the platform registry confirms is followed.
+        if (!await IsRegisteredChildRowAsync(adminSession, registryRecord))
+        {
+            _logger.LogWarning(
+                "Did not resolve child tenant '{TenantId}' of '{ParentTenantId}': the platform registry does not " +
+                "register database '{DatabaseName}' under this id as its child", registryRecord.TenantId, TenantId,
+                registryRecord.DatabaseName);
             return null;
         }
 

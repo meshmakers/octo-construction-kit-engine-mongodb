@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 
 /// <summary>
@@ -10,4 +13,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 ///     roughly a dozen other test classes depend on. A separate fixture means a separate MongoDB
 ///     container, so the blast radius stays inside this collection.
 /// </remarks>
-public class TenantNamespaceFixture : SystemFixture;
+public class TenantNamespaceFixture : SystemFixture
+{
+    public TenantNamespaceFixture()
+    {
+        Services.AddSingleton<ILoggerProvider>(Logs);
+    }
+
+    /// <summary>The log messages of the engine, for tests that assert on a warning (AB#10583).</summary>
+    public CapturingLoggerProvider Logs { get; } = new();
+}

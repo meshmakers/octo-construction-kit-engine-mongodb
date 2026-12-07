@@ -284,12 +284,13 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task TenantsCreatedAndAttachedBelowANonSystemParent_AreInTheSystemRegistryWithTheirParent()
+    public async Task TenantsCreatedBelowANonSystemParent_AreInTheSystemRegistryWithTheirParent_AndAReattachGoesThroughTheSystemTenant()
     {
         // AB#6941: ISystemContext.GetAllTenantsAsync is the installation-wide registry that identity's client
-        // mirror provisioning (backfill and tenant setup) iterates. A tenant created or attached below a NON-system
-        // parent must be in it, stamped with that parent — otherwise it never receives the mirrors of the flagged
-        // clients and its CI token carries the wrong tenant_id.
+        // mirror provisioning (backfill and tenant setup) iterates. A tenant created below a NON-system parent must
+        // be in it, stamped with that parent — otherwise it never receives the mirrors of the flagged clients and its
+        // CI token carries the wrong tenant_id. AB#10583: only the system tenant attaches an existing database, so a
+        // detached tenant comes back through the system tenant and is stamped with it.
         var parentId = NewName("nparent");
         var createdId = NewName("ncreated");
         var attachedId = NewName("nattached");
@@ -313,7 +314,15 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             using (var session = await parent.GetAdminSessionAsync())
             {
                 session.StartTransaction();
-                await parent.AttachChildTenantAsync(session, attachedId, attachedId);
+                var refused = await Assert.ThrowsAsync<TenantException>(() =>
+                    parent.AttachChildTenantAsync(session, attachedId, attachedId));
+                Assert.True(refused.IsConflict, refused.Message);
+            }
+
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.AttachChildTenantAsync(session, attachedId, attachedId);
                 await session.CommitTransactionAsync();
             }
 
@@ -328,7 +337,8 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             Assert.Equal(Configuration.SystemTenantId, all.Single(t => t.TenantId == parentId).ParentTenantId,
                 ignoreCase: true);
             Assert.Equal(parentId, all.Single(t => t.TenantId == createdId).ParentTenantId);
-            Assert.Equal(parentId, all.Single(t => t.TenantId == attachedId).ParentTenantId);
+            Assert.Equal(Configuration.SystemTenantId, all.Single(t => t.TenantId == attachedId).ParentTenantId,
+                ignoreCase: true);
 
             // The tenants resolve from the system context, which is what the mirror provisioning needs.
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(createdId));
@@ -337,7 +347,7 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
         finally
         {
             await DropTenantQuietlyAsync(parent, createdId);
-            await DropTenantQuietlyAsync(parent, attachedId);
+            await DropTenantQuietlyAsync(SystemContext, attachedId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
         }
     }
@@ -392,32 +402,48 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             // Dry run: reports, writes nothing.
             var dryRun = await ReconcileAsync(apply: false);
             Assert.False(dryRun.Applied);
-            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostId && e.ParentTenantId == parentId && e.DatabaseName == lostId);
-            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostChildId && e.ParentTenantId == lostId);
+            // A parent-local row is only a claim: both rows come back under the system tenant, the claims of parent
+            // and lost are reported for an operator to confirm (AB#10583).
+            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostId && e.ParentTenantId == SystemContext.TenantId && e.DatabaseName == lostId);
+            Assert.Contains(dryRun.Inserted, e => e.TenantId == lostChildId && e.ParentTenantId == SystemContext.TenantId);
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
+                                                   c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                       .UnprovenParentClaimReasonPrefix, StringComparison.Ordinal));
+            Assert.Contains(dryRun.Conflicts, c => c.TenantId == lostChildId && c.ParentTenantId == lostId &&
+                                                   c.Reason.StartsWith(Engine.MongoDb.SystemContext
+                                                       .UnprovenParentClaimReasonPrefix, StringComparison.Ordinal));
             Assert.DoesNotContain(dryRun.Inserted, e => e.TenantId == healthyId);
             Assert.DoesNotContain(await GetRegistryAsync(), t => t.TenantId == lostId || t.TenantId == lostChildId);
 
-            // Apply: the rows come back with their parent and the tenants resolve from the system context.
+            // Apply: the rows come back under the system tenant and the tenants resolve from the system context.
             var applied = await ReconcileAsync(apply: true);
             Assert.True(applied.Applied);
             Assert.Contains(applied.Inserted, e => e.TenantId == lostId);
             Assert.Contains(applied.Inserted, e => e.TenantId == lostChildId);
             var registry = await GetRegistryAsync();
-            Assert.Equal(parentId, Assert.Single(registry, t => t.TenantId == lostId).ParentTenantId);
-            Assert.Equal(lostId, Assert.Single(registry, t => t.TenantId == lostChildId).ParentTenantId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(registry, t => t.TenantId == lostId).ParentTenantId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(registry, t => t.TenantId == lostChildId).ParentTenantId);
             Assert.Single(registry, t => t.TenantId == healthyId);
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(lostId));
             Assert.NotNull(await SystemContext.TryFindTenantRepositoryAsync(lostChildId));
             Assert.Contains("inserted", applied.Summary);
 
-            // Second run: nothing left to do.
+            // Second run: nothing is written again. The parent-local rows of parent and lost now disagree with the
+            // platform parent (the system tenant) and stay reported until an operator re-parents the rows.
             var again = await ReconcileAsync(apply: true);
             Assert.DoesNotContain(again.Inserted, e => e.TenantId == lostId || e.TenantId == lostChildId || e.TenantId == healthyId);
-            Assert.True(again.AlreadyPresent >= 3);
+            Assert.True(again.AlreadyPresent >= 1);
+            Assert.Contains(again.Conflicts, c => c.TenantId == lostId && c.ParentTenantId == parentId &&
+                                                  c.Reason.Contains(SystemContext.TenantId));
+            Assert.Contains(again.Conflicts, c => c.TenantId == lostChildId && c.ParentTenantId == lostId &&
+                                                  c.Reason.Contains(SystemContext.TenantId));
             Assert.Single(await GetRegistryAsync(), t => t.TenantId == lostId);
+            Assert.Equal(SystemContext.TenantId, Assert.Single(await GetRegistryAsync(), t => t.TenantId == lostId).ParentTenantId);
         }
         finally
         {
+            await DropTenantQuietlyAsync(SystemContext, lostChildId);
+            await DropTenantQuietlyAsync(SystemContext, lostId);
             await DropTenantQuietlyAsync(parent, lostId);
             await DropTenantQuietlyAsync(parent, healthyId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
@@ -473,8 +499,11 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
     }
 
     [Fact]
-    public async Task DetachAndReattachChildTenant_FromSubTenant_Succeeds()
+    public async Task DetachFromSubTenant_ThenReattachThroughTheSystemTenant_Succeeds()
     {
+        // AB#10583: the sub-tenant itself may no longer attach the database it detached (nothing proves it was the
+        // last parent); the operator re-attaches it through the system tenant, which also proves the detach cleared
+        // the platform-wide record (AB#4763) and that a mixed-case attach is stored normalized.
         var parentId = NewName("parent");
         // Mixed case on purpose: attach used to store the raw values while every lookup normalizes.
         var childId = $"Child{Guid.NewGuid():N}"[..16];
@@ -499,15 +528,25 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
             using (var session = await parent.GetAdminSessionAsync())
             {
                 session.StartTransaction();
-                await parent.AttachChildTenantAsync(session, childDatabase, childId);
+                var refused = await Assert.ThrowsAsync<TenantException>(() =>
+                    parent.AttachChildTenantAsync(session, childDatabase, childId));
+                Assert.True(refused.IsConflict, refused.Message);
+            }
+
+            Assert.False(await IsChildTenantExistingAsync(parent, childId));
+
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.AttachChildTenantAsync(session, childDatabase, childId);
                 await session.CommitTransactionAsync();
             }
 
-            Assert.True(await IsChildTenantExistingAsync(parent, childId));
+            Assert.True(await IsChildTenantExistingAsync(SystemContext, childId));
 
-            using var readSession = await parent.GetAdminSessionAsync();
+            using var readSession = await SystemContext.GetAdminSessionAsync();
             readSession.StartTransaction();
-            var reattached = await parent.GetChildTenantAsync(readSession, childId);
+            var reattached = await SystemContext.GetChildTenantAsync(readSession, childId);
             await readSession.CommitTransactionAsync();
 
             Assert.Equal(childId.NormalizeString(), reattached.TenantId);
@@ -516,6 +555,7 @@ public class TenantNamespaceGuardTests(TenantNamespaceFixture fixture)
         finally
         {
             await DropTenantQuietlyAsync(parent, childId);
+            await DropTenantQuietlyAsync(SystemContext, childId);
             await DropTenantQuietlyAsync(SystemContext, parentId);
         }
     }

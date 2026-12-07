@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
+  `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
+  before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached
+  tenant, or one whose tenant lost its platform row) as its own child and then delete it. A detached tenant is
+  re-attached by an operator through the system tenant and becomes a system child; re-parenting below another
+  non-system tenant has no API yet. The asset-repo `POST {tenantId}/v1/tenants/attach` of a non-system tenant
+  therefore answers 409.
+- AB#10583 Fix (security): a child tenant is reached only through the platform registry. Outside the system tenant,
+  `TryGetChildTenantContextAsync`, `GetChildTenantsAsync`, `GetDirectChildTenantsAsync`, `IsChildTenantExistingAsync`,
+  `TryGetChildTenantAsync` and detach, clear and delete follow a row of the tenant's own registry only when the
+  platform registry holds the same tenant id with the same database and names this tenant as the parent. Before, a
+  `System/Tenant` row a tenant administrator wrote into its own registry made the engine open another tenant's database
+  with the admin client (tree walk, System model import, ownership stamp, recompute scope), and the delete check
+  accepted a platform row without a parent id or a database registered to nobody, so a planted row could drop such a
+  database. Both fallbacks are gone; `RemoveStaleChildTenantEntryAsync` alone keeps the lenient rule so it never removes
+  the row of a tenant that lost its platform row. `ReconcileTenantRegistryAsync` sets the parent id of legacy
+  platform rows that no other tenant's registry names to the system tenant (`TenantRegistryReconcileResult.ParentBackfilled`;
+  a legacy row another tenant claims is an "unconfirmed parent" conflict, never adopted) and inserts a missing platform row only when the
+  database's ownership marker names this installation and that tenant ("unverified entry" otherwise; no automated step
+  restores such a row, the reason no longer advises an attach) and exactly one parent registry claims it: the missing
+  rows are collected over the whole walk, and two registries naming the same missing tenant are an "ambiguous claim"
+  conflict with nothing inserted (before, the first parent walked won, so a row planted before System 2.11.0 as a copy
+  of a lost tenant's row could make the reconcile insert that tenant under the planting parent). A parent that stays
+  unregistered gives its claimed children an "unregistered parent" conflict, and several platform rows of one id are
+  one "duplicate platform row" conflict and are never backfilled. The walk reads the registry of every platform
+  row, also of a tenant no parent-local row leads to and of each database of a tenant with duplicate rows, and fails
+  closed: when any registry cannot be read, nothing is inserted and no legacy parent id is backfilled, and those rows
+  are "incomplete walk" conflicts, so a missed or unreadable parent cannot leave a planted copy as the only claim.
+  A platform row whose database name MongoDB refuses is never opened: the walk checks the name first (shared
+  `MongoDatabaseNameRules`, also used by tenant creation) and counts the registry as unreadable with the reason
+  "invalid database name" (opening such a name made mongod abort the open transactions of other sessions). The
+  stale-entry purge of a tenant create or attach skips such a platform row the same way (logged with that reason).
+  **Behaviour change:** the reconcile restores a lost platform row with the system tenant as parent, never the
+  claiming parent, and reports the claim as "unproven parent claim": a single parent-local claim is no proof (a copy
+  planted before System 2.11.0 passes the marker check). An operator re-parents the row by hand once the real parent
+  is confirmed (`docs/tenant-registry-and-clients.md`).
+  Operators: run the
+  reconcile (dry run, then apply) after the rollout. A parent cannot list or delete a child whose platform row lacks
+  the parent id; the reconcile gives such a row the system tenant as parent only when no other registry claims it,
+  and a claimed row stays reachable from the system tenant only (no automated re-parent yet). Details: `docs/tenant-registry-and-clients.md`.
+
 - AB#10571 Fix (tests): the CrateDB rollup stress tests no longer lose rows while they prepare their baseline
   generation (Performance CI runs 163169, 154713, 151995, 149935: 10,000 of 20,000 rows written after the retry, before the
   stress limit was set). The stress container's 512 MiB heap left too little room under CrateDB's parent breaker; it now

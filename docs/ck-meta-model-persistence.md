@@ -89,7 +89,8 @@ Mongo is camelCase `isRuntimeState` (global `CamelCaseElementNameConvention`).
 **Contract for classic models (decided 2026-10-14): "unchanged semantics", not "unchanged bytes".**
 Range retention is the compiler default (the code-level
 `CkCompilerOptions.RangeRetention = false` remains for tests and re-pin tooling), and engines below 3.5.1 refuse a range-retaining
-model (`minEngineVersion` 3.5.1) - so a model newly compiled from unchanged sources is persisted with `dependencyRanges`,
+model (`minEngineVersion` at least 3.5.1; a model gets the highest minimum of itself and its dependencies, so every model
+that depends on System 2.11.0 or later gets 3.5.71, the minimum for writeAccess) - so a model newly compiled from unchanged sources is persisted with `dependencyRanges`,
 `minEngineVersion` and major-qualified references, and a rollback to an older engine can no longer read it. What stays: a classic
 (exact-pinned) model - published before the switch or compiled with `RangeRetention=false` - keeps its exact pre-v2 document shape and its
 exact-pin resolution/`ResolveFailed` lifecycle, and a model that resolves, behaves the same. The tests pin both: the classic shape and the

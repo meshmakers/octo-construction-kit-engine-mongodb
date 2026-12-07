@@ -408,6 +408,238 @@ public class SystemContext : TenantContext, ISystemContext
     /// </summary>
     public const string StaleEntryReasonPrefix = "stale entry";
 
+    /// <summary>
+    ///     Start of the conflict reason for a parent-local row whose database's ownership marker does not name this
+    ///     installation and that tenant: the reconcile never inserts it.
+    /// </summary>
+    public const string UnverifiedEntryReasonPrefix = "unverified entry";
+
+    /// <summary>
+    ///     Start of the conflict reason for a platform row without a parent id that the registry of a tenant other
+    ///     than the system tenant names: the reconcile never sets that parent on its own.
+    /// </summary>
+    public const string UnconfirmedParentReasonPrefix = "unconfirmed parent";
+
+    /// <summary>
+    ///     Start of the conflict reason for a tenant the platform registry lacks that more than one parent registry
+    ///     names (or whose database another missing id names as well): the reconcile inserts none of the claims.
+    /// </summary>
+    public const string AmbiguousClaimReasonPrefix = "ambiguous claim";
+
+    /// <summary>
+    ///     Start of the conflict reason for a lost tenant the reconcile restored under the system tenant although a
+    ///     non-system parent's registry claims it: the claim is no proof (the ownership marker names the tenant, not
+    ///     the parent, and a copy of a lost tenant's row planted before System 2.11.0 passes it), so an operator
+    ///     re-parents the row by hand once the real parent is confirmed.
+    /// </summary>
+    /// <remarks>
+    ///     Deliberately not starting with <see cref="UnconfirmedParentReasonPrefix" />, so a caller that sorts conflicts
+    ///     by prefix does not count a restored tenant as an untouched legacy row.
+    /// </remarks>
+    public const string UnprovenParentClaimReasonPrefix = "unproven parent claim";
+
+    /// <summary>
+    ///     Start of the conflict reason for a missing tenant whose only claiming parent has no platform row itself and
+    ///     was not inserted by the same run (for example because its own claim was ambiguous).
+    /// </summary>
+    public const string UnregisteredParentReasonPrefix = "unregistered parent";
+
+    /// <summary>
+    ///     Start of the conflict reason for a tenant id the platform registry holds more than one row for: the
+    ///     reconcile changes none of them (no parent-id backfill).
+    /// </summary>
+    public const string DuplicatePlatformRowReasonPrefix = "duplicate platform row";
+
+    /// <summary>
+    ///     Start of the conflict reason for every missing tenant of a run in which a registry could not be read: a
+    ///     competing claim may be in that registry, so the reconcile inserts nothing (fail closed).
+    /// </summary>
+    public const string IncompleteWalkReasonPrefix = "incomplete walk";
+
+    /// <summary>
+    ///     Reason, inside the "could not be read" conflict of a tenant, when its platform row names a database name
+    ///     MongoDB does not accept (<see cref="MongoDatabaseNameRules" />). The walk never opens such a database (in
+    ///     AB#10583 opening one made mongod abort the open transactions of other sessions); the registry counts as
+    ///     unreadable, so the run fails closed exactly as for a read that failed.
+    /// </summary>
+    public const string InvalidDatabaseNameReason = "invalid database name";
+
+    /// <summary>
+    ///     Sets the parent id of platform rows written before the field existed. Child resolves, listings and deletes
+    ///     only follow a platform row that names the resolving tenant as the parent, so a legacy row without one is
+    ///     unreachable from any parent but the system tenant until it is set. A row that no other tenant's registry
+    ///     names is a child of the system tenant (its registry is where it lives) and gets the system tenant id. A row
+    ///     that another tenant's registry names is reported as a conflict and stays unchanged: that registry row is
+    ///     only the claim of the parent (a tenant administrator could write it before System 2.11.0), and nothing in
+    ///     the database proves it, so adopting it would hand the tenant to whoever planted the row. There is no
+    ///     automated re-parent yet: the tenant stays reachable from the system tenant only. Detach and attach is
+    ///     no way out (the detach removes the platform row and the ownership marker, and the attach then refuses
+    ///     the claiming parent's remaining row), see docs/tenant-registry-and-clients.md.
+    /// </summary>
+    private async Task<IReadOnlyList<TenantRegistryReconcileEntry>> BackfillParentTenantIdsAsync(
+        IOctoAdminSession adminSession, IReadOnlyDictionary<string, HashSet<string>> parentClaims,
+        IReadOnlyList<string> unreadable, List<TenantRegistryReconcileConflict> conflicts, bool apply)
+    {
+        var backfilled = new List<TenantRegistryReconcileEntry>();
+        if (parentClaims.Count == 0)
+        {
+            return backfilled;
+        }
+
+        var systemTenantRepository = GetSystemTenantRepositoryAsAdmin();
+        var rows = await ReadRegistryAsync(() => systemTenantRepository.GetRtEntitiesByTypeAsync<RtTenant>(adminSession,
+            RtEntityQueryOptions.Create()));
+        foreach (var row in rows.Items.Where(r => string.IsNullOrWhiteSpace(r.ParentTenantId)))
+        {
+            var childId = row.TenantId.NormalizeString();
+            if (!parentClaims.TryGetValue(childId, out var claims))
+            {
+                continue;
+            }
+
+            if (claims.Count > 0)
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, string.Join(", ", claims.Order()),
+                    $"{UnconfirmedParentReasonPrefix}: the platform row has no parent id and the registry of " +
+                    $"{string.Join(", ", claims.Order())} names it; a parent-local row is no proof, so the parent id is " +
+                    "not set; the tenant stays reachable from the system tenant only (do not detach it: there is no " +
+                    "automated re-parent yet)"));
+                continue;
+            }
+
+            if (unreadable.Count > 0)
+            {
+                // Fail closed, as for the inserts: "no other registry names it" is only known when every registry
+                // was read; an unread one may be the real parent's.
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, TenantId.NormalizeString(),
+                    $"{IncompleteWalkReasonPrefix}: the platform row has no parent id and the registry of " +
+                    $"{string.Join(", ", unreadable.Order(StringComparer.OrdinalIgnoreCase))} could not be read, so " +
+                    "another parent's claim may be missing; the parent id is not set until every registry can be read"));
+                continue;
+            }
+
+            var parentId = TenantId.NormalizeString();
+            if (apply)
+            {
+                row.ParentTenantId = parentId;
+                await systemTenantRepository.ReplaceOneRtEntityByIdAsync(adminSession, row.RtId, row);
+            }
+
+            backfilled.Add(new TenantRegistryReconcileEntry(childId, NormalizeDatabaseName(row.DatabaseName),
+                parentId));
+        }
+
+        return backfilled;
+    }
+
+    /// <summary>
+    ///     Inserts the platform rows the walk found missing, in the order the walk found them (a parent before its
+    ///     children). A row is inserted only when exactly one parent registry names the id, with one database, no
+    ///     other missing id names that database, and the parent itself is registered (before the run or by it).
+    ///     Everything else is reported and nothing of it is written: when two registries claim a tenant that lost its
+    ///     platform row, one of the claims may be a row a tenant administrator planted before System 2.11.0 (a copy
+    ///     of the real row passes the marker check, which names the tenant, not the parent). For the same reason a
+    ///     single claim is no proof either: the row is inserted with the system tenant as parent, never the claiming
+    ///     parent, and a claim of a non-system parent is reported as "unproven parent claim" so that an operator
+    ///     re-parents the row by hand (docs/tenant-registry-and-clients.md). No non-system tenant gains a tenant from
+    ///     the reconcile.
+    /// </summary>
+    private async Task InsertUnambiguousCandidatesAsync(IOctoAdminSession adminSession,
+        IReadOnlyDictionary<string, List<(string ParentId, string DatabaseName)>> candidates,
+        IReadOnlyList<string> candidateOrder, IReadOnlyDictionary<string, OctoTenant> byId,
+        IReadOnlyList<string> unreadable, List<TenantRegistryReconcileEntry> inserted,
+        List<TenantRegistryReconcileConflict> conflicts, bool apply)
+    {
+        if (unreadable.Count > 0)
+        {
+            // Fail closed: an unread registry may hold the competing claim of the real parent, so "exactly one claim"
+            // cannot be decided. Nothing is inserted until every registry can be read.
+            var parents = string.Join(", ", unreadable.Order(StringComparer.OrdinalIgnoreCase));
+            foreach (var childId in candidateOrder)
+            {
+                foreach (var claim in candidates[childId].OrderBy(c => c.ParentId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(c => c.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                {
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, claim.ParentId,
+                        $"{IncompleteWalkReasonPrefix}: the registry of {parents} could not be read, so another " +
+                        "parent's claim may be missing; nothing is inserted until every registry can be read"));
+                }
+            }
+
+            return;
+        }
+
+        var idsByDatabase = candidates
+            .SelectMany(kv => kv.Value.Select(c => (c.DatabaseName, TenantId: kv.Key)))
+            .GroupBy(x => x.DatabaseName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key,
+                g => g.Select(x => x.TenantId).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.OrdinalIgnoreCase).ToList(),
+                StringComparer.OrdinalIgnoreCase);
+        var registered = new HashSet<string>(byId.Keys, StringComparer.OrdinalIgnoreCase) { TenantId };
+
+        foreach (var childId in candidateOrder)
+        {
+            var claims = candidates[childId];
+            if (claims.Count > 1)
+            {
+                var parents = string.Join(", ", claims.Select(c => c.ParentId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase));
+                var databases = string.Join(", ", claims.Select(c => c.DatabaseName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase));
+                foreach (var claim in claims.OrderBy(c => c.ParentId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(c => c.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                {
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, claim.ParentId,
+                        $"{AmbiguousClaimReasonPrefix}: the registries of {parents} name this id (databases " +
+                        $"{databases}) and the platform registry has no row for it; a parent-local row is only a " +
+                        "claim, so none is inserted. To clear it, an operator removes the false row from the " +
+                        "claiming parent's own database by hand (callers cannot write System/Tenant and the " +
+                        "stale-entry removal keeps the row) and runs the reconcile again; see " +
+                        "docs/tenant-registry-and-clients.md"));
+                }
+
+                continue;
+            }
+
+            var (parentId, childDatabase) = claims[0];
+            if (idsByDatabase[childDatabase].Count > 1)
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{AmbiguousClaimReasonPrefix}: database '{childDatabase}' is named by the ids " +
+                    $"{string.Join(", ", idsByDatabase[childDatabase])}; none of them is inserted"));
+                continue;
+            }
+
+            if (!registered.Contains(parentId))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{UnregisteredParentReasonPrefix}: parent '{parentId}' has no platform row and this run did not " +
+                    "insert one; the row is not inserted"));
+                continue;
+            }
+
+            // The marker proves the tenant id, not the parent: the row goes under the system tenant.
+            var systemParentId = TenantId.NormalizeString();
+            if (apply)
+            {
+                await GetSystemTenantRepositoryAsAdmin().InsertOneRtEntityAsync(adminSession,
+                    new RtTenant { TenantId = childId, ParentTenantId = systemParentId, DatabaseName = childDatabase });
+            }
+
+            registered.Add(childId);
+            inserted.Add(new TenantRegistryReconcileEntry(childId, childDatabase, systemParentId));
+            if (!string.Equals(parentId, systemParentId, StringComparison.OrdinalIgnoreCase))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                    $"{UnprovenParentClaimReasonPrefix}: the registry of '{parentId}' names this lost tenant; a " +
+                    "parent-local row is no proof, so the platform row is restored with the system tenant as parent " +
+                    "and the tenant is reachable from the system tenant only. Once the real parent is confirmed, an " +
+                    "operator re-parents the row by hand; see docs/tenant-registry-and-clients.md"));
+            }
+        }
+    }
+
     /// <inheritdoc />
     public async Task<TenantRegistryReconcileResult> ReconcileTenantRegistryAsync(IOctoAdminSession adminSession,
         bool apply = false)
@@ -427,24 +659,95 @@ public class SystemContext : TenantContext, ISystemContext
         var alreadyPresent = 0;
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { systemId };
 
+        // Several platform rows of one id (duplicates of AB#4763) are reported once and never backfilled: which of
+        // them is the tenant is not the reconcile's call.
+        var duplicateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in registry.GroupBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
+                     .Where(g => g.Count() > 1)
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            duplicateIds.Add(group.Key);
+            var databases = string.Join(", ", group.Select(t => NormalizeDatabaseName(t.DatabaseName))
+                .Order(StringComparer.OrdinalIgnoreCase));
+            conflicts.Add(new TenantRegistryReconcileConflict(group.Key, systemId,
+                $"{DuplicatePlatformRowReasonPrefix}: the platform registry holds {group.Count()} rows for this id " +
+                $"(databases {databases}); none of them is changed"));
+        }
+
+        // Platform rows without a parent id, and the parents whose own registry names them (to backfill the id).
+        var parentClaims = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tenant in registry.Where(t => string.IsNullOrWhiteSpace(t.ParentTenantId) &&
+                                                   !duplicateIds.Contains(t.TenantId)))
+        {
+            parentClaims.TryAdd(tenant.TenantId, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        // Rows the platform registry lacks, collected during the walk and inserted only afterwards, when exactly one
+        // parent claims the id: a first-claim-wins insert would hand a tenant that lost its platform row to whoever
+        // planted a copy of its row and happened to be walked first.
+        var candidates = new Dictionary<string, List<(string ParentId, string DatabaseName)>>(
+            StringComparer.OrdinalIgnoreCase);
+        var candidateOrder = new List<string>();
+
         // Start with the tenants the system registry itself names as direct children: rows without a parent id
         // predate the field and belong to the registry owner.
         var queue = new Queue<(string TenantId, string DatabaseName)>();
+        // Every (tenant id, database) pair is read at most once; the refill below reads every pair of the platform
+        // registry, so a tenant with duplicate platform rows has the registry of each of its databases read.
+        var queuedPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string PairKey(string tenantId, string databaseName) =>
+            tenantId.NormalizeString() + "\n" + NormalizeDatabaseName(databaseName);
         foreach (var tenant in registry.Where(t => t.ParentTenantId == null ||
                                                    string.Equals(t.ParentTenantId, systemId,
                                                        StringComparison.OrdinalIgnoreCase)))
         {
             if (visited.Add(tenant.TenantId))
             {
+                queuedPairs.Add(PairKey(tenant.TenantId, tenant.DatabaseName));
                 queue.Enqueue((tenant.TenantId, tenant.DatabaseName));
             }
         }
 
         var walked = 0;
-        while (queue.Count > 0)
+        var unreadable = new List<string>();
+        while (true)
         {
+            if (queue.Count == 0)
+            {
+                // Registered tenants that no parent-local row led to (their parent's row is missing or in conflict)
+                // are walked too: a missing tenant counts as claimed by one parent only when every registered
+                // registry was read, so a parent the tree walk misses cannot leave a planted copy as the only claim.
+                // Each platform row counts: of a tenant with duplicate rows, every database is read.
+                foreach (var tenant in registry.OrderBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
+                             .ThenBy(t => NormalizeDatabaseName(t.DatabaseName), StringComparer.OrdinalIgnoreCase))
+                {
+                    if (queuedPairs.Add(PairKey(tenant.TenantId, tenant.DatabaseName)))
+                    {
+                        visited.Add(tenant.TenantId);
+                        queue.Enqueue((tenant.TenantId, tenant.DatabaseName));
+                    }
+                }
+
+                if (queue.Count == 0)
+                {
+                    break;
+                }
+            }
+
             var (parentId, parentDatabase) = queue.Dequeue();
             walked++;
+
+            // Checked before any call to the server: a name MongoDB refuses is never opened. The registry counts as
+            // unreadable (fail closed), with the same consequences as a read that failed. The normalized name is
+            // checked because that is the name the detached context opens.
+            if (!MongoDatabaseNameRules.TryValidate(NormalizeDatabaseName(parentDatabase), out var invalidNameReason))
+            {
+                conflicts.Add(new TenantRegistryReconcileConflict(parentId, parentId,
+                    $"the registry of tenant '{parentId}' could not be read, its children were not checked: " +
+                    $"{InvalidDatabaseNameReason}: {invalidNameReason}"));
+                unreadable.Add(parentId);
+                continue;
+            }
 
             IReadOnlyList<RtTenant> localRows;
             try
@@ -460,6 +763,7 @@ public class SystemContext : TenantContext, ISystemContext
             {
                 conflicts.Add(new TenantRegistryReconcileConflict(parentId, parentId,
                     $"the registry of tenant '{parentId}' could not be read, its children were not checked: {ex.Message}"));
+                unreadable.Add(parentId);
                 continue;
             }
 
@@ -486,7 +790,13 @@ public class SystemContext : TenantContext, ISystemContext
                         continue;
                     }
 
-                    // A system row without a parent id (written before the field existed) is left as it is.
+                    // A system row without a parent id (written before the field existed): the claim of this parent is
+                    // recorded, and the backfill after the walk reports it as a conflict instead of adopting it.
+                    if (parentClaims.TryGetValue(childId, out var claims))
+                    {
+                        claims.Add(parentId);
+                    }
+
                     alreadyPresent++;
                 }
                 else if (byDatabase.TryGetValue(childDatabase, out var holder))
@@ -505,32 +815,54 @@ public class SystemContext : TenantContext, ISystemContext
                         "leftover of a deleted tenant and is not inserted"));
                     continue;
                 }
+                else if (!await IsDatabaseMarkedForTenantAsync(childDatabase, childId))
+                {
+                    // The parent-local row is only a claim of the parent: anyone who could write that registry could
+                    // name any database of the server. The database itself must say it belongs to this tenant of this
+                    // installation (its ownership marker) before the platform registry adopts it.
+                    conflicts.Add(new TenantRegistryReconcileConflict(childId, parentId,
+                        $"{UnverifiedEntryReasonPrefix}: the ownership marker of database '{childDatabase}' does not " +
+                        $"name this installation and tenant '{childId}'; the row is not inserted. No automated step " +
+                        "restores such a tenant (a system-tenant attach of this id is refused as a lost-row case, " +
+                        "and the stale-entry removal keeps the row); see docs/tenant-registry-and-clients.md"));
+                    continue;
+                }
                 else
                 {
-                    var entry = new TenantRegistryReconcileEntry(childId, childDatabase, parentId);
-                    if (apply)
+                    if (!candidates.TryGetValue(childId, out var claims))
                     {
-                        await GetSystemTenantRepositoryAsAdmin().InsertOneRtEntityAsync(adminSession,
-                            new RtTenant { TenantId = childId, ParentTenantId = parentId, DatabaseName = childDatabase });
+                        claims = [];
+                        candidates[childId] = claims;
+                        candidateOrder.Add(childId);
                     }
 
-                    var created = new OctoTenant(childId, childDatabase, parentId);
-                    byId[childId] = created;
-                    byDatabase[childDatabase] = created;
-                    inserted.Add(entry);
+                    if (!claims.Any(c => string.Equals(c.ParentId, parentId, StringComparison.OrdinalIgnoreCase) &&
+                                         string.Equals(c.DatabaseName, childDatabase,
+                                             StringComparison.OrdinalIgnoreCase)))
+                    {
+                        claims.Add((parentId, childDatabase));
+                    }
                 }
 
                 if (visited.Add(childId))
                 {
+                    queuedPairs.Add(PairKey(childId, childDatabase));
                     queue.Enqueue((childId, childDatabase));
                 }
             }
         }
 
+        await InsertUnambiguousCandidatesAsync(adminSession, candidates, candidateOrder, byId, unreadable, inserted,
+            conflicts, apply);
+
+        var parentBackfilled = await BackfillParentTenantIdsAsync(adminSession, parentClaims, unreadable, conflicts,
+            apply);
+
         var result = new TenantRegistryReconcileResult
         {
             Applied = apply,
             Inserted = inserted,
+            ParentBackfilled = parentBackfilled,
             AlreadyPresent = alreadyPresent,
             Conflicts = conflicts,
             Visited = walked
