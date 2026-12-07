@@ -185,6 +185,69 @@ public class TenantContext : ITenantContext
         }
     }
 
+    /// <summary>
+    ///     The parent a restore over the existing tenant <paramref name="tenantId" /> must keep (AB#9630), read from the
+    ///     platform registry only - never from the archive or the caller. ParentTenantId is null for a tenant whose
+    ///     platform row names no parent or the system tenant (it stays top-level), and for a tenant without a platform
+    ///     row. Refusal is set, and nothing may be dropped, when the row names a parent that is not registered: the
+    ///     restore could not put the tenant back where it was.
+    /// </summary>
+    internal async Task<(string? ParentTenantId, string? Refusal)> GetParentToKeepForRestoreAsync(string tenantId)
+    {
+        using var session = await GetAdminSessionAsync();
+        var row = await GetRtSystemTenantAsync(session, tenantId);
+        var parentId = row?.ParentTenantId;
+        if (string.IsNullOrWhiteSpace(parentId) ||
+            parentId.NormalizeString() == _systemConfiguration.Value.SystemTenantId.NormalizeString())
+        {
+            return (null, null);
+        }
+
+        var normalizedParentId = parentId.NormalizeString();
+        if (normalizedParentId == tenantId.NormalizeString() ||
+            await GetRtSystemTenantAsync(session, normalizedParentId) == null)
+        {
+            return (null,
+                $"The platform registry names '{normalizedParentId}' as the parent of tenant " +
+                $"'{tenantId.NormalizeString()}', but '{normalizedParentId}' is not a registered tenant, so the " +
+                "restored tenant could not be put back under its parent. Nothing was dropped or changed; repair the " +
+                "tenant's parent first.");
+        }
+
+        return (normalizedParentId, null);
+    }
+
+    /// <summary>
+    ///     Attaches the restored <paramref name="databaseName" /> as <paramref name="tenantId" /> under
+    ///     <paramref name="parentTenantId" />, the parent <see cref="GetParentToKeepForRestoreAsync" /> read before the
+    ///     restore dropped the tenant (AB#9630). Only the system tenant runs it (like every attach, AB#10583); the
+    ///     parent is looked up again in the caller's transaction, and when it is gone the attach throws with the parent
+    ///     named and writes nothing (the caller does not commit its transaction).
+    /// </summary>
+    internal async Task AttachRestoredChildTenantAsync(IOctoAdminSession adminSession, string databaseName,
+        string tenantId, string parentTenantId)
+    {
+        ArgumentValidation.ValidateString(nameof(parentTenantId), parentTenantId);
+        if (!IsSystemTenant)
+        {
+            throw new InvalidOperationException(
+                $"Only the system tenant re-attaches a restored tenant; tenant '{TenantId}' cannot (AB#9630).");
+        }
+
+        var normalizedParentId = parentTenantId.NormalizeString();
+        var parentRow = normalizedParentId == tenantId.NormalizeString()
+            ? null
+            : await GetRtSystemTenantAsync(adminSession, normalizedParentId);
+        if (parentRow == null)
+        {
+            throw new InvalidOperationException(
+                $"Tenant '{tenantId.NormalizeString()}' could not be attached under its parent '{normalizedParentId}': " +
+                $"'{normalizedParentId}' is not a registered tenant any more. No registry row was written.");
+        }
+
+        await AttachChildTenantCoreAsync(adminSession, databaseName, tenantId, parentRow);
+    }
+
     #endregion Tenant restore support
 
     #region Transaction handling
@@ -839,7 +902,17 @@ public class TenantContext : ITenantContext
 
     // ReSharper disable once UnusedMember.Global
     // ReSharper disable once MemberCanBePrivate.Global
-    public async Task AttachChildTenantAsync(IOctoAdminSession adminSession, string databaseName, string tenantId)
+    public Task AttachChildTenantAsync(IOctoAdminSession adminSession, string databaseName, string tenantId) =>
+        AttachChildTenantCoreAsync(adminSession, databaseName, tenantId, registeredParentRow: null);
+
+    /// <summary>
+    ///     The attach of <see cref="AttachChildTenantAsync" />. <paramref name="registeredParentRow" /> is null for the
+    ///     public attach (the system tenant becomes the parent); for a restore over an existing tenant it is the
+    ///     platform registry row of the parent that tenant had before the restore (AB#9630): the platform row then names
+    ///     that parent and the parent's own registry gets its child row again, both in the caller's transaction.
+    /// </summary>
+    private async Task AttachChildTenantCoreAsync(IOctoAdminSession adminSession, string databaseName, string tenantId,
+        RtTenant? registeredParentRow)
     {
         ArgumentValidation.ValidateString(nameof(databaseName), databaseName);
         ArgumentValidation.ValidateString(nameof(tenantId), tenantId);
@@ -920,7 +993,8 @@ public class TenantContext : ITenantContext
             claimedByThisCall = transactionSession == null && !hadOwnMarkerBefore;
 
             // Only the system tenant attaches (AB#10583, above), and its own registry IS the platform registry, so
-            // the one row below is both: no separate parent-local row.
+            // the one row below is both - unless a restore re-attaches a tenant under the parent it had before
+            // (AB#9630): then that parent's registry gets its own child row as well (below).
             await _adminRepositoryClient.CreateUser(_systemConfiguration.Value.AuthenticationDatabaseName,
                 normalizedDatabaseName, string.Format(_systemConfiguration.Value.DatabaseUser, normalizedDatabaseName),
                 _systemConfiguration.Value.DatabaseUserPassword);
@@ -928,10 +1002,22 @@ public class TenantContext : ITenantContext
             // Add the new tenant in system tenant to be found in future operations
             var rtSystemTenant = new RtTenant
             {
-                TenantId = normalizedTenantId, ParentTenantId = TenantId, DatabaseName = normalizedDatabaseName
+                TenantId = normalizedTenantId,
+                ParentTenantId = registeredParentRow?.TenantId.NormalizeString() ?? TenantId,
+                DatabaseName = normalizedDatabaseName
             };
             var systemTenantRepository = GetSystemTenantRepositoryAsAdmin();
             await systemTenantRepository.InsertOneRtEntityAsync(adminSession, rtSystemTenant);
+
+            if (registeredParentRow != null)
+            {
+                // The parent-local row, written exactly like CreateChildTenantAsync writes it in the parent's context
+                // (no ParentTenantId), in the parent's own database and in the same transaction as the platform row.
+                var parentRepository = GetTenantRepositoryAsAdmin(registeredParentRow.TenantId.NormalizeString(),
+                    NormalizeDatabaseName(registeredParentRow.DatabaseName));
+                await parentRepository.InsertOneRtEntityAsync(adminSession,
+                    new RtTenant { TenantId = normalizedTenantId, DatabaseName = normalizedDatabaseName });
+            }
 
             // Distribute updates (post) only on success - see CreateChildTenantAsync (AB#1958); inside a
             // transaction only after its commit.

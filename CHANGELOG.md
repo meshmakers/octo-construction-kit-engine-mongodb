@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#9630 Fix: a restore over an existing child tenant keeps the tenant's parent. `RestoreTenantAsync` reads the
+  parent from the tenant's platform registry row before the drop and attaches the restored database under that parent
+  (platform row and the parent's own child row in one transaction) instead of under the system tenant. A platform row
+  naming a parent that is not registered refuses the restore before anything is dropped; a failed attach under the
+  parent writes no registry row and names the parent. Top-level tenants and restores into a new tenant id are
+  unchanged (system tenant). No CK model change.
 - AB#10583 Fix (security, behaviour change): only the system tenant attaches an existing database.
   `AttachChildTenantAsync` from any other tenant answers the generic "database name not available" conflict
   before any check or write. Before, a tenant administrator could attach a database no tenant claims (a detached
