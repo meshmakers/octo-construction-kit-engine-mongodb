@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     insert (a client-supplied value never wins), system sessions round-trip a provided value
 ///     (import/restore), replaces preserve the stored creator, partial updates never touch it.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class RtCreatedByStampingTests(ImportTestCkModelFixture fixture)
 {
     private static readonly RtSecurityContext User1 =

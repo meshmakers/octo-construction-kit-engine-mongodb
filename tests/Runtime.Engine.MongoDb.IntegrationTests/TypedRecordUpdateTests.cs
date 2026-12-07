@@ -18,7 +18,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     Before, the boxed <c>$set</c> value was refused by the object serializer ("not configured as a type that is
 ///     allowed to be serialized"), so a typed record could be inserted but not updated.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class TypedRecordUpdateTests(ImportTestCkModelFixture fixture)
 {
     private static readonly RtCkId<CkTypeId> CustomerType = new("Test/Customer");

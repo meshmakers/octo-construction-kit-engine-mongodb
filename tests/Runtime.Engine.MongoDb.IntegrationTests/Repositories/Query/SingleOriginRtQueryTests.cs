@@ -45,7 +45,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .FieldEquals("RtWellKnownName", "TestCustomer3"));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -62,7 +62,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .FieldEquals("RtId", ObjectId.Parse("66803ecf4aa85720dda96b15")));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -80,7 +80,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .FieldEquals("RtId", "66803ecf4aa85720dda96b15"));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -100,7 +100,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("Name", fieldFilterOperator, comparisonValue));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -122,7 +122,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field(attributePath, fieldFilterOperator, comparisonValue));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -143,7 +143,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field(attributePath, fieldFilterOperator, comparisonValue));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -161,7 +161,7 @@ public class SingleOriginRtQueryTests
             .FieldEquals("rtWellKnownName", "TestCustomer2")
             .FieldEquals("rtWellKnownName", "TestCustomer3"));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -185,7 +185,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("RtId", filterOperator, pattern));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -204,7 +204,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("RtId", filterOperator, pattern));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -222,7 +222,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("RtId", filterOperator, pattern));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -240,7 +240,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("RtId", filterOperator, pattern));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -260,7 +260,7 @@ public class SingleOriginRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("RtId", filterOperator, pattern));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -274,7 +274,7 @@ public class SingleOriginRtQueryTests
     {
         var systemContext = Prepare(TestCkIds.CkMunicipalityTypeId, false, out var query);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -289,7 +289,7 @@ public class SingleOriginRtQueryTests
     {
         var systemContext = Prepare(TestCkIds.CkMunicipalityTypeId, true, out var query);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session);
@@ -346,7 +346,7 @@ public class SingleOriginRtQueryTests
     {
         var systemContext = Prepare(TestCkIds.CkCustomerTypeId, false, out var query);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Query with pagination: skip=0, take=2 (there are 3 test customers)

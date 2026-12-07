@@ -27,7 +27,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     dictionary as an empty document) and the update side (the engine heals a stored null before
 ///     applying attribute subpath updates, so existing poisoned documents recover on first write).
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class AttributesNullNormalizationTests(ImportTestCkModelFixture fixture)
 {
     [Fact]

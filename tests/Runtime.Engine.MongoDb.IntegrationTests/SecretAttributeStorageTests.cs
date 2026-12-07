@@ -48,7 +48,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     Keys are generated per test run (<see cref="RandomNumberGenerator" />); the "plaintexts" are
 ///     random too, so the absence check cannot pass by accident.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class SecretAttributeStorageTests(ImportTestCkModelFixture fixture)
 {
     private static readonly RtCkId<CkTypeId> SecretHolderTypeId = new("Test/SecretHolder");

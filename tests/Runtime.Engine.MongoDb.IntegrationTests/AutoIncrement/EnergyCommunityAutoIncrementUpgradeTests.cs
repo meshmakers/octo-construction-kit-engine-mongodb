@@ -44,7 +44,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     Compatibility result: no CK migration script is needed - 2.9.0 only adds optional attributes, records, enums, a
 ///     type and an association role, and a counter without them numbers exactly as before (floor 0, AB#9755).
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementCollection.Name)]
 public class EnergyCommunityAutoIncrementUpgradeTests(CkModelImportGuardFixture fixture)
 {
     private const string TestDataFolder = "testData/energyCommunityUpgrade";

@@ -27,7 +27,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.L
 ///     AB#6541: orphaned GridFS bytes are found and removed. The collection is shared with the other linked-binary
 ///     tests, which run one after the other.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class GridFsOrphanSweeperTests(ImportTestCkModelFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

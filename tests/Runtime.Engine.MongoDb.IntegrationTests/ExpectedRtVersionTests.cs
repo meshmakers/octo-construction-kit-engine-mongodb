@@ -18,7 +18,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     written only if the stored entity still has that version; otherwise nothing is written and the caller gets an
 ///     <see cref="RtVersionConflictException" />. Writes without an expected version are covered by the existing tests.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ExpectedRtVersionCollection.Name)]
 public class ExpectedRtVersionTests(ImportTestCkModelFixture fixture)
 {
     public enum WriteMode

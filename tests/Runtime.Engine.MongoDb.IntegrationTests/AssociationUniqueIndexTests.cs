@@ -24,7 +24,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     update only in a tenant without duplicates; duplicates are removed only by the explicit, idempotent
 ///     deduplication, which keeps one copy per association and logs counts per role.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
 {
     private static readonly RtCkId<CkAssociationRoleId> ReferencesRoleId = new("Test/References");

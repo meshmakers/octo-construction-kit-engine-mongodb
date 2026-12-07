@@ -33,7 +33,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     LegacyDoc (<c>Number</c> from "LegacyNumber"), both String, both with the enum <c>DocumentState</c>
 ///     (Draft = 0, Released = 1, Cancelled = 2).
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementReleaseCollection.Name)]
 public class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
 {
     private const string NumberAttribute = "Number";

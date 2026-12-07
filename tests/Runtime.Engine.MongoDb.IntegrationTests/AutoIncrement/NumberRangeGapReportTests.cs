@@ -36,7 +36,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     Documents and counters of a fiscal year that has not begun yet are seeded straight into the collections (the
 ///     allocator numbers only the current fiscal year); one test numbers through the allocator.
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementReleaseCollection.Name)]
 public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 {
     private const string InvoiceRange = "GapInvoiceNumber";

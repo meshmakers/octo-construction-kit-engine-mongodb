@@ -183,7 +183,7 @@ public class PagedQueryPipelineTests(SampleRtModelDataFixture fixture)
 ///     A paged query over at least 2,000 entities reads one page (AB#8896, AC 5): the page pipeline returns at most
 ///     <c>first</c> entity documents and the count pipeline one count document.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class PagedQueryLargeResultTests(ImportTestCkModelFixture fixture)
 {
     private const int EntityCount = 2_000;

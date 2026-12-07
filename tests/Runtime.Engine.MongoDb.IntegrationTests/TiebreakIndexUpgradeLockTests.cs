@@ -28,7 +28,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     metadata. Cancellation stops before the next collection, a lost lock aborts the current one, and the lock is not
 ///     held afterwards. Every index state tracking scope lies inside one lock section.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+/// <remarks>
+///     Runs in <see cref="TiebreakIndexUpgradeLockCollection" />, without parallel collections next to it: under
+///     full parallelism the import race of
+///     <see cref="ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest" /> was timing
+///     dependent (a known flaky test; its root cause is tracked separately and not fixed by this isolation).
+/// </remarks>
+[Collection(TiebreakIndexUpgradeLockCollection.Name)]
 public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
 {
     private const string ModelName = "LockModel";

@@ -67,6 +67,13 @@ internal static class TestContainerLimits
     ///     peak; when the suite outgrows it the container is OOM-killed and the tests fail with "Connection refused" -
     ///     raise the limit with a new measurement. Fixtures drop their databases on teardown
     ///     (<see cref="DatabaseFixture" />), so the databases of finished collections no longer add to the peak.
+    ///     Measured 2026-12-07 on a quiet macOS workstation with <c>docker stats</c> every 5 s (container memory usage,
+    ///     which reads lower than cgroup <c>memory.peak</c>, so not directly comparable with the figures above), full
+    ///     integration project, about 2,200 tests: 5.00 GiB peak (4.47 GiB mean) before the teardown drop, 4.36 GiB
+    ///     (3.90 GiB mean) with it, 4.00 GiB with the teardown drop, one bootstrap per fixture and the snapshot reset
+    ///     between tests (<see cref="SystemTenantSnapshot" />). The limit stays at 12 GiB: the new figures are not
+    ///     <c>memory.peak</c> values and CI has not measured them yet; lower it only with a <c>memory.peak</c>
+    ///     measurement of a full run.
     /// </summary>
     public const long MongoMemoryLimitBytes = 12 * GiB;
 

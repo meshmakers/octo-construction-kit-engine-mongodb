@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     filter on the <c>UpdateOne</c> call so a stale write does not overwrite a more-recent
 ///     persisted value.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class ConditionalUpdateTests(ImportTestCkModelFixture fixture)
 {
     [Fact]

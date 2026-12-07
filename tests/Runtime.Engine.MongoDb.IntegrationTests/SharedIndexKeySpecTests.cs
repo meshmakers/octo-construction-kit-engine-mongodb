@@ -30,7 +30,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     building a second one (which MongoDB refused with 85 "Index already exists with a different name"). Every test runs
 ///     with both declaration orders of the two types.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public partial class SharedIndexKeySpecTests(ImportTestCkModelFixture fixture)
 {
     private const string FieldName = "SimpleField";
