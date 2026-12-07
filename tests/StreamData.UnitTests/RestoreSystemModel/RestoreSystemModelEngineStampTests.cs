@@ -159,6 +159,36 @@ public class RestoreSystemModelEngineStampTests
     public void IsSameContent_DoesNotAcceptAnUnvalidatedStamp()
     {
         Assert.False(RestoreSystemModelGuard.IsSameContent(Ui("System-2.11.0", "3.5.71"), Ui("System-2.8.0", "3.5.1")));
-        Assert.True(RestoreSystemModelGuard.IsSameContent(Ui("System-2.11.0", "3.5.1"), Ui("System-2.8.0", "3.5.1")));
+        Assert.False(RestoreSystemModelGuard.IsSameContent(Ui("System-2.11.0", "3.5.1"), Ui("System-2.8.0", "3.5.1")));
+        Assert.True(RestoreSystemModelGuard.IsSameContent(Ui("System-2.8.0", "3.5.1"), Ui("System-2.8.0", "3.5.1")));
+    }
+
+    [Fact]
+    public void PublishedStampKeptNextToAClosureThatRaisesIt_IsValidated_AndRefused()
+    {
+        // Closure moved to System-2.11.0 (3.5.71), stamp left at the catalog's 3.5.1: below the compiler's stamp.
+        var restored = Ui("System-2.11.0", "3.5.1");
+        var comparison = RestoreSystemModelGuard.CompareContent(restored, Ui("System-2.8.0", "3.5.1"));
+
+        Assert.False(comparison.MinEngineVersionRestamped);
+        Assert.True(RestoreSystemModelEngineStamp.IsValidationRequired(comparison));
+        Assert.False(IsGenuine(restored));
+    }
+
+    [Fact]
+    public void ClosureMovedToAVersionThatDoesNotRaiseTheStamp_KeepsThePublishedStamp()
+    {
+        var restored = Ui("System-2.10.0", "3.5.1");
+        var comparison = RestoreSystemModelGuard.CompareContent(restored, Ui("System-2.8.0", "3.5.1"));
+
+        Assert.True(RestoreSystemModelEngineStamp.IsValidationRequired(comparison));
+        Assert.True(IsGenuine(restored, SystemModel("System-2.10.0", "3.5.1")));
+    }
+
+    [Fact]
+    public void IdenticalContent_NeedsNoStampValidation()
+    {
+        Assert.False(RestoreSystemModelEngineStamp.IsValidationRequired(
+            RestoreSystemModelGuard.CompareContent(Ui("System-2.8.0", "3.5.1"), Ui("System-2.8.0", "3.5.1"))));
     }
 }

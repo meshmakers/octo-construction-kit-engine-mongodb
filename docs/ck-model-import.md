@@ -578,7 +578,8 @@ System.Files-1.1.0 that the catalog publishes with 3.5.1 (first publish, compile
 embedded by platform-services with 3.5.71, and every genuine dump of a tenant it set up was refused (`content_differs`).
 The publish gate already ignores the stamp (`CkPublishEquivalence.NormalizeCompilerStampedMetadata`). The restore check
 leaves it out of the exact comparison too (`CkCompiledModelCanonicalizer.MinEngineVersionPath`) and validates it instead
-(`RestoreSystemModelEngineStamp`): a restored stamp that differs from the catalog's is accepted only when
+(`RestoreSystemModelEngineStamp`): a restored stamp that differs from the catalog's, and any stamp next to a moved
+closure (keeping the catalog's 3.5.1 next to System-2.11.0 is a stamp below the compiler's), is accepted only when
 
 - it is exactly the value the compiler writes for the restored closure, `Max(published stamp, stamp of every restored
   closure entry as the catalog publishes it, or its derived requirement when it carries none)` - the published stamp is
@@ -590,6 +591,11 @@ leaves it out of the exact comparison too (`CkCompiledModelCanonicalizer.MinEngi
 A stamp above that value (fabricated), below it, removed or unparsable (an older engine would load a model whose
 dependencies need a newer one), one the running engine does not satisfy, and a restamp next to any other change are
 `content_differs`. The same validation applies to the platform's version a genuine older model is raised to.
+Known limit (fails closed, a false refusal, never an acceptance): the compiler also raises the stamp to 3.5.90 when a
+type of the model gets a multi-valued owner attribute from a base type of another model
+(`CkEngineVersion.MultiValuedOwnerMinEngineVersion`); the check does not resolve the model graph, so a genuine service
+build whose closure brings that in would be refused. No model of the local catalog carries that stamp (checked
+2026-12-07).
 
 Which catalog the check reads: `ICatalogService` asks the catalogs by `Order` (embedded models of the host, then the
 local file system catalog, then the private GitHub catalog). The bot host binds no catalog options, so its local catalog

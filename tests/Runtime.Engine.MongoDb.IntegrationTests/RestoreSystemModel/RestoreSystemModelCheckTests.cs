@@ -385,7 +385,10 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         var older = await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess);
         var source = NewTenantId("skewold");
         await CreateTenantAsync(source);
-        await InstallAsync(source, WithClosureOf(older, await SystemIdAsync(source)));
+        var systemModel = await fixture.GetService<ICatalogService>()
+            .GetAsync(await SystemIdAsync(source), new OperationResult());
+        Assert.NotNull(systemModel);
+        await InstallAsync(source, AsServiceBuild(older, systemModel));
         var archive = await DumpAsync(source);
         var target = NewTenantId("skewoldrt");
 

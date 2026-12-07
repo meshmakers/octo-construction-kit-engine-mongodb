@@ -302,11 +302,14 @@ internal sealed class RestoreSystemModelGuard(
     ///     True when the model read back from a tenant database has the canonical content of the catalog's model. Values
     ///     a tenant added to an extensible enum of the model (enum customization) are not part of the published content and
     ///     are left out; values of a non-extensible enum and every other member count. A restamped
-    ///     <c>minEngineVersion</c> needs the catalog to be validated (<see cref="RestoreSystemModelEngineStamp" />), so it
-    ///     counts as another content here.
+    ///     <c>minEngineVersion</c> or a moved closure needs the catalog to validate the stamp
+    ///     (<see cref="RestoreSystemModelEngineStamp.IsValidationRequired" />), so it counts as another content here.
     /// </summary>
-    internal static bool IsSameContent(CkCompiledModelRoot readBack, CkCompiledModelRoot published) =>
-        CompareContent(readBack, published) is { IsGenuineContent: true, MinEngineVersionRestamped: false };
+    internal static bool IsSameContent(CkCompiledModelRoot readBack, CkCompiledModelRoot published)
+    {
+        var comparison = CompareContent(readBack, published);
+        return comparison.IsGenuineContent && !RestoreSystemModelEngineStamp.IsValidationRequired(comparison);
+    }
 
     /// <summary>
     ///     Compares the model read back from a tenant database with the catalog's model like <see cref="IsSameContent" />
@@ -335,8 +338,8 @@ internal sealed class RestoreSystemModelGuard(
     ///     Compares <paramref name="model" /> with the catalog's <paramref name="published" /> (<see cref="CompareContent" />)
     ///     and validates the compiler-stamped members the comparison left out: returns whether the content is genuine and
     ///     the moved closure entries the catalog does not publish (the caller refuses them as
-    ///     <c>dependency_unpublished</c>, so the stamp is not validated then). AB#10648: a restamped
-    ///     <c>minEngineVersion</c> must be the stamp the compiler writes for the restored closure, read from the catalog,
+    ///     <c>dependency_unpublished</c>, so the stamp is not validated then). AB#10648: after a restamp or a closure move
+    ///     the <c>minEngineVersion</c> must be the stamp the compiler writes for the restored closure, read from the catalog,
     ///     and the running engine must satisfy it (<see cref="RestoreSystemModelEngineStamp" />); a closure entry the catalog
     ///     does not publish makes the stamp unverifiable, so the content counts as another one.
     /// </summary>
@@ -350,7 +353,7 @@ internal sealed class RestoreSystemModelGuard(
         }
 
         var unpublished = await UnpublishedClosureEntriesAsync(comparison);
-        if (unpublished.Count > 0 || !comparison.MinEngineVersionRestamped)
+        if (unpublished.Count > 0 || !RestoreSystemModelEngineStamp.IsValidationRequired(comparison))
         {
             return (true, unpublished);
         }

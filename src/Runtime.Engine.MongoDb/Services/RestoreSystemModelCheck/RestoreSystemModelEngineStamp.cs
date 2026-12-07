@@ -12,8 +12,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelChec
 ///     (<c>CkPublishEquivalence.NormalizeCompilerStampedMetadata</c>); the restore check validates it instead of comparing
 ///     it exactly.
 ///     <para>
-///         A restored stamp that differs from the catalog's is genuine only when it is exactly the value the compiler
-///         writes for the restored closure, <c>Max(published stamp, stamp of every restored closure entry as the catalog
+///         A restored stamp that differs from the catalog's, or any stamp next to a moved closure, is genuine only
+///         when it is exactly the value the compiler writes for the restored closure, <c>Max(published stamp, stamp of every restored closure entry as the catalog
 ///         publishes it, or its derived requirement when it carries none)</c>, and the running engine satisfies it. The
 ///         published stamp is the floor because it already holds the model's own requirement. A stamp above that value
 ///         (fabricated), below it, removed or unparsable (an older engine would load a model whose dependencies need a
@@ -22,6 +22,16 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelChec
 /// </summary>
 internal static class RestoreSystemModelEngineStamp
 {
+    /// <summary>
+    ///     True when the stamp of a compared model must be validated with <see cref="IsGenuine" />: the stamp differs from
+    ///     the catalog's, or the closure moved - a moved closure can raise the compiler's stamp, so keeping the catalog's
+    ///     stamp next to it is not genuine either (a stamp below the compiler's). Identical content and a closure that
+    ///     names the same versions need no validation.
+    /// </summary>
+    internal static bool IsValidationRequired(RestoreSystemModelContentComparison comparison) =>
+        comparison.Match == RestoreSystemModelContentMatch.CompilerStamped &&
+        (comparison.MinEngineVersionRestamped || comparison.MovedClosureEntries.Count > 0);
+
     /// <summary>
     ///     The stamp the compiler writes for <paramref name="published" /> when it resolves the closure
     ///     <paramref name="closureAsPublished" /> (the catalog's models of the restored closure entries); null when none of
