@@ -59,7 +59,7 @@ public class RestoreSystemModelClosureTests
         Assert.Equal(RestoreSystemModelContentMatch.CompilerStamped, result.Match);
         Assert.Equal([new CkModelId(entry)], result.MovedClosureEntries);
         Assert.True(result.IsGenuineContent);
-        // AB#10648: a moved closure needs the catalog to validate the stamp, which IsSameContent cannot read.
+        // A moved closure needs the catalog to validate the stamp, which IsSameContent cannot read.
         Assert.False(RestoreSystemModelGuard.IsSameContent(Model([entry]), Model(["System-2.8.0"])));
     }
 

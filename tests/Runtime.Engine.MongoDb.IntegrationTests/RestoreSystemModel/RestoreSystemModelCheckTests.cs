@@ -318,7 +318,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     ///     System.Files System-2.5.0), exactly the skew of the published catalog. Fails at ac936506 (content_differs for
     ///     every one of them).
     ///     <para>
-    ///         AB#10648: the models also carry the <c>minEngineVersion</c> the compiler stamps for that closure (the
+    ///         The models also carry the <c>minEngineVersion</c> the compiler stamps for that closure (the
     ///         tenant's System restricts writers, 3.5.71, while the catalog's files carry the 3.5.1 of their first
     ///         publish), as platform-services embeds them. Fails at 6cd9ea14 (content_differs for System.UI and
     ///         System.Files).
@@ -352,7 +352,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         { "closure entry added", "content_differs" },
         { "declared floor lowered", "content_differs" },
         { "writeAccess removed next to a moved closure", "content_differs" },
-        // AB#10648: the minEngineVersion must be exactly the compiler's stamp for the restored closure.
+        // The minEngineVersion must be exactly the compiler's stamp for the restored closure.
         { "minEngineVersion raised above the compiler's stamp", "content_differs" },
         { "minEngineVersion lowered to the published one next to a moved closure", "content_differs" },
         { "minEngineVersion removed", "content_differs" }
@@ -473,7 +473,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
                 fixture.Catalog.PublishFile(published.ModelId, json);
                 withdraw.Add(published.ModelId);
                 var built = AsServiceBuild(published, systemModel);
-                // The skew of AB#10648: the stamp of the service build is above the catalog's.
+                // The stamp skew: the stamp of the service build is above the catalog's.
                 Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, built.MinEngineVersion);
                 await InstallAsync(source, built);
             }
@@ -496,7 +496,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
 
     /// <summary>
     ///     <paramref name="model" /> as a service build against <paramref name="system" /> writes it: the closure names
-    ///     that System and the <c>minEngineVersion</c> is the compiler's stamp for it (AB#10648, CatalogModelResolver).
+    ///     that System and the <c>minEngineVersion</c> is the compiler's stamp for it (CatalogModelResolver).
     /// </summary>
     private static CkCompiledModelRoot AsServiceBuild(CkCompiledModelRoot model, CkCompiledModelRoot system)
     {

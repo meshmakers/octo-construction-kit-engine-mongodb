@@ -4,7 +4,7 @@ using Meshmakers.Octo.ConstructionKit.Engine.Versioning;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelCheck;
 
 /// <summary>
-///     AB#10648: the <c>minEngineVersion</c> of a compiled model is stamped by the compiler from the closure it resolved:
+///     The <c>minEngineVersion</c> of a compiled model is stamped by the compiler from the closure it resolved:
 ///     the highest of the model's own requirement and the <c>minEngineVersion</c> of every resolved dependency
 ///     (<c>CatalogModelResolver</c>). The catalog keeps the stamp of the first publish (System.UI-2.12.0 compiled against
 ///     System-2.8.0: 3.5.1), a service built later embeds the same model version compiled against System-2.11.0, whose
@@ -46,8 +46,8 @@ internal static class RestoreSystemModelEngineStamp
     /// <summary>
     ///     True when the <c>minEngineVersion</c> of <paramref name="restored" /> is the stamp the compiler writes for its
     ///     closure (<see cref="Expected" />) and <paramref name="runningEngine" /> satisfies it. Fails closed: every entry
-    ///     of the restored closure must be in <paramref name="closureAsPublished" />, and the stamp must be set and
-    ///     parsable.
+    ///     of the restored closure must be in <paramref name="closureAsPublished" />, the stamp must be set and parsable,
+    ///     and every published stamp it is computed from must be parsable.
     /// </summary>
     /// <param name="restored">The model read back from the restored database.</param>
     /// <param name="published">The catalog's model of the same id.</param>
@@ -65,6 +65,14 @@ internal static class RestoreSystemModelEngineStamp
 
         var stamp = restored.MinEngineVersion;
         if (stamp == null || !Version.TryParse(stamp, out _))
+        {
+            return false;
+        }
+
+        // CkEngineVersion.Max skips values it cannot parse; a published or closure stamp it cannot parse leaves the
+        // expected value unknown, so the stamp cannot be verified.
+        if (closureAsPublished.Select(d => d.MinEngineVersion).Prepend(published.MinEngineVersion)
+            .Any(v => v != null && !Version.TryParse(v, out _)))
         {
             return false;
         }

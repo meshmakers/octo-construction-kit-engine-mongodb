@@ -65,7 +65,7 @@ internal static class CkCompiledModelCanonicalizer
     internal const string ResolvedClosurePath = "$.dependencies";
 
     /// <summary>
-    ///     AB#10648: the JSON path of <see cref="CkCompiledModelRoot.MinEngineVersion" />, which the compiler stamps from the
+    ///     The JSON path of <see cref="CkCompiledModelRoot.MinEngineVersion" />, which the compiler stamps from the
     ///     resolved closure (the highest requirement of the model and of every resolved dependency). Left out only by
     ///     <see cref="ToCanonicalJson(CkCompiledModelRoot, bool, bool)" /> with <c>withoutMinEngineVersion</c>, after the
     ///     caller validated the stamp on its own (<see cref="RestoreSystemModelEngineStamp" />).

@@ -12,9 +12,9 @@ internal enum RestoreSystemModelContentMatch
     /// <summary>
     ///     Identical except the compiler-stamped members: the resolved dependency closure of a range-retaining model, whose
     ///     entries moved within the declared ranges (<see cref="RestoreSystemModelClosure" />), and/or the
-    ///     <c>minEngineVersion</c> (AB#10648). Genuine once every moved entry names a published version and, when
-    ///     <see cref="RestoreSystemModelContentComparison.MinEngineVersionRestamped" />, the stamp is the one the compiler
-    ///     writes for the restored closure (<see cref="RestoreSystemModelEngineStamp" />).
+    ///     <c>minEngineVersion</c>. Genuine once every moved entry names a published version and, when the stamp was
+    ///     restamped or the closure moved (<see cref="RestoreSystemModelEngineStamp.IsValidationRequired" />), the stamp is
+    ///     the one the compiler writes for the restored closure (<see cref="RestoreSystemModelEngineStamp" />).
     /// </summary>
     CompilerStamped,
 
@@ -66,7 +66,7 @@ internal sealed record RestoreSystemModelContentComparison(
 ///         dependent, the surface check a pin only for a name without a declared range). Classic models (no
 ///         <c>dependencyRanges</c>) resolve by their exact pins: their closure is compared exactly. The
 ///         <c>minEngineVersion</c> the compiler stamps from the closure is left out of the exact comparison as well and
-///         validated by the caller (AB#10648, <see cref="RestoreSystemModelEngineStamp" />).
+///         validated by the caller (<see cref="RestoreSystemModelEngineStamp" />).
 ///     </para>
 /// </summary>
 internal static class RestoreSystemModelClosure
@@ -81,7 +81,7 @@ internal static class RestoreSystemModelClosure
             return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.Identical, []);
         }
 
-        // AB#10648: the minEngineVersion is stamped by the compiler from the closure it resolved; it is left out of the
+        // The minEngineVersion is stamped by the compiler from the closure it resolved; it is left out of the
         // exact comparison here and validated by the caller (RestoreSystemModelEngineStamp).
         var restamped = !string.Equals(readBack.MinEngineVersion, published.MinEngineVersion, StringComparison.Ordinal);
         if (restamped && string.Equals(CkCompiledModelCanonicalizer.ToCanonicalJson(readBack, false, true),

@@ -5,7 +5,7 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelCheck;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.UnitTests.RestoreSystemModel;
 
 /// <summary>
-///     AB#10648: the <c>minEngineVersion</c> of a compiled model is stamped by the compiler from the closure it resolved.
+///     The <c>minEngineVersion</c> of a compiled model is stamped by the compiler from the closure it resolved.
 ///     The restore check accepts a restamped value only when it is exactly the compiler's stamp for the restored closure
 ///     (read from the catalog) and the running engine satisfies it; every other change of the stamp is another content.
 /// </summary>
@@ -99,6 +99,19 @@ public class RestoreSystemModelEngineStampTests
     public void StampOtherThanTheCompilersForTheRestoredClosure_IsAnotherContent(string? stamp)
     {
         Assert.False(IsGenuine(Ui("System-2.11.0", stamp)));
+    }
+
+    [Fact]
+    public void UnparsablePublishedOrClosureStamp_FailsClosed()
+    {
+        var restored = Ui("System-2.11.0", "3.5.71");
+
+        // The closure stamp cannot be parsed: Max would skip it and expect the published 3.5.1.
+        Assert.False(RestoreSystemModelEngineStamp.IsGenuine(Ui("System-2.11.0", "3.5.1"), Published,
+            [SystemModel("System-2.11.0", "garbage", true)], RunningEngine));
+        // The published stamp cannot be parsed: Max would expect only the closure's 3.5.71.
+        Assert.False(RestoreSystemModelEngineStamp.IsGenuine(restored, Ui("System-2.8.0", "x.y"), [System211],
+            RunningEngine));
     }
 
     [Fact]

@@ -162,7 +162,7 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   to the system tenant's version. The resolved closure (`dependencies`) of a range-retaining model is a build artefact:
   it is validated (same names, same major, inside the declared range, published), not compared
   (`RestoreSystemModelClosure`); never compare it exactly again. The same holds for the compiler-stamped
-  `minEngineVersion` (AB#10648): it must be exactly the compiler's stamp for the restored closure (catalog values) and
+  `minEngineVersion`: it must be exactly the compiler's stamp for the restored closure (catalog values) and
   satisfied by the running engine (`RestoreSystemModelEngineStamp`). A new compiler-stamped member is validated the
   same way, never ignored and never compared exactly. A restore that replaces an existing tenant
   checks and raises in a staging database and drops the existing tenant only afterwards: nothing that reads

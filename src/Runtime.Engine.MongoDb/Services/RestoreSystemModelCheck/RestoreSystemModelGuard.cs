@@ -338,7 +338,7 @@ internal sealed class RestoreSystemModelGuard(
     ///     Compares <paramref name="model" /> with the catalog's <paramref name="published" /> (<see cref="CompareContent" />)
     ///     and validates the compiler-stamped members the comparison left out: returns whether the content is genuine and
     ///     the moved closure entries the catalog does not publish (the caller refuses them as
-    ///     <c>dependency_unpublished</c>, so the stamp is not validated then). AB#10648: after a restamp or a closure move
+    ///     <c>dependency_unpublished</c>, so the stamp is not validated then). After a restamp or a closure move
     ///     the <c>minEngineVersion</c> must be the stamp the compiler writes for the restored closure, read from the catalog,
     ///     and the running engine must satisfy it (<see cref="RestoreSystemModelEngineStamp" />); a closure entry the catalog
     ///     does not publish makes the stamp unverifiable, so the content counts as another one.
