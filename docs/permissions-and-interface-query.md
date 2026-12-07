@@ -67,7 +67,10 @@ thousands per run). The audit event works as follows:
   action: queries pass `read` (default parameter), the update/replace/delete overrides pass
   `update`/`replace`/`delete` for their pre-filter, so a write is no longer reported as "read". The
   read message is unchanged; other actions read `performed '<action>' on protected type … without a
-  read grant`. Every call is counted in `octo.datapermissions.audit.violations`.
+  read grant`. Every call is counted in `octo.datapermissions.audit.violations` (tag `client_id`, never the subject).
+  The repository passes the session's client id (`RtSecurityContext.ClientId`): the event's log form
+  (`AuditEvent.LogMessage`, what a host without the event repository writes to its service log) names
+  `Client '<client_id>'`, never the `sub`; the audit trail keeps the subject (AB#10636).
 - `TenantContext.GetRepositoryAuditEventSink()` hands the engine's `AggregatingAuditEventSink`
   (fallback: the plain `IAuditEventSink`) to every `TenantRepository`, so the read filter and the
   engine's write funnel publish first occurrence + one summary per window per (tenant, subject,

@@ -22,6 +22,10 @@
   repository clients whose database user the failed attempt's rollback removed; one ~69 s mongod stall had
   turned into 393-431 failures. Fixtures now also drop their system and child tenant databases on teardown against the
   shared Testcontainer, not only against a local MongoDB. No production code changed.
+- AB#10636 Fix (security): the AuditOnly read violations of `TenantRepository` pass the session's client id to the
+  engine's `DataPermissionAudit`, so their log form (`AuditEvent.LogMessage`) and the counter
+  `octo.datapermissions.audit.violations` (tag `client_id`, formerly `subject`) name the client, never the `sub`. The
+  audit trail keeps the subject. Needs the engine package of AB#10636.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds
