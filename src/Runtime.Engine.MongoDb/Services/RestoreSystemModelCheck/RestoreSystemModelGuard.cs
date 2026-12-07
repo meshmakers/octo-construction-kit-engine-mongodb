@@ -2,6 +2,7 @@ using Meshmakers.Common.Shared;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.ConstructionKit.Engine.Versioning;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories.Entities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
@@ -226,25 +227,37 @@ internal sealed class RestoreSystemModelGuard(
         foreach (var (row, compiled) in dumpModels)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            RestoreSystemModelDecision decision;
-            try
-            {
-                var facts = await GatherFactsAsync(row.Id, compiled, platformModels);
-                decision = RestoreSystemModelDecider.Decide(facts);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(ex, "Restore of tenant '{TenantId}': the CK catalog could not be read for " +
-                                    "'{CkModelId}'", tenantId, row.Id);
-                decision = RestoreSystemModelDecision.Refuse(row.Id, RestoreSystemModelRefusalReason.CatalogUnavailable,
-                    "the CK catalog could not be read, so the model cannot be verified");
-            }
-
-            decisions.Add(decision);
+            decisions.Add(await DecideModelAsync(tenantId, row.Id, compiled, platformModels));
         }
 
         return new RestoreSystemModelCheckResult(decisions,
             decisions.Where(d => d.Action == RestoreSystemModelAction.Refuse).ToList());
+    }
+
+    /// <summary>
+    ///     Decides keep, raise or refuse for one service-managed model of the dump from the catalog's facts
+    ///     (<see cref="RestoreSystemModelDecider" />). Fails closed: a catalog that cannot be read at any point refuses the
+    ///     model (<c>catalog_unavailable</c>).
+    /// </summary>
+    /// <param name="tenantId">The tenant being restored (log only).</param>
+    /// <param name="dumpModelId">The model id of the dump's row.</param>
+    /// <param name="restored">The model read back from the restored database.</param>
+    /// <param name="platformModels">The service-managed models installed in the system tenant.</param>
+    internal async Task<RestoreSystemModelDecision> DecideModelAsync(string tenantId, CkModelId dumpModelId,
+        CkCompiledModelRoot restored, IReadOnlyList<(CkModel Row, CkCompiledModelRoot Compiled)> platformModels)
+    {
+        try
+        {
+            var facts = await GatherFactsAsync(dumpModelId, restored, platformModels);
+            return RestoreSystemModelDecider.Decide(facts);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Restore of tenant '{TenantId}': the CK catalog could not be read for " +
+                                "'{CkModelId}'", tenantId, dumpModelId);
+            return RestoreSystemModelDecision.Refuse(dumpModelId, RestoreSystemModelRefusalReason.CatalogUnavailable,
+                "the CK catalog could not be read, so the model cannot be verified");
+        }
     }
 
     private async Task<RestoreSystemModelFacts> GatherFactsAsync(CkModelId dumpModelId, CkCompiledModelRoot restored,
@@ -260,13 +273,8 @@ internal sealed class RestoreSystemModelGuard(
         IReadOnlyList<CkModelId> unpublishedClosure = [];
         if (published)
         {
-            var catalogModel = await GetPublishedAsync(dumpModelId);
-            var comparison = CompareContent(restored, catalogModel);
-            contentEquals = comparison.IsGenuineContent;
-            if (contentEquals)
-            {
-                unpublishedClosure = await UnpublishedClosureEntriesAsync(comparison);
-            }
+            (contentEquals, unpublishedClosure) =
+                await ValidateContentAsync(restored, await GetPublishedAsync(dumpModelId));
         }
 
         var platform = platformModels
@@ -281,9 +289,9 @@ internal sealed class RestoreSystemModelGuard(
         if (platform is { } p && p.Row.Id.Version.Major == dumpModelId.Version.Major &&
             p.Row.Id.Version.CompareTo(dumpModelId.Version) > 0 && await catalogService.IsExistingAsync(p.Row.Id))
         {
-            var platformComparison = CompareContent(p.Compiled, await GetPublishedAsync(p.Row.Id));
-            platformIdentical = platformComparison.IsGenuineContent &&
-                                (await UnpublishedClosureEntriesAsync(platformComparison)).Count == 0;
+            var (platformGenuine, platformUnpublished) =
+                await ValidateContentAsync(p.Compiled, await GetPublishedAsync(p.Row.Id));
+            platformIdentical = platformGenuine && platformUnpublished.Count == 0;
         }
 
         return new RestoreSystemModelFacts(dumpModelId, published, contentEquals, highestMajor, platform?.Row.Id,
@@ -305,10 +313,15 @@ internal sealed class RestoreSystemModelGuard(
     /// <summary>
     ///     True when the model read back from a tenant database has the canonical content of the catalog's model. Values
     ///     a tenant added to an extensible enum of the model (enum customization) are not part of the published content and
-    ///     are left out; values of a non-extensible enum and every other member count.
+    ///     are left out; values of a non-extensible enum and every other member count. A restamped
+    ///     <c>minEngineVersion</c> or a moved closure needs the catalog to validate the stamp
+    ///     (<see cref="RestoreSystemModelEngineStamp.IsValidationRequired" />), so it counts as another content here.
     /// </summary>
-    internal static bool IsSameContent(CkCompiledModelRoot readBack, CkCompiledModelRoot published) =>
-        CompareContent(readBack, published).IsGenuineContent;
+    internal static bool IsSameContent(CkCompiledModelRoot readBack, CkCompiledModelRoot published)
+    {
+        var comparison = CompareContent(readBack, published);
+        return comparison.IsGenuineContent && !RestoreSystemModelEngineStamp.IsValidationRequired(comparison);
+    }
 
     /// <summary>
     ///     Compares the model read back from a tenant database with the catalog's model like <see cref="IsSameContent" />
@@ -331,6 +344,45 @@ internal sealed class RestoreSystemModelGuard(
         }
 
         return RestoreSystemModelClosure.Compare(readBack, published);
+    }
+
+    /// <summary>
+    ///     Compares <paramref name="model" /> with the catalog's <paramref name="published" /> (<see cref="CompareContent" />)
+    ///     and validates the compiler-stamped members the comparison left out: returns whether the content is genuine and
+    ///     the moved closure entries the catalog does not publish (the caller refuses them as
+    ///     <c>dependency_unpublished</c>, so the stamp is not validated then). After a restamp or a closure move
+    ///     the <c>minEngineVersion</c> must be the stamp the compiler writes for the restored closure, read from the catalog,
+    ///     and the running engine must satisfy it (<see cref="RestoreSystemModelEngineStamp" />); a closure entry the catalog
+    ///     does not publish makes the stamp unverifiable, so the content counts as another one.
+    /// </summary>
+    private async Task<(bool Genuine, IReadOnlyList<CkModelId> UnpublishedClosure)> ValidateContentAsync(
+        CkCompiledModelRoot model, CkCompiledModelRoot published)
+    {
+        var comparison = CompareContent(model, published);
+        if (!comparison.IsGenuineContent)
+        {
+            return (false, []);
+        }
+
+        var unpublished = await UnpublishedClosureEntriesAsync(comparison);
+        if (unpublished.Count > 0 || !RestoreSystemModelEngineStamp.IsValidationRequired(comparison))
+        {
+            return (true, unpublished);
+        }
+
+        var closureAsPublished = new List<CkCompiledModelRoot>();
+        foreach (var entry in (model.Dependencies ?? []).Distinct())
+        {
+            if (!await catalogService.IsExistingAsync(entry))
+            {
+                return (false, []);
+            }
+
+            closureAsPublished.Add(await GetPublishedAsync(entry));
+        }
+
+        return (RestoreSystemModelEngineStamp.IsGenuine(model, published, closureAsPublished, CkEngineVersion.Current),
+            []);
     }
 
     /// <summary>

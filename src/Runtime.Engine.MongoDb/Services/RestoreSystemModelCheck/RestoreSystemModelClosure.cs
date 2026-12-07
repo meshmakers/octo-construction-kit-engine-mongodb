@@ -10,11 +10,13 @@ internal enum RestoreSystemModelContentMatch
     Identical,
 
     /// <summary>
-    ///     Identical except the resolved dependency closure of a range-retaining model, whose entries moved within the
-    ///     declared ranges (<see cref="RestoreSystemModelClosure" />). Genuine once every moved entry names a published
-    ///     version.
+    ///     Identical except the compiler-stamped members: the resolved dependency closure of a range-retaining model, whose
+    ///     entries moved within the declared ranges (<see cref="RestoreSystemModelClosure" />), and/or the
+    ///     <c>minEngineVersion</c>. Genuine once every moved entry names a published version and, when the stamp was
+    ///     restamped or the closure moved (<see cref="RestoreSystemModelEngineStamp.IsValidationRequired" />), the stamp is
+    ///     the one the compiler writes for the restored closure (<see cref="RestoreSystemModelEngineStamp" />).
     /// </summary>
-    ClosureMoved,
+    CompilerStamped,
 
     /// <summary>Another content: a manipulated model.</summary>
     Differs
@@ -23,14 +25,22 @@ internal enum RestoreSystemModelContentMatch
 /// <summary>The comparison of a restored model with the catalog's model of the same id.</summary>
 /// <param name="Match">How the two compare.</param>
 /// <param name="MovedClosureEntries">
-///     With <see cref="RestoreSystemModelContentMatch.ClosureMoved" />: the closure entries of the restored model that
+///     With <see cref="RestoreSystemModelContentMatch.CompilerStamped" />: the closure entries of the restored model that
 ///     differ from the catalog's; each must name a published version. Empty otherwise.
+/// </param>
+/// <param name="MinEngineVersionRestamped">
+///     With <see cref="RestoreSystemModelContentMatch.CompilerStamped" />: the restored <c>minEngineVersion</c> differs
+///     from the catalog's; the caller must validate it with <see cref="RestoreSystemModelEngineStamp" />. False otherwise.
 /// </param>
 internal sealed record RestoreSystemModelContentComparison(
     RestoreSystemModelContentMatch Match,
-    IReadOnlyList<CkModelId> MovedClosureEntries)
+    IReadOnlyList<CkModelId> MovedClosureEntries,
+    bool MinEngineVersionRestamped = false)
 {
-    /// <summary>True unless the content differs.</summary>
+    /// <summary>
+    ///     True unless the content differs. With <see cref="RestoreSystemModelContentMatch.CompilerStamped" /> the caller
+    ///     still checks the moved entries and the stamp before the content counts as genuine.
+    /// </summary>
     public bool IsGenuineContent => Match != RestoreSystemModelContentMatch.Differs;
 }
 
@@ -54,7 +64,9 @@ internal sealed record RestoreSystemModelContentComparison(
 ///         major); it is safe because the closure of a range-retaining model has no effect at run time (resolution and
 ///         requirements use the ranges, the model graph only the names, the upgrade guard no pin of a range-retaining
 ///         dependent, the surface check a pin only for a name without a declared range). Classic models (no
-///         <c>dependencyRanges</c>) resolve by their exact pins: their closure is compared exactly.
+///         <c>dependencyRanges</c>) resolve by their exact pins: their closure is compared exactly. The
+///         <c>minEngineVersion</c> the compiler stamps from the closure is left out of the exact comparison as well and
+///         validated by the caller (<see cref="RestoreSystemModelEngineStamp" />).
 ///     </para>
 /// </summary>
 internal static class RestoreSystemModelClosure
@@ -69,14 +81,24 @@ internal static class RestoreSystemModelClosure
             return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.Identical, []);
         }
 
+        // The minEngineVersion is stamped by the compiler from the closure it resolved; it is left out of the
+        // exact comparison here and validated by the caller (RestoreSystemModelEngineStamp).
+        var restamped = !string.Equals(readBack.MinEngineVersion, published.MinEngineVersion, StringComparison.Ordinal);
+        if (restamped && string.Equals(CkCompiledModelCanonicalizer.ToCanonicalJson(readBack, false, true),
+                CkCompiledModelCanonicalizer.ToCanonicalJson(published, false, true), StringComparison.Ordinal))
+        {
+            return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.CompilerStamped, [], true);
+        }
+
         var moved = MovedWithinDeclaredRanges(readBack, published);
-        if (moved == null || !string.Equals(CkCompiledModelCanonicalizer.ToCanonicalJson(readBack, true),
-                CkCompiledModelCanonicalizer.ToCanonicalJson(published, true), StringComparison.Ordinal))
+        if (moved == null || !string.Equals(CkCompiledModelCanonicalizer.ToCanonicalJson(readBack, true, true),
+                CkCompiledModelCanonicalizer.ToCanonicalJson(published, true, true), StringComparison.Ordinal))
         {
             return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.Differs, []);
         }
 
-        return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.ClosureMoved, moved);
+        return new RestoreSystemModelContentComparison(RestoreSystemModelContentMatch.CompilerStamped, moved,
+            restamped);
     }
 
     /// <summary>
