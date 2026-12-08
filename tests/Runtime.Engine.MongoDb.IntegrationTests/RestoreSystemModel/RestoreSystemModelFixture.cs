@@ -172,10 +172,31 @@ internal sealed class FaultInjectingTenantNotifications(ITenantNotifications inn
         inner.NotifyPosTenantDeleteAsync(tenantId, correlationId);
 }
 
+/// <summary>
+///     The restore check tests run one at a time within a collection: the fixture's state is mutable and shared by its
+///     tests (the injected <see cref="RestoreFaults" />, the models a test publishes to or withdraws from the
+///     <see cref="TestSystemIdentityCatalog" />, the recorded logs). Nothing of it is process-wide: every collection gets
+///     its own fixture instance with its own system database and catalog, and the test tenants carry unique ids. So the
+///     tests are split over three collections by measured duration and the collections run in parallel.
+/// </summary>
 [CollectionDefinition(Name)]
 public class RestoreSystemModelCollection : ICollectionFixture<RestoreSystemModelFixture>
 {
     public const string Name = "RestoreSystemModel";
+}
+
+/// <inheritdoc cref="RestoreSystemModelCollection" />
+[CollectionDefinition(Name)]
+public class RestoreSystemModelClosureCollection : ICollectionFixture<RestoreSystemModelFixture>
+{
+    public const string Name = "RestoreSystemModelClosure";
+}
+
+/// <inheritdoc cref="RestoreSystemModelCollection" />
+[CollectionDefinition(Name)]
+public class RestoreSystemModelStagedRestoreCollection : ICollectionFixture<RestoreSystemModelFixture>
+{
+    public const string Name = "RestoreSystemModelStagedRestore";
 }
 
 /// <summary>

@@ -35,19 +35,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSystemM
 ///     target stays as it was.
 /// </summary>
 [Collection(RestoreSystemModelCollection.Name)]
-public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixture) : IAsyncDisposable
+public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixture)
+    : RestoreSystemModelCheckTestBase(fixture)
 {
-    private static readonly RtCkId<CkTypeId> UserTypeId = new("System.Identity/User");
-    private readonly List<string> _tenants = [];
-    private readonly List<string> _files = [];
-    private MongoClient? _client;
-
-    private ISystemContext Sys => fixture.GetSystemContext();
-
     [Fact]
     public async Task GenuineDumpOfThePlatformsVersion_RestoresUnchanged_AndTheRestrictionHolds()
     {
-        var source = await SourceTenantAsync("genuine", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("genuine", await Fixture.Catalog.LoadAsync(Identity380));
         var archive = await DumpAsync(source);
         var target = NewTenantId("genuinert");
 
@@ -62,7 +56,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task GenuineDump_RestoredOverItsOwnTenant_RestoresUnchanged()
     {
-        var source = await SourceTenantAsync("overown", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("overown", await Fixture.Catalog.LoadAsync(Identity380));
         var before = await SnapshotAsync(source, IdentityName);
         var archive = await DumpAsync(source);
 
@@ -85,7 +79,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [MemberData(nameof(Manipulations))]
     public async Task ManipulatedDump_IsRefusedBeforeTheAttach_AndLeavesNothingBehind(string manipulation)
     {
-        var source = await SourceTenantAsync("manip", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("manip", await Fixture.Catalog.LoadAsync(Identity380));
         await ManipulateAsync(source, manipulation);
         var archive = await DumpAsync(source);
         var target = NewTenantId("maniprt");
@@ -104,9 +98,9 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task ManipulatedDump_RestoredOverAnExistingTenant_LeavesThatTenantUnchanged()
     {
-        var existing = await SourceTenantAsync("keep", await fixture.Catalog.LoadAsync(Identity380));
+        var existing = await SourceTenantAsync("keep", await Fixture.Catalog.LoadAsync(Identity380));
         var before = await SnapshotAsync(existing, IdentityName);
-        var manipulated = await SourceTenantAsync("keepsrc", await fixture.Catalog.LoadAsync(Identity380));
+        var manipulated = await SourceTenantAsync("keepsrc", await Fixture.Catalog.LoadAsync(Identity380));
         await ManipulateAsync(manipulated, "writeAccess removed from the element rows");
         var archive = await DumpAsync(manipulated);
 
@@ -125,7 +119,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [InlineData("4.0.0", "higher_major")]
     public async Task UnpublishedSystemIdentityVersion_IsRefused(string version, string reason)
     {
-        var fake = await fixture.Catalog.LoadAsync(new CkModelId(IdentityName, version), WithoutWriteAccess);
+        var fake = await Fixture.Catalog.LoadAsync(new CkModelId(IdentityName, version), WithoutWriteAccess);
         var source = await SourceTenantAsync("fake", fake);
         var archive = await DumpAsync(source);
         var target = NewTenantId("fakert");
@@ -139,10 +133,10 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task FakeVersion_RestoredOverAnExistingTenantWithoutDrop_IsRefused_AndTheTenantStaysAsItWas()
     {
-        var existing = await SourceTenantAsync("fakekeep", await fixture.Catalog.LoadAsync(Identity380));
+        var existing = await SourceTenantAsync("fakekeep", await Fixture.Catalog.LoadAsync(Identity380));
         var before = await SnapshotAsync(existing, IdentityName);
         var fake = await SourceTenantAsync("fakekeepsrc",
-            await fixture.Catalog.LoadAsync(new CkModelId(IdentityName, "3.99.0"), WithoutWriteAccess));
+            await Fixture.Catalog.LoadAsync(new CkModelId(IdentityName, "3.99.0"), WithoutWriteAccess));
         var archive = await DumpAsync(fake);
 
         var result = await Sys.RestoreTenantAsync(existing, existing, archive, sourceDatabaseName: fake,
@@ -158,7 +152,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task UnknownServiceManagedModel_IsRefused()
     {
-        var source = await SourceTenantAsync("foo", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("foo", await Fixture.Catalog.LoadAsync(Identity380));
         await InstallAsync(source, SmallModel(new CkModelId("System.Foo", "1.0.0"), await SystemIdAsync(source)));
         var archive = await DumpAsync(source);
         var target = NewTenantId("foort");
@@ -171,7 +165,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task GenuineOlderDump_IsRaisedToThePlatformsVersion_AndTheRestrictionHoldsFromTheFirstRequest()
     {
-        var source = await SourceTenantAsync("older", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
+        var source = await SourceTenantAsync("older", await Fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
         var archive = await DumpAsync(source);
         var target = NewTenantId("olderrt");
         using var counters = new CkCounterRecorder();
@@ -192,7 +186,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task GenuineOlderDump_RestoredWithoutAttach_IsRaised_AndTheUserTheCheckCreatedIsDroppedAgain()
     {
-        var source = await SourceTenantAsync("olderna", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
+        var source = await SourceTenantAsync("olderna", await Fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
         var archive = await DumpAsync(source);
         var target = NewTenantId("oldernart");
 
@@ -208,7 +202,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task OlderDumpWithOtherContentThanThePublishedOlderVersion_IsRefused_NotRaised()
     {
-        var source = await SourceTenantAsync("olddiff", await fixture.Catalog.LoadAsync(Identity370, model =>
+        var source = await SourceTenantAsync("olddiff", await Fixture.Catalog.LoadAsync(Identity370, model =>
         {
             WithoutWriteAccess(model);
             model.Description = "self-built";
@@ -224,18 +218,18 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task CatalogUnreachable_FailsClosed()
     {
-        var source = await SourceTenantAsync("nocat", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("nocat", await Fixture.Catalog.LoadAsync(Identity380));
         var archive = await DumpAsync(source);
         var target = NewTenantId("nocatrt");
         CommandResult result;
-        fixture.Catalog.Unreachable = true;
+        Fixture.Catalog.Unreachable = true;
         try
         {
             result = await Sys.RestoreTenantAsync(target, target, archive);
         }
         finally
         {
-            fixture.Catalog.Unreachable = false;
+            Fixture.Catalog.Unreachable = false;
         }
 
         await AssertRefusedAndNothingLeftAsync(result, target, "catalog_unavailable");
@@ -244,7 +238,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task SystemTenantUnreadable_FailsClosed()
     {
-        var source = await SourceTenantAsync("nosys", await fixture.Catalog.LoadAsync(Identity380));
+        var source = await SourceTenantAsync("nosys", await Fixture.Catalog.LoadAsync(Identity380));
         var archive = await DumpAsync(source);
         var target = NewTenantId("nosysrt");
         var systemModels = Database(Sys.DatabaseName).GetCollection<BsonDocument>("CkModel");
@@ -267,10 +261,10 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task ParallelRestores_OneRefused_OneRaised_DoNotSeeEachOther()
     {
-        var bystander = await SourceTenantAsync("bystand", await fixture.Catalog.LoadAsync(Identity380));
-        var manipulated = await SourceTenantAsync("parbad", await fixture.Catalog.LoadAsync(Identity380));
+        var bystander = await SourceTenantAsync("bystand", await Fixture.Catalog.LoadAsync(Identity380));
+        var manipulated = await SourceTenantAsync("parbad", await Fixture.Catalog.LoadAsync(Identity380));
         await ManipulateAsync(manipulated, "writeAccess removed from the element rows");
-        var older = await SourceTenantAsync("parold", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
+        var older = await SourceTenantAsync("parold", await Fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
         var badArchive = await DumpAsync(manipulated);
         var oldArchive = await DumpAsync(older);
         var badTarget = NewTenantId("parbadrt");
@@ -293,8 +287,8 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     [Fact]
     public async Task RestoreScope_ResolvesOnlyTheRestoringTenant_ThroughTheMigrationsRepositoryProvider()
     {
-        var other = await SourceTenantAsync("scopeoth", await fixture.Catalog.LoadAsync(Identity380));
-        var provider = fixture.Provider!.GetRequiredService<IRuntimeRepositoryProvider>();
+        var other = await SourceTenantAsync("scopeoth", await Fixture.Catalog.LoadAsync(Identity380));
+        var provider = Fixture.Provider!.GetRequiredService<IRuntimeRepositoryProvider>();
         var restoring = NewTenantId("scoperst");
 
         Assert.Null(await provider.GetRepositoryAsync(restoring, TestContext.Current.CancellationToken));
@@ -309,487 +303,40 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     }
 
     // ---- resolved dependency closure (AB#10061) ------------------------------------------------------------------
+}
 
-    /// <summary>
-    ///     Regression test of AB#10061: a genuine dump of a fresh tenant with every service-managed model this repository
-    ///     can install - System, the engine's embedded System.StreamData, System.Identity, and the published System.UI,
-    ///     System.Notification and System.Files files - restores unchanged although each model's resolved dependency
-    ///     closure (the services' build: the tenant's System) differs from the catalog's (its first publish: System-2.8.0,
-    ///     System.Files System-2.5.0), exactly the skew of the published catalog. Fails at ac936506 (content_differs for
-    ///     every one of them).
-    ///     <para>
-    ///         The models also carry the <c>minEngineVersion</c> the compiler stamps for that closure (the
-    ///         tenant's System restricts writers, 3.5.71, while the catalog's files carry the 3.5.1 of their first
-    ///         publish), as platform-services embeds them. Fails at 6cd9ea14 (content_differs for System.UI and
-    ///         System.Files).
-    ///     </para>
-    /// </summary>
-    [Fact]
-    public async Task GenuineDumpOfAFreshTenant_ClosuresOfAnotherBuildThanThePublishedOnes_RestoresUnchanged()
-    {
-        await WithPublishedClosureSkewAsync(async (source, names) =>
-        {
-            var archive = await DumpAsync(source);
-            var target = NewTenantId("skewrt");
+/// <summary>
+///     What the restore check tests share: the tenants, files and raw client a test creates (cleaned up after it),
+///     and the helpers that prepare, dump, restore and inspect them. The tests are split over three collections by
+///     measured duration (<see cref="RestoreSystemModelCheckTests" />, <see cref="RestoreSystemModelClosureCheckTests" />,
+///     <see cref="RestoreSystemModelStagedRestoreTests" />), each with its own <see cref="RestoreSystemModelFixture" />.
+/// </summary>
+public abstract class RestoreSystemModelCheckTestBase(RestoreSystemModelFixture fixture) : IAsyncDisposable
+{
+    protected RestoreSystemModelFixture Fixture => fixture;
 
-            var result = await Sys.RestoreTenantAsync(target, target, archive);
+    protected static readonly RtCkId<CkTypeId> UserTypeId = new("System.Identity/User");
+    private readonly List<string> _tenants = [];
+    private readonly List<string> _files = [];
+    private MongoClient? _client;
 
-            Assert.True(result.Success, result.Error);
-            Assert.Equal((await ModelIdsAsync(source)).Order(), (await ModelIdsAsync(target)).Order());
-            foreach (var name in names)
-            {
-                Assert.Equal(await SnapshotAsync(source, name), await SnapshotAsync(target, name));
-            }
-
-            await AssertGenericUserWriteRefusedAsync(await ResolveAsync(target));
-        });
-    }
-
-    public static TheoryData<string, string> ClosureManipulations => new()
-    {
-        { "closure entry of an unpublished version inside the range", "dependency_unpublished" },
-        { "closure entry of another major", "content_differs" },
-        { "closure entry added", "content_differs" },
-        { "declared floor lowered", "content_differs" },
-        { "writeAccess removed next to a moved closure", "content_differs" },
-        // The minEngineVersion must be exactly the compiler's stamp for the restored closure.
-        { "minEngineVersion raised above the compiler's stamp", "content_differs" },
-        { "minEngineVersion lowered to the published one next to a moved closure", "content_differs" },
-        { "minEngineVersion removed", "content_differs" }
-    };
-
-    [Theory]
-    [MemberData(nameof(ClosureManipulations))]
-    public async Task DumpWithAManipulatedClosureOrContent_IsRefused_AndLeavesNothingBehind(string manipulation,
-        string reason)
-    {
-        await WithPublishedClosureSkewAsync(async (source, _) =>
-        {
-            await ManipulateClosureAsync(source, manipulation);
-            var archive = await DumpAsync(source);
-            var target = NewTenantId("skewbad");
-
-            var result = await Sys.RestoreTenantAsync(target, target, archive);
-
-            await AssertRefusedAndNothingLeftAsync(result, target, reason);
-            if (reason == "dependency_unpublished")
-            {
-                Assert.Contains("'System-2.99.0'", result.Error, StringComparison.Ordinal);
-            }
-        });
-    }
-
-    [Fact]
-    public async Task GenuineOlderDump_WithTheClosureOfAnotherBuild_IsRaisedToThePlatformsVersion()
-    {
-        var older = await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess);
-        var source = NewTenantId("skewold");
-        await CreateTenantAsync(source);
-        var systemModel = await fixture.GetService<ICatalogService>()
-            .GetAsync(await SystemIdAsync(source), new OperationResult());
-        Assert.NotNull(systemModel);
-        await InstallAsync(source, AsServiceBuild(older, systemModel));
-        var archive = await DumpAsync(source);
-        var target = NewTenantId("skewoldrt");
-
-        var result = await Sys.RestoreTenantAsync(target, target, archive);
-
-        Assert.True(result.Success, result.Error);
-        var models = await ModelIdsAsync(target);
-        Assert.Contains(Identity380.FullName, models);
-        Assert.DoesNotContain(Identity370.FullName, models);
-        await AssertGenericUserWriteRefusedAsync(await ResolveAsync(target));
-    }
-
-    [Fact]
-    public async Task GenuineOlderDump_WhenThePlatformsVersionHasAnUnpublishedClosureEntry_IsRefused_NotRaised()
-    {
-        var source = await SourceTenantAsync("skewtgt", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(source);
-        var target = NewTenantId("skewtgtrt");
-        var systemModels = Database(Sys.DatabaseName).GetCollection<BsonDocument>("CkModel");
-        var platformRow = Builders<BsonDocument>.Filter.Eq("_id", Identity380.FullName);
-        var closure = (await systemModels.Find(platformRow).FirstAsync(TestContext.Current.CancellationToken))["dependencies"];
-        CommandResult result;
-        await systemModels.UpdateOneAsync(platformRow,
-            Builders<BsonDocument>.Update.Set("dependencies", new BsonArray { "System-2.99.0" }),
-            cancellationToken: TestContext.Current.CancellationToken);
-        try
-        {
-            result = await Sys.RestoreTenantAsync(target, target, archive);
-        }
-        finally
-        {
-            await systemModels.UpdateOneAsync(platformRow, Builders<BsonDocument>.Update.Set("dependencies", closure),
-                cancellationToken: TestContext.Current.CancellationToken);
-        }
-
-        await AssertRefusedAndNothingLeftAsync(result, target, "target_not_published");
-    }
-
-    /// <summary>
-    ///     Runs <paramref name="test" /> with a source tenant whose service-managed models carry the closure of a service
-    ///     build (the tenant's own System), while the test catalog publishes them with the closures of the real catalog;
-    ///     the catalog is put back afterwards. Passes the names of the service-managed models of the source tenant.
-    /// </summary>
-    private async Task WithPublishedClosureSkewAsync(Func<string, IReadOnlyList<string>, Task> test)
-    {
-        var withdraw = new List<CkModelId>();
-        try
-        {
-            var source = NewTenantId("skew");
-            await CreateTenantAsync(source);
-            var system = await SystemIdAsync(source);
-            var catalogService = fixture.GetService<ICatalogService>();
-            var systemModel = await catalogService.GetAsync(system, new OperationResult());
-            Assert.NotNull(systemModel);
-
-            // The engine's embedded System.StreamData, installed as the service embeds it (built against the tenant's
-            // System) and published with the closure of the real catalog.
-            var found = await catalogService.IsExistingAsync(new CkModelIdVersionRange("System.StreamData", "0.0.1"));
-            Assert.True(found is { Exists: true, ModelId: not null }, "the engine embeds System.StreamData");
-            var streamData = await catalogService.GetAsync(found.ModelId!, new OperationResult());
-            Assert.NotNull(streamData);
-            Assert.True(streamData.IsRangeRetaining, "System.StreamData must be range-retaining like the published one");
-            Assert.Equal([system], streamData.Dependencies);
-            fixture.Catalog.PublishFile(streamData.ModelId, await JsonOfAsync(streamData),
-                m => m.Dependencies = [new CkModelId("System-2.8.0")]);
-            withdraw.Add(streamData.ModelId);
-            await InstallAsync(source, streamData);
-
-            // The published files of System.UI, System.Notification and System.Files (and System.Identity), installed
-            // as a service build of today would: with the tenant's System in the closure.
-            foreach (var (file, closure) in new[]
-                     {
-                         ("ck-system.ui-2.12.0.json", "System-2.8.0"), ("ck-system.notification-2.7.0.json", "System-2.8.0"),
-                         ("ck-system.files-1.1.0.json", "System-2.5.0")
-                     })
-            {
-                var json = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "testData",
-                    "publishedSystemModels", file));
-                var published = await DeserializeAsync(json);
-                Assert.Equal([new CkModelId(closure)], published.Dependencies);
-                Assert.Equal(CkEngineVersion.CkV2MinEngineVersion, published.MinEngineVersion);
-                fixture.Catalog.PublishFile(published.ModelId, json);
-                withdraw.Add(published.ModelId);
-                var built = AsServiceBuild(published, systemModel);
-                // The stamp skew: the stamp of the service build is above the catalog's.
-                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, built.MinEngineVersion);
-                await InstallAsync(source, built);
-            }
-
-            await InstallAsync(source, AsServiceBuild(await fixture.Catalog.LoadAsync(Identity380), systemModel));
-
-            var names = (await ModelIdsAsync(source)).Select(i => new CkModelId(i).Name).ToList();
-            Assert.Equal(["System", "System.Files", IdentityName, "System.Notification", "System.StreamData", "System.UI"],
-                names.Order(StringComparer.Ordinal));
-            await test(source, names);
-        }
-        finally
-        {
-            foreach (var id in withdraw)
-            {
-                fixture.Catalog.Withdraw(id);
-            }
-        }
-    }
-
-    /// <summary>
-    ///     <paramref name="model" /> as a service build against <paramref name="system" /> writes it: the closure names
-    ///     that System and the <c>minEngineVersion</c> is the compiler's stamp for it (CatalogModelResolver).
-    /// </summary>
-    private static CkCompiledModelRoot AsServiceBuild(CkCompiledModelRoot model, CkCompiledModelRoot system)
-    {
-        WithClosureOf(model, system.ModelId);
-        model.MinEngineVersion = CkEngineVersion.Max([
-            model.MinEngineVersion, system.MinEngineVersion ?? CkEngineVersion.GetRequiredMinEngineVersion(system)
-        ]);
-        return model;
-    }
-
-    private static CkCompiledModelRoot WithClosureOf(CkCompiledModelRoot model, CkModelId system)
-    {
-        Assert.NotEqual([system], model.Dependencies);
-        model.Dependencies = [system];
-        return model;
-    }
-
-    private async Task ManipulateClosureAsync(string tenantId, string manipulation)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var database = Database(tenantId);
-        var models = database.GetCollection<BsonDocument>("CkModel");
-        var ui = Builders<BsonDocument>.Filter.Eq("_id", "System.UI-2.12.0");
-        var row = await models.Find(ui).FirstAsync(ct);
-        Assert.Equal((await SystemIdAsync(tenantId)).FullName, Assert.Single(row["dependencies"].AsBsonArray).AsString);
-        UpdateDefinition<BsonDocument> update;
-        switch (manipulation)
-        {
-            case "closure entry of an unpublished version inside the range":
-                update = Builders<BsonDocument>.Update.Set("dependencies", new BsonArray { "System-2.99.0" });
-                break;
-            case "closure entry of another major":
-                update = Builders<BsonDocument>.Update.Set("dependencies", new BsonArray { "System-3.0.0" });
-                break;
-            case "closure entry added":
-                update = Builders<BsonDocument>.Update.Push("dependencies", "System.Identity-3.8.0");
-                break;
-            case "declared floor lowered":
-                Assert.Equal("2.5.0", row["dependencyRanges"].AsBsonArray.Single()["floor"].AsString);
-                update = Builders<BsonDocument>.Update.Set("dependencyRanges.0.floor", "2.0.0");
-                break;
-            case "minEngineVersion raised above the compiler's stamp":
-                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, row["minEngineVersion"].AsString);
-                update = Builders<BsonDocument>.Update.Set("minEngineVersion", "999.0.0");
-                break;
-            case "minEngineVersion lowered to the published one next to a moved closure":
-                Assert.NotEqual(CkEngineVersion.CkV2MinEngineVersion, row["minEngineVersion"].AsString);
-                update = Builders<BsonDocument>.Update.Set("minEngineVersion", CkEngineVersion.CkV2MinEngineVersion);
-                break;
-            case "minEngineVersion removed":
-                update = Builders<BsonDocument>.Update.Unset("minEngineVersion");
-                break;
-            case "writeAccess removed next to a moved closure":
-                var types = await database.GetCollection<BsonDocument>("CkType").UpdateManyAsync(
-                    Builders<BsonDocument>.Filter.Eq("ckModelId", Identity380.FullName),
-                    Builders<BsonDocument>.Update.Unset("writeAccess"), cancellationToken: ct);
-                Assert.True(types.ModifiedCount > 0, "the dump must hold restricted identity types");
-                return;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(manipulation), manipulation, null);
-        }
-
-        Assert.Equal(1, (await models.UpdateOneAsync(ui, update, cancellationToken: ct)).ModifiedCount);
-    }
-
-    private async Task<string> JsonOfAsync(CkCompiledModelRoot model)
-    {
-        using var stream = new MemoryStream();
-        await using (var writer = new StreamWriter(stream, leaveOpen: true))
-        {
-            await fixture.GetService<ICkJsonSerializer>().SerializeAsync(writer, model);
-        }
-
-        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-    }
-
-    private async Task<CkCompiledModelRoot> DeserializeAsync(string json)
-    {
-        var result = new OperationResult();
-        var model = await fixture.GetService<ICkJsonSerializer>().DeserializeCompiledModelRootAsync(json, "test", result);
-        Assert.False(result.HasErrors, string.Join("; ", result.Messages));
-        return model;
-    }
-
-    // ---- a restore that replaces an existing tenant is checked and raised in a staging database ---------
-
-    [Fact]
-    public async Task GenuineOlderDump_RestoredOverAnExistingTenant_IsRaisedInStaging_AndReplacesIt()
-    {
-        var existing = await SourceTenantAsync("stgok", await fixture.Catalog.LoadAsync(Identity380));
-        await PutCanaryAsync(existing);
-        var older = await SourceTenantAsync("stgoksrc",
-            await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(older);
-        using var counters = new CkCounterRecorder();
-
-        var result = await Sys.RestoreTenantAsync(existing, existing, archive, sourceDatabaseName: older,
-            dropExistingTenant: true);
-
-        Assert.True(result.Success, result.Error);
-        Assert.False(await HasCanaryAsync(existing), "the restore must replace the existing tenant's database");
-        var models = await ModelIdsAsync(existing);
-        Assert.Contains(Identity380.FullName, models);
-        Assert.DoesNotContain(Identity370.FullName, models);
-        Assert.True(counters.Sum(CkModelImportDiagnostics.RestoreSystemModelRaisedCounterName,
-            ("model", IdentityName)) >= 1);
-        Assert.True(await UserExistsAsync(existing));
-        await AssertGenericUserWriteRefusedAsync(await ResolveAsync(existing));
-        await AssertStagingGoneAsync(existing, expectedRuns: 1, expectedDumps: 1);
-    }
-
-    [Theory]
-    [InlineData(MigrationFault.Throw)]
-    [InlineData(MigrationFault.ReportFailure)]
-    public async Task FailingMigrationOfTheRaise_OverAnExistingTenant_LeavesThatTenantUntouched(MigrationFault fault)
-    {
-        var existing = await SourceTenantAsync("stgmig", await fixture.Catalog.LoadAsync(Identity380));
-        await PutCanaryAsync(existing);
-        var before = await SnapshotAsync(existing, IdentityName);
-        var older = await SourceTenantAsync("stgmigsrc",
-            await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(older);
-        var hitsBefore = fixture.Faults.MigrationFaultsHit;
-        CommandResult result;
-        fixture.Faults.Migration = fault;
-        try
-        {
-            result = await Sys.RestoreTenantAsync(existing, existing, archive, sourceDatabaseName: older,
-                dropExistingTenant: true);
-        }
-        finally
-        {
-            fixture.Faults.Migration = MigrationFault.None;
-        }
-
-        Assert.True(fixture.Faults.MigrationFaultsHit > hitsBefore, "the raise must have run a migration");
-        Assert.False(result.Success);
-        Assert.StartsWith(RestoreSystemModelGuard.RefusalCode, result.Error, StringComparison.Ordinal);
-        Assert.Contains("(upgrade_failed)", result.Error, StringComparison.Ordinal);
-        Assert.Contains($"The existing tenant '{existing}' was not changed", result.Error, StringComparison.Ordinal);
-        await AssertExistingTenantUntouchedAsync(existing, before);
-        await AssertStagingGoneAsync(existing, expectedRuns: 1, expectedDumps: 0);
-    }
-
-    [Fact]
-    public async Task MigrationReportingAFailure_RefusesARestoreIntoANewTenant()
-    {
-        var older = await SourceTenantAsync("migrep", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(older);
-        var target = NewTenantId("migreprt");
-        CommandResult result;
-        fixture.Faults.Migration = MigrationFault.ReportFailure;
-        try
-        {
-            result = await Sys.RestoreTenantAsync(target, target, archive);
-        }
-        finally
-        {
-            fixture.Faults.Migration = MigrationFault.None;
-        }
-
-        await AssertRefusedAndNothingLeftAsync(result, target, "upgrade_failed");
-    }
-
-    [Fact]
-    public async Task CatalogGoingAwayAtAnyPointOfTheStagedRestore_NeverDropsTheExistingTenant()
-    {
-        var existing = await SourceTenantAsync("stgcat", await fixture.Catalog.LoadAsync(Identity380));
-        await PutCanaryAsync(existing);
-        var before = await SnapshotAsync(existing, IdentityName);
-        var older = await SourceTenantAsync("stgcatsrc",
-            await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(older);
-        var reasons = new List<string>();
-
-        // The catalog answers 0, 1, 2, ... reads and then goes away: every point of the check and of the raise is hit
-        // once, up to the first restore that needs no more reads than the catalog gave.
-        CommandResult? success = null;
-        for (var reads = 0; reads <= 60 && success == null; reads++)
-        {
-            CommandResult result;
-            fixture.Catalog.UnreachableAfter(reads);
-            try
-            {
-                result = await Sys.RestoreTenantAsync(existing, existing, archive, sourceDatabaseName: older,
-                    dropExistingTenant: true);
-            }
-            finally
-            {
-                fixture.Catalog.UnreachableAfter(null);
-            }
-
-            if (result.Success)
-            {
-                success = result;
-                break;
-            }
-
-            Assert.StartsWith(RestoreSystemModelGuard.RefusalCode, result.Error, StringComparison.Ordinal);
-            reasons.Add(result.Error!);
-            await AssertExistingTenantUntouchedAsync(existing, before);
-        }
-
-        Assert.NotNull(success);
-        Assert.Contains(reasons, r => r.Contains("(catalog_unavailable)", StringComparison.Ordinal));
-        // The catalog went away after the check admitted the dump and before the raise completed: the gap staging closes.
-        Assert.Contains(reasons, r => r.Contains("(upgrade_failed)", StringComparison.Ordinal));
-        Assert.Contains(Identity380.FullName, await ModelIdsAsync(existing));
-        await AssertStagingGoneAsync(existing, expectedRuns: reasons.Count + 1, expectedDumps: 1);
-    }
-
-    [Fact]
-    public async Task ManipulatedDump_RestoredOverAnExistingTenant_IsRefusedInStaging_AndLeavesNoStagingBehind()
-    {
-        var existing = await SourceTenantAsync("stgman", await fixture.Catalog.LoadAsync(Identity380));
-        await PutCanaryAsync(existing);
-        var before = await SnapshotAsync(existing, IdentityName);
-        var manipulated = await SourceTenantAsync("stgmansrc", await fixture.Catalog.LoadAsync(Identity380));
-        await ManipulateAsync(manipulated, "writeAccess removed from the element rows");
-        var archive = await DumpAsync(manipulated);
-
-        var result = await Sys.RestoreTenantAsync(existing, existing, archive, sourceDatabaseName: manipulated,
-            dropExistingTenant: true);
-
-        Assert.False(result.Success);
-        Assert.StartsWith(RestoreSystemModelGuard.RefusalCode, result.Error, StringComparison.Ordinal);
-        Assert.Contains("(content_differs)", result.Error, StringComparison.Ordinal);
-        await AssertExistingTenantUntouchedAsync(existing, before);
-        await AssertStagingGoneAsync(existing, expectedRuns: 1, expectedDumps: 0);
-    }
-
-    [Fact]
-    public async Task RestoreOverAnExistingTenant_IntoAnotherDatabaseThatHoldsData_IsRefusedBeforeAnythingChanges()
-    {
-        // The copy of the staged archive replaces only its own collections: collections the dump lacks would stay in a
-        // pre-filled target unchecked, so such a target is refused before the existing tenant is touched.
-        var existing = await SourceTenantAsync("stgoth", await fixture.Catalog.LoadAsync(Identity380));
-        await PutCanaryAsync(existing);
-        var before = await SnapshotAsync(existing, IdentityName);
-        var source = await SourceTenantAsync("stgothsrc", await fixture.Catalog.LoadAsync(Identity380));
-        var archive = await DumpAsync(source);
-        var otherDatabase = NewTenantId("stgothdb");
-        await PutCanaryAsync(otherDatabase); // an unattached database that already holds data
-
-        var result = await Sys.RestoreTenantAsync(existing, otherDatabase, archive, sourceDatabaseName: source,
-            dropExistingTenant: true);
-
-        Assert.False(result.Success);
-        Assert.Contains($"the target database '{otherDatabase}' is not the tenant's database", result.Error,
-            StringComparison.Ordinal);
-        await AssertExistingTenantUntouchedAsync(existing, before);
-        Assert.True(await HasCanaryAsync(otherDatabase), "the pre-filled target must stay as it was");
-        Assert.Empty(fixture.Logs.Find(Microsoft.Extensions.Logging.LogLevel.Information,
-            $"Restore of tenant '{existing}': the restore replaces the existing tenant"));
-    }
-
-    [Fact]
-    public async Task GenuineOlderDump_WhoseAttachFails_LeavesNoDatabaseUserTheRaiseCreated()
-    {
-        var older = await SourceTenantAsync("attfail", await fixture.Catalog.LoadAsync(Identity370, WithoutWriteAccess));
-        var archive = await DumpAsync(older);
-        var target = NewTenantId("attfailrt");
-        CommandResult result;
-        fixture.Faults.FailAttachOfTenant = target;
-        try
-        {
-            result = await Sys.RestoreTenantAsync(target, target, archive);
-        }
-        finally
-        {
-            fixture.Faults.FailAttachOfTenant = null;
-        }
-
-        Assert.False(result.Success);
-        Assert.False(await TenantExistsAsync(target));
-        Assert.False(await UserExistsAsync(target), "a user the raise created must not outlive a failed attach");
-    }
+    protected ISystemContext Sys => fixture.GetSystemContext();
 
     // ---- helpers -------------------------------------------------------------------------------------------------
 
-    private const string CanaryCollection = "RestoreCanary";
+    protected const string CanaryCollection = "RestoreCanary";
 
-    private async Task PutCanaryAsync(string tenantId) =>
+    protected async Task PutCanaryAsync(string tenantId) =>
         await Database(tenantId).GetCollection<BsonDocument>(CanaryCollection)
             .InsertOneAsync(new BsonDocument("_id", "canary"), cancellationToken: TestContext.Current.CancellationToken);
 
-    private async Task<bool> HasCanaryAsync(string tenantId) =>
+    protected async Task<bool> HasCanaryAsync(string tenantId) =>
         await Database(tenantId).GetCollection<BsonDocument>(CanaryCollection)
             .CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty,
                 cancellationToken: TestContext.Current.CancellationToken) == 1;
 
     /// <summary>The existing tenant is attached, holds its own data and its CK rows, and its restriction holds.</summary>
-    private async Task AssertExistingTenantUntouchedAsync(string tenantId, string identitySnapshot)
+    protected async Task AssertExistingTenantUntouchedAsync(string tenantId, string identitySnapshot)
     {
         Assert.True(await TenantExistsAsync(tenantId), "a failed staged restore must not drop the existing tenant");
         Assert.True(await HasCanaryAsync(tenantId), "a failed staged restore must not replace the tenant's database");
@@ -802,7 +349,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     ///     Every staging database the restores of <paramref name="tenantId" /> used (from their log lines) is dropped, and
     ///     no database user of one is left.
     /// </summary>
-    private async Task AssertStagingGoneAsync(string tenantId, int expectedRuns, int expectedDumps)
+    protected async Task AssertStagingGoneAsync(string tenantId, int expectedRuns, int expectedDumps)
     {
         var lines = fixture.Logs.Find(Microsoft.Extensions.Logging.LogLevel.Information,
             $"Restore of tenant '{tenantId}': the restore replaces the existing tenant");
@@ -830,7 +377,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         }
     }
 
-    private async Task AssertRefusedAndNothingLeftAsync(CommandResult result, string target, string reason)
+    protected async Task AssertRefusedAndNothingLeftAsync(CommandResult result, string target, string reason)
     {
         Assert.False(result.Success);
         Assert.StartsWith(RestoreSystemModelGuard.RefusalCode, result.Error, StringComparison.Ordinal);
@@ -844,7 +391,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         Assert.DoesNotContain(scratch, await ListDatabasesAsync());
     }
 
-    private async Task AssertGenericUserWriteRefusedAsync(ITenantContext tenant)
+    protected async Task AssertGenericUserWriteRefusedAsync(ITenantContext tenant)
     {
         var repository = tenant.GetTenantRepository();
         var rtId = OctoObjectId.GenerateNewId();
@@ -862,7 +409,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     }
 
     /// <summary>The scratch database the pre-check of the restore of <paramref name="tenantId" /> used, from its log line.</summary>
-    private string ScratchDatabaseOf(string tenantId)
+    protected string ScratchDatabaseOf(string tenantId)
     {
         var line = Assert.Single(fixture.Logs.Find(Microsoft.Extensions.Logging.LogLevel.Information,
             $"Restore of tenant '{tenantId}': checking the service-managed CK models of the dump in scratch database"));
@@ -871,14 +418,14 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return name;
     }
 
-    private string NewTenantId(string prefix)
+    protected string NewTenantId(string prefix)
     {
         var id = $"{prefix}{Guid.NewGuid():N}"[..20];
         _tenants.Add(id);
         return id;
     }
 
-    private async Task<string> SourceTenantAsync(string prefix, CkCompiledModelRoot identity)
+    protected async Task<string> SourceTenantAsync(string prefix, CkCompiledModelRoot identity)
     {
         var tenantId = NewTenantId(prefix);
         await CreateTenantAsync(tenantId);
@@ -886,7 +433,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return tenantId;
     }
 
-    private async Task CreateTenantAsync(string tenantId)
+    protected async Task CreateTenantAsync(string tenantId)
     {
         using var session = await Sys.GetAdminSessionAsync();
         session.StartTransaction();
@@ -894,10 +441,10 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         await session.CommitTransactionAsync();
     }
 
-    private async Task InstallAsync(string tenantId, CkCompiledModelRoot model) =>
+    protected async Task InstallAsync(string tenantId, CkCompiledModelRoot model) =>
         await CkModelImportGuardTests.InstallAsServiceAsync(await ResolveAsync(tenantId), model);
 
-    private async Task<ITenantContext> ResolveAsync(string tenantId)
+    protected async Task<ITenantContext> ResolveAsync(string tenantId)
     {
         using var session = await Sys.GetAdminSessionAsync();
         session.StartTransaction();
@@ -906,10 +453,10 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return tenant;
     }
 
-    private async Task<CkModelId> SystemIdAsync(string tenantId) =>
+    protected async Task<CkModelId> SystemIdAsync(string tenantId) =>
         new((await ModelIdsAsync(tenantId)).Single(id => id.StartsWith("System-", StringComparison.Ordinal)));
 
-    private static CkCompiledModelRoot SmallModel(CkModelId modelId, CkModelId system) => new()
+    protected static CkCompiledModelRoot SmallModel(CkModelId modelId, CkModelId system) => new()
     {
         ModelId = modelId,
         Description = "restore check test model",
@@ -918,7 +465,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
             [new CkAttributeDto { AttributeId = new CkAttributeId("RestoreCheck-1"), ValueType = AttributeValueTypesDto.String }]
     };
 
-    private async Task ManipulateAsync(string tenantId, string manipulation)
+    protected async Task ManipulateAsync(string tenantId, string manipulation)
     {
         var database = Database(tenantId);
         var ct = TestContext.Current.CancellationToken;
@@ -971,7 +518,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         }
     }
 
-    private async Task<string> DumpAsync(string tenantId)
+    protected async Task<string> DumpAsync(string tenantId)
     {
         var archive = Path.Combine(Path.GetTempPath(), $"restorecheck-test-{Guid.NewGuid():N}.archive");
         _files.Add(archive);
@@ -981,7 +528,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return archive;
     }
 
-    private async Task<bool> TenantExistsAsync(string tenantId)
+    protected async Task<bool> TenantExistsAsync(string tenantId)
     {
         using var session = await Sys.GetAdminSessionAsync();
         session.StartTransaction();
@@ -990,7 +537,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return exists;
     }
 
-    private async Task<bool> UserExistsAsync(string databaseName)
+    protected async Task<bool> UserExistsAsync(string databaseName)
     {
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
         var user = string.Format(config.DatabaseUser, databaseName.ToLowerInvariant());
@@ -999,21 +546,21 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return result["users"].AsBsonArray.Count > 0;
     }
 
-    private async Task<List<string>> ListDatabasesAsync() =>
+    protected async Task<List<string>> ListDatabasesAsync() =>
         await (await Client.ListDatabaseNamesAsync(TestContext.Current.CancellationToken))
             .ToListAsync(TestContext.Current.CancellationToken);
 
-    private async Task DropDatabaseAsync(string databaseName) =>
+    protected async Task DropDatabaseAsync(string databaseName) =>
         await Client.DropDatabaseAsync(databaseName.ToLowerInvariant(), TestContext.Current.CancellationToken);
 
-    private async Task<List<string>> ModelIdsAsync(string tenantId) =>
+    protected async Task<List<string>> ModelIdsAsync(string tenantId) =>
         (await Database(tenantId).GetCollection<BsonDocument>("CkModel").Find(FilterDefinition<BsonDocument>.Empty)
             .ToListAsync(TestContext.Current.CancellationToken)).Select(d => d["_id"].AsString).ToList();
 
-    private async Task<string> SnapshotOfPublishedAsync(CkModelId modelId) =>
+    protected async Task<string> SnapshotOfPublishedAsync(CkModelId modelId) =>
         CkCompiledModelCanonicalizer.ToCanonicalJson(await fixture.Catalog.LoadAsync(modelId));
 
-    private async Task<string> ReadBackCanonicalAsync(string tenantId, CkModelId modelId)
+    protected async Task<string> ReadBackCanonicalAsync(string tenantId, CkModelId modelId)
     {
         var context = (TenantContext)Sys;
         var models = await Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.DatabaseCkModelRepository.ReadServiceManagedModelsAsync(
@@ -1022,7 +569,7 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
     }
 
     /// <summary>Every CK document of <paramref name="modelName" /> in the tenant database as comparable text.</summary>
-    private async Task<string> SnapshotAsync(string tenantId, string modelName)
+    protected async Task<string> SnapshotAsync(string tenantId, string modelName)
     {
         var database = Database(tenantId);
         var ct = TestContext.Current.CancellationToken;
@@ -1044,11 +591,11 @@ public sealed class RestoreSystemModelCheckTests(RestoreSystemModelFixture fixtu
         return string.Join("\n", parts);
     }
 
-    private IMongoDatabase Database(string name) => Client.GetDatabase(name.ToLowerInvariant());
+    protected IMongoDatabase Database(string name) => Client.GetDatabase(name.ToLowerInvariant());
 
-    private MongoClient Client => _client ??= CreateClient();
+    protected MongoClient Client => _client ??= CreateClient();
 
-    private MongoClient CreateClient()
+    protected MongoClient CreateClient()
     {
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
         var urlBuilder = new MongoUrlBuilder
