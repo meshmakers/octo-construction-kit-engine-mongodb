@@ -18,8 +18,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 ///         its indexes and all of its documents, plus a type-exact checksum per collection (<see cref="ChecksumAsync" />). A
 ///         restore lists the collections, reads the checksums and the indexes, and touches only what differs: it drops
 ///         collections a test created, re-creates collections a test dropped, replaces the documents of every
-///         collection whose checksum changed, and drops or re-creates indexes that differ. At the end the checksums of
-///         the whole database must equal the captured ones again.
+///         collection whose checksum changed, and drops or re-creates indexes that differ. At the end it verifies what
+///         it wrote (see <see cref="TryRestoreAsync" />).
 ///     </para>
 ///     <para>
 ///         The restore refuses (and the caller re-creates the system tenant the old way) whenever the cheap path could
@@ -35,12 +35,10 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 internal sealed class SystemTenantSnapshot
 {
     private readonly Dictionary<string, CollectionState> _collections;
-    private readonly string _signature;
 
-    private SystemTenantSnapshot(Dictionary<string, CollectionState> collections, string signature)
+    private SystemTenantSnapshot(Dictionary<string, CollectionState> collections)
     {
         _collections = collections;
-        _signature = signature;
     }
 
     /// <summary>The names of the captured collections.</summary>
@@ -59,7 +57,7 @@ internal sealed class SystemTenantSnapshot
                 $"The system database holds '{foreign.Name}' of type '{foreign.Type}'; the snapshot supports collections only.");
         }
 
-        var hash = await ChecksumAsync(database, cancellationToken);
+        var hash = await ChecksumAsync(database, listed.Keys, cancellationToken);
         var collections = new Dictionary<string, CollectionState>(StringComparer.Ordinal);
         foreach (var (name, listing) in listed)
         {
@@ -71,14 +69,54 @@ internal sealed class SystemTenantSnapshot
                 documents, hash.Collections.GetValueOrDefault(name));
         }
 
-        return new SystemTenantSnapshot(collections, hash.Signature);
+        return new SystemTenantSnapshot(collections);
     }
+
+    /// <summary>
+    ///     The collections the last <see cref="TryRestoreAsync" /> call read again after its writes (empty when it wrote
+    ///     nothing, or refused before it wrote).
+    /// </summary>
+    internal IReadOnlyCollection<string> LastVerifiedCollections { get; private set; } = [];
 
     /// <summary>
     ///     Brings <paramref name="database" /> back to the captured state. Returns null when it did, otherwise the reason
     ///     why the cheap path cannot (the database may then be partly restored; the caller re-creates it).
     /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         <b>Which collections are verified after the restore, and why that keeps the isolation.</b> Before it
+    ///         writes, the restore reads the type-exact checksum of every collection and the index specs of every
+    ///         collection and compares them with the snapshot. A collection whose checksum and index specs equal the
+    ///         captured ones is proven unchanged at that moment, and the restore never writes to it, so it is not read
+    ///         again. After the writes the restore verifies exactly the collections it touched: the set of collections
+    ///         must equal the captured set (so a created collection is gone and a dropped one is back), and every
+    ///         collection it re-created, refilled or changed an index of must hash as captured and list the captured
+    ///         index specs. A restore that wrote nothing verifies nothing further. Compared with a second checksum of
+    ///         the whole database this drops most of the documents read after the writes (a reset touches about one
+    ///         collection), and it adds the index check the whole-database checksum did not have.
+    ///     </para>
+    ///     <para>
+    ///         What it does not see, as the whole-database checksum did not either: a write by another client into an
+    ///         untouched collection after the pre-restore checksum. The snapshot is restored between two tests of the
+    ///         same fixture, when no test of that fixture runs, and the database belongs to that fixture alone.
+    ///     </para>
+    /// </remarks>
     internal async Task<string?> TryRestoreAsync(IMongoDatabase database, CancellationToken cancellationToken = default)
+    {
+        var phases = new PhaseClock();
+        LastVerifiedCollections = [];
+        try
+        {
+            return await TryRestoreAsync(database, phases, cancellationToken);
+        }
+        finally
+        {
+            SystemTenantResetCounters.AddRestorePhases(phases.Result);
+        }
+    }
+
+    private async Task<string?> TryRestoreAsync(IMongoDatabase database, PhaseClock phases,
+        CancellationToken cancellationToken)
     {
         var current = await ListCollectionsAsync(database, cancellationToken);
 
@@ -104,7 +142,8 @@ internal sealed class SystemTenantSnapshot
             }
         }
 
-        var hash = await ChecksumAsync(database, cancellationToken);
+        var hash = await ChecksumAsync(database, current.Keys, cancellationToken);
+        phases.PreCheckDone(hash.Documents);
         var dirty = _collections
             .Where(c => current.ContainsKey(c.Key) && hash.Collections.GetValueOrDefault(c.Key) != c.Value.Hash)
             .Select(c => c.Key)
@@ -139,6 +178,8 @@ internal sealed class SystemTenantSnapshot
 
             indexChanges.Add((name, drop, create));
         }
+
+        phases.IndexScanDone();
 
         // 2. Act.
         foreach (var name in created)
@@ -182,9 +223,57 @@ internal sealed class SystemTenantSnapshot
             CollectionIndexCache.Invalidate(database.GetCollection<BsonDocument>(name));
         }
 
-        // 3. Verify: the documents of every collection must hash as captured.
-        var after = await ChecksumAsync(database, cancellationToken);
-        return after.Signature == _signature ? null : "the database hash differs after the restore";
+        // 3. Verify what the restore wrote (see the remarks): the collection set, and the documents and index specs of
+        // every collection it re-created, refilled or changed an index of. The others were proven unchanged above.
+        var touched = dropped.Concat(dirty).Concat(indexChanges.Select(c => c.Collection))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        phases.ActDone(created.Count + touched.Count);
+        if (created.Count + touched.Count == 0)
+        {
+            phases.VerifyDone(0, 0);
+            return null;
+        }
+
+        LastVerifiedCollections = touched;
+        var refusal = await VerifyAsync(database, touched, phases, cancellationToken);
+        return refusal;
+    }
+
+    /// <summary>
+    ///     The self-check after a restore: the collection set equals the captured one, and every collection in
+    ///     <paramref name="touched" /> hashes as captured and lists exactly the captured index specs.
+    /// </summary>
+    private async Task<string?> VerifyAsync(IMongoDatabase database, IReadOnlyList<string> touched, PhaseClock phases,
+        CancellationToken cancellationToken)
+    {
+        var names = (await ListCollectionsAsync(database, cancellationToken)).Keys.ToHashSet(StringComparer.Ordinal);
+        if (!names.SetEquals(_collections.Keys))
+        {
+            phases.VerifyDone(0, 0);
+            return "the collections differ after the restore";
+        }
+
+        var after = await ChecksumAsync(database, touched, cancellationToken);
+        phases.VerifyDone(after.Documents, touched.Count);
+        if (touched.FirstOrDefault(name => after.Collections[name] != _collections[name].Hash) is { } changed)
+        {
+            return $"the documents of '{changed}' differ after the restore";
+        }
+
+        foreach (var name in touched)
+        {
+            var indexes = await ListIndexesAsync(database.GetCollection<BsonDocument>(name), cancellationToken);
+            var expected = _collections[name].Indexes;
+            if (indexes.Count != expected.Count
+                || indexes.Any(i => !expected.TryGetValue(i.Key, out var spec) || !spec.Equals(i.Value)))
+            {
+                return $"the indexes of '{name}' differ after the restore";
+            }
+        }
+
+        return null;
     }
 
     private static bool IsCkCollection(string name) => name.StartsWith("Ck", StringComparison.Ordinal);
@@ -300,8 +389,9 @@ internal sealed class SystemTenantSnapshot
     }
 
     /// <summary>
-    ///     A type-exact checksum of the documents of every collection: count and a SHA-256 over the BSON bytes of every
-    ///     document in <c>_id</c> order, read in one aggregation over all collections (<c>$unionWith</c>).
+    ///     A type-exact checksum of the documents of each of <paramref name="collectionNames" />: count and a SHA-256
+    ///     over the BSON bytes of every document in <c>_id</c> order, read in one aggregation over those collections
+    ///     (<c>$unionWith</c>). A name without a collection hashes as an empty collection.
     /// </summary>
     /// <remarks>
     ///     The bytes carry every value with its BSON type, so a change of the numeric type alone (an Int32 that becomes
@@ -313,13 +403,12 @@ internal sealed class SystemTenantSnapshot
     ///     a snapshot and waits for nothing. A document whose fields were only reordered counts as changed and is
     ///     restored, which is safe.
     /// </remarks>
-    private static async Task<(string Signature, Dictionary<string, string> Collections)> ChecksumAsync(IMongoDatabase database,
-        CancellationToken cancellationToken)
+    private static async Task<(Dictionary<string, string> Collections, long Documents)> ChecksumAsync(
+        IMongoDatabase database, IEnumerable<string> collectionNames, CancellationToken cancellationToken)
     {
-        var names = (await ListCollectionsAsync(database, cancellationToken)).Keys
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        var names = collectionNames.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         var collections = names.ToDictionary(n => n, _ => "0:", StringComparer.Ordinal);
+        Dictionary<string, (long Count, IncrementalHash Hash)>? hashes = null;
         if (names.Count > 0)
         {
             static BsonDocument[] Stages(string name) =>
@@ -335,7 +424,7 @@ internal sealed class SystemTenantSnapshot
                 { "pipeline", new BsonArray(Stages(name)) }
             })));
 
-            var hashes = new Dictionary<string, (long Count, IncrementalHash Hash)>(StringComparer.Ordinal);
+            hashes = new Dictionary<string, (long Count, IncrementalHash Hash)>(StringComparer.Ordinal);
             try
             {
                 using var cursor = await database.GetCollection<BsonDocument>(names[0])
@@ -369,8 +458,36 @@ internal sealed class SystemTenantSnapshot
             }
         }
 
-        var signature = string.Join(";", collections.Select(c => c.Key + "=" + c.Value));
-        return (signature, collections);
+        return (collections, hashes?.Values.Sum(h => h.Count) ?? 0);
+    }
+
+    /// <summary>Measures the phases of one restore for <see cref="SystemTenantResetCounters" />.</summary>
+    private sealed class PhaseClock
+    {
+        private long _mark = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        internal SystemTenantResetCounters.RestorePhases Result { get; private set; } = new() { Calls = 1 };
+
+        internal void PreCheckDone(long documents) =>
+            Result = Result with { PreCheckTicks = Lap(), PreCheckDocuments = documents };
+
+        internal void IndexScanDone() => Result = Result with { IndexScanTicks = Lap() };
+
+        internal void ActDone(int touchedCollections) =>
+            Result = Result with { ActTicks = Lap(), TouchedCollections = touchedCollections };
+
+        internal void VerifyDone(long documents, int collections) => Result = Result with
+        {
+            VerifyTicks = Lap(), VerifyDocuments = documents, VerifiedCollections = collections
+        };
+
+        private long Lap()
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var elapsed = now - _mark;
+            _mark = now;
+            return elapsed;
+        }
     }
 
     private sealed record CollectionListing(string Name, string Type, BsonDocument Options);

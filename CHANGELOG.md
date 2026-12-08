@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- AB#10703 Test: the engine-mongodb integration suite runs faster again, with the same reset isolation. After a
+  snapshot restore `SystemTenantSnapshot` verifies only the collections it wrote (the collection set, and the
+  type-exact checksum and the index specs of every collection it re-created, refilled or changed an index of); the
+  checksums and index specs read before the writes prove the others unchanged. The run's last line now also gives the
+  restore cost per phase. The measurement showed that the restores cost only about 47 s of test work per run; the long
+  pole was `RestoreSystemModelCheckTests`, about 570 s run one test at a time. Its tests are split by measured duration
+  into three classes on collections of their own (`RestoreSystemModelCheckTests`, `RestoreSystemModelClosureCheckTests`,
+  `RestoreSystemModelStagedRestoreTests`), each with its own fixture. `LongestFirstCollectionOrderer` is ranked by the
+  new measurement and also lists the collections of about a minute or more, which otherwise started last and stretched
+  the end of the run. `SystemTenantSnapshotRestoreTests` covers the restore of non-CK documents and indexes. No
+  production code changed.
 - AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
   system tenant before every test (`ImportTestCkModelFixture.ClearCollectionAsync` and the fixtures derived from it)
   now restores a snapshot taken right after its bootstrap (`Fixtures/SystemTenantSnapshot.cs`: collections, documents

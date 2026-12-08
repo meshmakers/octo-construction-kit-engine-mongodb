@@ -188,24 +188,29 @@ public class SystemFixture : DatabaseFixture
     /// </summary>
     internal IMongoDatabase OpenRawSystemDatabase()
     {
-        if (_rawClient is null)
-        {
-            var config = GetService<IOptions<OctoSystemConfiguration>>().Value;
-            var urlBuilder = new MongoUrlBuilder
-            {
-                // Parse, not the string ctor: DatabaseHost is "host:port" (same as the other raw-access tests).
-                Server = MongoServerAddress.Parse(config.DatabaseHost),
-                Username = config.AdminUser,
-                Password = config.AdminUserPassword,
-                AuthenticationSource = config.AuthenticationDatabaseName,
-                DatabaseName = config.AuthenticationDatabaseName,
-                DirectConnection = config.UseDirectConnection
-            };
-            _rawClient = new MongoClient(urlBuilder.ToMongoUrl());
-        }
+        _rawClient ??= CreateRawClient(GetService<IOptions<OctoSystemConfiguration>>().Value);
 
         // Majority like the repository clients, so a test reads what the restore wrote.
         return _rawClient.GetDatabase(SystemDatabaseName,
             new MongoDatabaseSettings { WriteConcern = WriteConcern.WMajority, ReadConcern = ReadConcern.Majority });
+    }
+
+    /// <summary>
+    ///     A plain admin client (no repository layer) for the MongoDB server of <paramref name="config" />. The caller
+    ///     disposes it.
+    /// </summary>
+    internal static MongoClient CreateRawClient(OctoSystemConfiguration config)
+    {
+        var urlBuilder = new MongoUrlBuilder
+        {
+            // Parse, not the string ctor: DatabaseHost is "host:port" (same as the other raw-access tests).
+            Server = MongoServerAddress.Parse(config.DatabaseHost),
+            Username = config.AdminUser,
+            Password = config.AdminUserPassword,
+            AuthenticationSource = config.AuthenticationDatabaseName,
+            DatabaseName = config.AuthenticationDatabaseName,
+            DirectConnection = config.UseDirectConnection
+        };
+        return new MongoClient(urlBuilder.ToMongoUrl());
     }
 }
