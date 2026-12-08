@@ -343,8 +343,9 @@ internal class TenantRepository(
             {
                 // Aggregated per (tenant, subject, type, action) by the AggregatingAuditEventSink the tenant
                 // context hands in (AB#7279): this runs once per repository call, i.e. per query of a ForEach.
+                // AB#10636: the client id names the caller in the event's log form and the counter, never the subject.
                 await DataPermissionAudit.PublishReadViolationAsync(AuditEventSink, TenantId,
-                        securityContext.SubjectId, queriedName, action)
+                        securityContext.SubjectId, queriedName, action, securityContext.ClientId)
                     .ConfigureAwait(false);
             }
         }

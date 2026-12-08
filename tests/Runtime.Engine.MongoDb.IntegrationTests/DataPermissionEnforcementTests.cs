@@ -329,7 +329,8 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
     public async Task AuditOnlyViolations_NameTheRealAction_AndRepeatedReadsAreAggregated()
     {
         // AB#7279: a unique subject keeps the singleton aggregator's keys of other tests out of the way.
-        var subject = RtSecurityContext.ForUser("user-audit-" + Guid.NewGuid().ToString("N"), ["TestOther"]);
+        var subject = RtSecurityContext.ForUser("user-audit-" + Guid.NewGuid().ToString("N"), ["TestOther"])
+            .WithClientId("octo-studio");
         var (repository, _, _, _) = await SeedAsync();
         fixture.Resolver.Table = BuildTable(auditOnly: true);
         try
@@ -360,6 +361,15 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
         // The delete's pre-filter is reported as a delete, not as a read.
         var delete = Assert.Single(violations, e => Equals(e.Metadata!["Action"], "delete"));
         Assert.Contains("performed 'delete' on protected type", delete.Message, StringComparison.Ordinal);
+        // AB#10636: the audit trail names the subject; the log form names the session's client, never the subject.
+        Assert.All(violations, e =>
+        {
+            Assert.Contains(subject.SubjectId!, e.Message, StringComparison.Ordinal);
+            Assert.NotNull(e.LogMessage);
+            Assert.StartsWith("Client 'octo-studio' ", e.LogMessage, StringComparison.Ordinal);
+            Assert.DoesNotContain(subject.SubjectId!, e.LogMessage, StringComparison.Ordinal);
+            Assert.Equal("octo-studio", e.Metadata!["ClientId"]);
+        });
     }
 
     [Fact]
