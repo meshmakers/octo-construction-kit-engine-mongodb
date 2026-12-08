@@ -373,14 +373,16 @@ public static class RuntimeEngineBuilderExtensions
     /// logs one warning (event id 41001, <c>RuntimeReadGuard.UnboundedRead</c>) per pipeline execution and node and
     /// counts <c>octo.engine.runtime_read.unbounded</c>. The caller comes from
     /// <see cref="Meshmakers.Octo.Runtime.Contracts.Repositories.RuntimeReadScope" />; reads outside a pipeline are
-    /// reported with caller <c>unknown</c>, at most once per tenant, CK type and hour. The guard never caps, refuses
-    /// or changes a read.
+    /// reported with caller <c>unknown</c>, at most once per tenant, CK type and hour. The guard itself never caps,
+    /// refuses or changes a read; AB#8911 registers <see cref="RuntimeReadCapPolicy" />, which the node reads with a
+    /// configured take ask before they read (<c>DefaultTake</c>, <c>MaxResultTake</c>, mode <c>Enforce</c>).
     /// </summary>
     /// <remarks>
     /// Opt-in per host; the mesh adapter calls it for its pipeline nodes. The asset repository does not: its GraphQL
     /// API has its own runtime query guard, so a read is never counted twice. Bind the options from your
     /// configuration, e.g. the <c>RuntimeReadGuard</c> section (<see cref="RuntimeReadGuardOptions.SectionName" />:
-    /// <c>Mode</c> <c>Off</c> | <c>Warn</c>, <c>MaxTake</c>); unbound they keep the defaults (<c>Warn</c>, 1000).
+    /// <c>Mode</c> <c>Off</c> | <c>Warn</c> | <c>Enforce</c>, <c>MaxTake</c>, <c>DefaultTake</c>, <c>MaxResultTake</c>);
+    /// unbound they keep the defaults (<c>Warn</c>, 1000, no caps).
     /// The counter is exported on the meter of <c>AddObservability()</c>.
     /// </remarks>
     public static IRuntimeEngineBuilder AddRuntimeReadGuard(this IRuntimeEngineBuilder builder)
@@ -389,6 +391,8 @@ public static class RuntimeEngineBuilderExtensions
         builder.Services.AddMetrics();
         builder.Services.TryAddSingleton<RuntimeReadGuardMetrics>();
         builder.Services.TryAddSingleton<RuntimeReadGuard>();
+        // AB#8911: the cap of the node reads, on the guard's settings, metrics and log.
+        builder.Services.TryAddSingleton(sp => new RuntimeReadCapPolicy(sp.GetRequiredService<RuntimeReadGuard>()));
 
         return builder;
     }

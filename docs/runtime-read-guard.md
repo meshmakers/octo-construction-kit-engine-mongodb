@@ -1,6 +1,6 @@
 ---
-description: "Runtime read guard: unbounded runtime-entity reads of pipeline nodes made visible (warning and metric, no cap)"
-applies_to: src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadGuard*.cs, src/Runtime.Engine.MongoDb/Repositories/MongoDb/TenantRepository.cs, src/Runtime.Engine.MongoDb/Configuration/DependencyInjection/RuntimeEngineBuilderExtensions.cs
+description: "Runtime read guard: unbounded runtime-entity reads of pipeline nodes made visible (warning and metric) and the optional read cap of node reads (DefaultTake, MaxResultTake, Enforce)"
+applies_to: src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadGuard*.cs, src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadCapPolicy.cs, src/Runtime.Engine.MongoDb/Repositories/MongoDb/TenantRepository.cs, src/Runtime.Engine.MongoDb/Configuration/DependencyInjection/RuntimeEngineBuilderExtensions.cs
 ---
 
 ## Why
@@ -8,7 +8,8 @@ applies_to: src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadGuard*.cs, src/
 Pipeline nodes in the mesh adapter read runtime entities directly through the engine (`ITenantRepository` against
 MongoDB). The asset repository's runtime query guard (AB#8898) sits in its GraphQL API and never sees these reads. The
 runtime read guard (AB#9824) makes them visible: **it logs and counts, it never caps, refuses or changes a read** -
-results, paging and errors are the same in every mode. A cap is a later step (AB#8911).
+results, paging and errors are the same in every mode. The optional cap of node reads (AB#8911) is a separate
+service on the same settings, see "Read cap of node reads".
 
 ## What counts as unbounded
 
@@ -60,10 +61,14 @@ Section `RuntimeReadGuard` of the host:
 
 | Key | Values | Default |
 |-----|--------|---------|
-| `Mode` | `Off` (nothing is logged or counted) or `Warn` (case ignored) | `Warn` |
+| `Mode` | `Off` (nothing is logged, counted or capped), `Warn` or `Enforce` (case ignored) | `Warn` |
 | `MaxTake` | the largest `take` that counts as bounded; below 1 = default | `1000` |
+| `DefaultTake` | AB#8911: take of a capped node read without `take`; unset or below 1 = none | unset |
+| `MaxResultTake` | AB#8911: largest total a capped node read returns; unset or below 1 = none | unset |
 
-There is no mode that caps or refuses. A `Mode` that names neither value (for example `Enforce`), or a section that
+The guard itself never caps or refuses; in `Enforce` it reports the reads it observes as in `Warn`. Only the node reads
+that ask `RuntimeReadCapPolicy` are capped or refused (next section). A `Mode` that names none of the values (for
+example `enforce,off` or `2`), or a section that
 cannot be bound, is logged once per value as a warning (event 41002, `RuntimeReadGuard.InvalidConfiguration`, naming
 the invalid and the valid values) and the guard runs as `Warn` - with the configured `MaxTake` for an invalid `Mode`,
 with the default limit for a section that cannot be bound; a misconfiguration never turns the guard off silently. A
@@ -80,6 +85,35 @@ jobs of an archive (`MongoRecomputeJobStore`, read by the computed-column backfi
 data-policy table load and the engine's whole-registry walks: the stale-row purge on tenant create and attach
 (the system registry and the registry rows of every owner) and the registry walk of
 `ISystemContext.ReconcileTenantRegistryAsync`. The mesh adapter chart sets the section from `runtimeReadGuard.mode` / `runtimeReadGuard.maxTake`.
+
+## Read cap of node reads (AB#8911)
+
+`AddRuntimeReadGuard` also registers `RuntimeReadCapPolicy`. A host asks it before a node read with a node-configured
+`take` (the mesh adapter does it in `RtReadPaging` for `GetRtEntitiesByType@1`, `GetRtEntitiesByWellKnownName@1` and
+`GetQueryById@1` simple queries, before paging) and runs the read with the take it returns, or refuses the read.
+
+**Invariant:** with `Warn` or `Enforce` a capped node read never returns more entities than its effective limit and
+never more than the node's own take, and in `Enforce` a read is never capped silently: it is within the limit or
+refused. `Off` and unset caps keep the node's take unchanged (the shipped defaults keep every result).
+
+| Node take | `Warn` | `Enforce` |
+|-----------|--------|-----------|
+| none (null, negative or `int.MaxValue`), `DefaultTake` set | capped to `DefaultTake` (never above `MaxResultTake`) | capped to `DefaultTake` |
+| none, no `DefaultTake` | unchanged (whole result) | refused |
+| above `MaxResultTake` | capped to `MaxResultTake` | refused |
+| above `MaxTake`, no `MaxResultTake` | unchanged | refused (the limit is `MaxTake`) |
+| at or below the limit, or 0 | unchanged | unchanged |
+
+- A capped read logs one warning per execution and node (event 41003, `RuntimeReadGuard.CappedRead`: node type and
+  path, tenant, CK type, take, capped take, limit, mode, pipeline, execution) and counts
+  `octo.engine.runtime_read.unbounded` with `mode=capped`.
+- A refused read logs a warning every time (event 41004, `RuntimeReadGuard.RefusedRead`) and counts with
+  `mode=enforce`; the host fails the node (mesh adapter: `RUNTIME_READ_UNBOUNDED`).
+- A `DefaultTake` or `MaxResultTake` below 1 counts as unset and is logged once (event 41002); an invalid `Mode` runs
+  as `Warn`, never as `Off` or `Enforce`.
+- **Rollout:** switch caps on for an environment only after the guard's warnings (AB#9824) showed which pipelines are
+  affected and those got an explicit take; order: `Warn` everywhere, then `DefaultTake`/`MaxResultTake` per environment,
+  `Enforce` last. Each switch is a configuration change with the usual go.
 
 ## Warning and metric
 
