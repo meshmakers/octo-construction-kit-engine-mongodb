@@ -32,7 +32,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     first number of a new year adds its period entry atomically. Model: Invoice (<c>Number</c> from "InvoiceNumber"),
 ///     CreditNote (<c>Number</c> from "CreditNoteNumber") and LegacyDoc (<c>Number</c> from "LegacyNumber"), all String.
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementCollection.Name)]
 public class AutoIncrementFiscalYearTests(CkModelImportGuardFixture fixture)
 {
     private const string NumberAttribute = "Number";

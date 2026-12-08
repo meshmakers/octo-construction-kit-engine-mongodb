@@ -196,7 +196,7 @@ public class DisplayNameBulkPathIntegrationTests(BlueprintServiceFixture fixture
 /// <summary>
 ///     AB#5945: plain ImportRt (Insert and Upsert) computes rtDisplayName on the bulk path.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class DisplayNameImportRtIntegrationTests(ImportTestCkModelFixture fixture)
 {
     private static readonly OctoObjectId ContinentId = new("66803ecf4aa85720dda96b01");

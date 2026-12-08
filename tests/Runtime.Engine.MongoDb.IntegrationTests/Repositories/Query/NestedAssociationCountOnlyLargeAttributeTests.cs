@@ -25,7 +25,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Q
 ///     runs its own pipeline - asserted on the executed query - and counts them; a paged query still works and reports
 ///     the same total. The data is removed again afterwards, the collection is shared with other test classes.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class NestedAssociationCountOnlyLargeAttributeTests(ImportTestCkModelFixture fixture)
 {
     private const int CountryCount = 20;

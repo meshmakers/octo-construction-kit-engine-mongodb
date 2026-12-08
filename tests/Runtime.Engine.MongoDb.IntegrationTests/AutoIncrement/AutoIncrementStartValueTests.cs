@@ -34,7 +34,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     (<c>TenantOwned</c>); and a partial update that makes a range invalid is refused before anything is written.
 ///     Model: Invoice (<c>Number</c> from "InvoiceNumber", String).
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementCollection.Name)]
 public class AutoIncrementStartValueTests(CkModelImportGuardFixture fixture)
 {
     private const string NumberAttribute = "Number";

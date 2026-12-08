@@ -28,7 +28,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     different items of the same entity never lose each other; concurrent updates of the same item keep the last
 ///     write.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class RecordArrayItemUpdateTests(ImportTestCkModelFixture fixture)
 {
     private const int Iterations = 60;

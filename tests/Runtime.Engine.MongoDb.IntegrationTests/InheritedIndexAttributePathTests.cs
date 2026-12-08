@@ -24,7 +24,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     inherited record path the stored path (<c>attributes.span.attributes.from</c>), the index names keep the
 ///     defining type, and a second index update neither builds nor drops anything.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class InheritedIndexAttributePathTests(ImportTestCkModelFixture fixture)
 {
     private const string RootTypeName = "Process";

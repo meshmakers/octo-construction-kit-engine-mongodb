@@ -21,7 +21,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Q
 ///     multikey index) and values that are no usable point. A record array is kept by its nearest point; a value that
 ///     is no point with two numeric coordinates drops its document and never fails the aggregation.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class NearDistanceStagesTests(ImportTestCkModelFixture fixture)
 {
     private const string PositionPath = "attributes.locations.attributes.position";

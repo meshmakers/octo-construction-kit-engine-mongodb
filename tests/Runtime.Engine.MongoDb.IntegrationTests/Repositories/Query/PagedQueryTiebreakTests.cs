@@ -28,7 +28,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Q
 ///         ways of walking the pages are run here.
 ///     </para>
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class PagedQueryTiebreakTests(ImportTestCkModelFixture fixture)
 {
     private const int EntityCount = 300;

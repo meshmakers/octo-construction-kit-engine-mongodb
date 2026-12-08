@@ -43,7 +43,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     </para>
 ///     The <c>enc:v1</c> vectors are produced with a key generated per test run, the plaintexts are random.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class SecretLegacyReadPathTests
 {
     private static readonly RtCkId<CkTypeId> SecretHolderTypeId = new("Test/SecretHolder");

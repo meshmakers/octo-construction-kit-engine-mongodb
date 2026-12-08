@@ -47,7 +47,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkDistrictTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkMunicipalityTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -81,7 +81,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkMunicipalityTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -116,7 +116,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkMunicipalityTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -147,7 +147,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkMunicipalityTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, TestCkIds.CkStateOrProvinceTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -181,7 +181,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .FieldEquals("Name", "Fusch"));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -212,7 +212,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         query.AddFieldFilterCriteria(FieldFilterCriteria.Create()
             .Field("Name", FieldFilterOperator.Like, "*Zell*"));
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -239,7 +239,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -271,7 +271,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkDistrictTypeId, true);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -302,7 +302,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkMunicipalityTypeId, true);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);
@@ -331,7 +331,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Salzburg has 6 districts, take first 3
@@ -358,7 +358,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Skip without take should throw
@@ -379,7 +379,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Take only (without skip) should work
@@ -408,7 +408,7 @@ public class MultipleOriginIndirectAssociationsRtQueryTests
         var query = Prepare(systemContext, ckCacheService, rtIds, TestCkIds.CkStateOrProvinceTypeId,
             SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, TestCkIds.CkDistrictTypeId, false);
 
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         var resultSet = await query.ExecuteQuery(session, null, null);

@@ -50,7 +50,7 @@ public sealed class RunHeartbeatFixture : IAsyncDisposable
         }
 
         _stop.Dispose();
-        RunProgress.Report("test run finished");
+        RunProgress.Report($"test run finished - {SystemTenantResetCounters.Describe()}");
     }
 
     private static async Task BeatAsync(CancellationToken cancellationToken)

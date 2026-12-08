@@ -8,7 +8,7 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.LargeBinary;
 
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class LocalDirectoryRepositoryTemporaryBinaryTests(ImportTestCkModelFixture fixture)
 {
     [Fact]

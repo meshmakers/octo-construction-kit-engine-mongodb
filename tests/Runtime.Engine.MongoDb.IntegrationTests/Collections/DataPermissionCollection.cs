@@ -13,3 +13,13 @@ public class DataPermissionCollection : ICollectionFixture<DataPermissionTestFix
 {
     public const string Name = "DataPermission";
 }
+
+/// <summary>
+///     Its own <see cref="DataPermissionTestFixture" /> for the differential, hidden-equals-missing and deep graph
+///     classes, split from <see cref="DataPermissionCollection" /> so the two halves run in parallel.
+/// </summary>
+[CollectionDefinition(Name)]
+public class DataPermissionDifferentialCollection : ICollectionFixture<DataPermissionTestFixture>
+{
+    public const string Name = "DataPermissionDifferential";
+}

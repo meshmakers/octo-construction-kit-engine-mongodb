@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     whatever the payload and however the record is addressed (stored type, sibling type of the shared Location
 ///     collection, abstract base type), while the caller's own visible record still answers the validation error.
 /// </summary>
-[Collection(DataPermissionCollection.Name)]
+[Collection(DataPermissionDifferentialCollection.Name)]
 public class DataPermissionHiddenEqualsMissingTests(DataPermissionTestFixture fixture)
 {
     public enum PolicyConfiguration

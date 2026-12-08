@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.L
 /// <summary>
 ///     AB#6248: GridFS bytes of linked binaries are deleted/replaced only after the transaction has committed.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class LinkedBinariesAfterCommitTests(ImportTestCkModelFixture fixture)
 {
     private const long CustomersSize = 5401;

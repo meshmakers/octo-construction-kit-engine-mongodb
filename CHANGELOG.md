@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
+  system tenant before every test (`ImportTestCkModelFixture.ClearCollectionAsync` and the fixtures derived from it)
+  now restores a snapshot taken right after its bootstrap (`Fixtures/SystemTenantSnapshot.cs`: collections, documents
+  and indexes, checked with a type-exact checksum per collection). The old reset dropped the database and bootstrapped it again, about one second
+  each, several hundred times per run. A change the snapshot cannot undo cheaply (a CK model collection, collection
+  options, a view) falls back to the full re-create. The longest collections are split by measured duration: the test
+  CK model classes into four collections, with `ExpectedRtVersionTests` on its own, and auto-increment and data
+  permission into two each. `LongestFirstCollectionOrderer` starts the longest collections first; xUnit's default
+  collection order is random. The run reports its bootstrap, snapshot restore and fallback counts at the end.
+  `SystemTenantSnapshotIsolationTests` proves that a reset leaves nothing of the previous test.
+  `TiebreakIndexUpgradeLockTests` runs in a collection of its own without parallel collections (timing-dependent race,
+  known flaky as AB#10588, root cause not fixed here). `CkTypeQueryTests`, `SingleOriginRtQueryTests` and
+  `MultipleOriginIndirectAssociationsRtQueryTests` dispose their sessions, so no open transaction delays a reset or a
+  teardown drop. No production code changed.
+- AB#10599 Fix (tests only): a failed system tenant reset no longer leaves an integration test fixture without its
+  system tenant for the rest of the run. Fixture resets go through `SystemFixture.ResetSystemTenantAsync`, which
+  creates a missing system tenant again instead of refusing like `ClearSystemTenantAsync`, and first drops the cached
+  repository clients whose database user the failed attempt's rollback removed; one ~69 s mongod stall had
+  turned into 393-431 failures. Fixtures now also drop their system and child tenant databases on teardown against the
+  shared Testcontainer, not only against a local MongoDB. No production code changed.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds

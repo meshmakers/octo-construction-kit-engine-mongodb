@@ -39,6 +39,27 @@ public class CkModelImportGuardCollection : ICollectionFixture<CkModelImportGuar
     public const string Name = "CkModelImportGuard";
 }
 
+/// <summary>
+///     Its own <see cref="CkModelImportGuardFixture" /> for the auto-increment classes (start values, fiscal years,
+///     modifiers, upgrade). Split from <see cref="CkModelImportGuardCollection" />, where they ran one after another
+///     for most of the suite's wall clock; each collection has its own fixture instance and runs in parallel.
+/// </summary>
+[CollectionDefinition(Name)]
+public class AutoIncrementCollection : ICollectionFixture<CkModelImportGuardFixture>
+{
+    public const string Name = "AutoIncrement";
+}
+
+/// <summary>
+///     Its own <see cref="CkModelImportGuardFixture" /> for the auto-increment release, gap report and released
+///     document lock classes (see <see cref="AutoIncrementCollection" />).
+/// </summary>
+[CollectionDefinition(Name)]
+public class AutoIncrementReleaseCollection : ICollectionFixture<CkModelImportGuardFixture>
+{
+    public const string Name = "AutoIncrementRelease";
+}
+
 /// <summary>Counts pre/post tenant-update notifications.</summary>
 public sealed class RecordingTenantNotifications : ITenantNotifications
 {

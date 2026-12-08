@@ -27,7 +27,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     to a Country; owned-only callers keep their own Countries; unrestricted callers and tenants
 ///     without policies get exactly the pre-permission result.
 /// </summary>
-[Collection(DataPermissionCollection.Name)]
+[Collection(DataPermissionDifferentialCollection.Name)]
 public class DeepGraphDataPermissionTests(DataPermissionTestFixture fixture)
 {
     private static readonly RtSecurityContext Management =

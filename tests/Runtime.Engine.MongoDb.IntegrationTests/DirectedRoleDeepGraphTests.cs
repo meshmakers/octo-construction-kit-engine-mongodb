@@ -30,7 +30,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     These tests seed everything they need themselves, so the bare test-CK-model fixture — the one
 ///     the other wiping classes already use — is the right home.
 /// </remarks>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelIndexCollection.Name)]
 public class DirectedRoleDeepGraphTests
 {
     private static readonly RtCkId<CkAssociationRoleId> ReferencesRoleId = new("Test/References");

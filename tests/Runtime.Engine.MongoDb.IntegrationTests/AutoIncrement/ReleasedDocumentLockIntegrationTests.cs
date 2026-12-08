@@ -36,7 +36,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     of the stored content is a no-op; a tenant dump restored with mongorestore and attached brings documents, the
 ///     counter and the audit entries back, and numbering goes on from the restored counter.
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementReleaseCollection.Name)]
 public partial class ReleasedDocumentLockIntegrationTests(CkModelImportGuardFixture fixture)
 {
     private const string StateAttribute = "DocumentState";

@@ -26,7 +26,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     exception a missing record raises (<see cref="HiddenRecord_IsRefusedExactlyLikeAMissingOne" />). Covers creator-owned (Continent) and owner-attribute-owned (Ticket) types, full and
 ///     owned-only grants, callers without any grant, a read-only and a write-only role, and the system context.
 /// </summary>
-[Collection(DataPermissionCollection.Name)]
+[Collection(DataPermissionDifferentialCollection.Name)]
 public class DataPermissionEvaluatorDifferentialTests(DataPermissionTestFixture fixture)
 {
     private static readonly RtSecurityContext Management = RtSecurityContext.ForUser("user-m", ["TestManagement"]);

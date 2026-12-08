@@ -16,7 +16,7 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Query;
 
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class CkTypeQueryTests
 {
     private readonly ImportTestCkModelFixture _fixture;
@@ -35,7 +35,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Act
@@ -52,7 +52,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Filter for Test/Customer (without version) - should match Test-1/Customer-1
@@ -72,7 +72,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // First get all CkTypes to see the actual IDs in the database
@@ -102,7 +102,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Filter for multiple types
@@ -127,7 +127,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Get count without filter
@@ -151,7 +151,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Get count without filter
@@ -175,7 +175,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Filter for Test model
@@ -196,7 +196,7 @@ public class CkTypeQueryTests
         // Arrange
         var query = CreateQuery();
         var systemContext = _fixture.GetSystemContext();
-        var session = await systemContext.GetAdminSessionAsync();
+        using var session = await systemContext.GetAdminSessionAsync();
         session.StartTransaction();
 
         // Filter for non-existing model

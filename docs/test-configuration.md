@@ -70,9 +70,11 @@ Two consequences worth keeping:
   lines (below) or the .trx times first. Misreading this once cost real time — the run was reported as
   stuck for twenty minutes while the actual cause, the `System.StreamData` resolve failure, had been in
   the log within seconds.
-- **The cost driver is fixture setup, and it is invisible in every per-test duration.** Each of the
-  ~17 collection fixtures creates its own system tenant and imports the CK models; xUnit attributes
-  that to no test at all. If this suite needs to get faster, that is the place, not the tests.
+- **The wall clock is the longest collection, not fixture setup.** A full run in December 2026 spent 115 s in
+  the setup of 38 fixtures (all in parallel, in the first minutes), but one collection of 40 classes ran on its own
+  for most of the run, resetting its system tenant before almost every test (about one second each). Before making
+  the suite faster, read the trx timeline (start and end time per test, concurrency per minute), not only the
+  fixture setup lines.
 
 ### Progress and bounded teardown
 
@@ -97,6 +99,42 @@ a finished run could otherwise be held open. Tests that create a throwaway tenan
 `Fixtures/ThrowawayTenant.cs` in a `finally`, so a failing test no longer leaves `streamdrop*` tenants
 and their databases behind in the shared container.
 
+**Fixtures drop their databases on teardown.** `DatabaseFixture.DisposeServicesAsync` drops every child tenant
+database the fixture's system registry still names, then the fixture's system database, raw through the admin client
+(not a tenant delete, whose ownership and two-phase rules a test may have left refusing on purpose). This holds for the
+shared Testcontainer as well as for a local MongoDB: a database left behind keeps its WiredTiger data handles and cache
+pages in the shared mongod for the rest of the run. Database users stay; they cost no measurable memory.
+
+**A failed system tenant reset does not wedge the fixture.** Resets go through `SystemFixture.ResetSystemTenantAsync`,
+never `ISystemContext.ClearSystemTenantAsync` directly. The clear drops the system tenant and creates it again; when the
+re-creation fails (one mongod stall is enough), its rollback removes the database and the database user, and every
+later clear refuses with "system tenant database does not exist"; the cached repository clients keep connections whose
+user was dropped, so every later access answers "requires authentication", even after the user exists again. The
+fixture reset clears an existing system tenant as before; when the tenant is missing or the check fails, it drops the
+cached clients of the system database (`InvalidateTenantRepositoryClientsAsync`), drops what a failed attempt left of
+the fixture's own database and creates the system tenant again.
+The failed reset still fails its own test; the next one starts over (`SystemTenantResetRecoveryTests`).
+
+**One bootstrap per fixture, a snapshot reset per test.** Every fixture bootstraps its system tenant once. Fixtures
+run in parallel on databases of their own, so one bootstrap cannot be shared between them. A fixture whose tests reset
+before they write (`ImportTestCkModelFixture` and the fixtures derived from it, `ClearCollectionAsync`) captures its
+freshly bootstrapped database once (`Fixtures/SystemTenantSnapshot.cs`: every collection with its options, indexes
+and documents, plus a type-exact checksum per collection: a SHA-256 over the BSON bytes of every document in `_id`
+order, so a value that only changes its numeric type or its fraction is seen) and resets from that snapshot in place. The reset drops the collections a test created,
+re-creates the ones it dropped, replaces the documents of every collection whose hash changed, and drops or re-creates
+the indexes that differ. At the end the checksums must match the captured ones (not `dbHash`, which waits behind every open transaction in the database, and not a sum of `$toHashedIndexKey`,
+which treats equal numbers of different types as one and cuts doubles down to whole numbers). Two pieces of process state go with it: the
+reset invalidates the cached index lists of the sort index hints (`CollectionIndexCache`), which the full re-create
+invalidated as a side effect of the bootstrap, and the capture waits until no engine lock is held (`SysLock`), so that a
+lock the bootstrap's background work held at that moment is never put back. The snapshot cannot undo some changes
+cheaply: a CK model collection (`Ck*`, which the process also holds in its CK cache), a view or time-series
+collection, or changed collection options. For those, the reset falls back to the full re-create
+(`ResetSystemTenantAsync` plus the test CK model import) and captures the snapshot again; the fallback is reported
+with its reason. The run's last line counts bootstraps, snapshot restores and fallbacks (`SystemTenantResetCounters`).
+`SystemTenantSnapshotIsolationTests` proves that a reset leaves no document, collection or index of the previous test
+(compared byte for byte, including a value that only changed its numeric type or fraction and an index
+option) and that a CK change falls back.
+
 Swallowing a teardown failure loses it as a test result, deliberately: the reported line is the only
 trace, and the run's red/green verdict is already decided by the tests themselves.
 
@@ -114,8 +152,20 @@ round-trip gate lives in `RoundTrip/` (`CkMetaModelRoundTripTests`, `CkMetaModel
 `parallelizeAssembly: false`):
 
 - Tests inside one collection run serially; collections run concurrently. The wall clock is the
-  longest collection chain plus fixture setup, not the sum of all tests. Today the critical path is
-  `BlueprintServiceIntegrationTests` (~31 tests, one collection) and `DirectedRoleDeepGraphTests`.
+  longest collection chain plus fixture setup, not the sum of all tests. The classes on the test CK model are spread
+  over `ImportTestCkModelCollection`, `ImportTestCkModelQueryCollection`, `ImportTestCkModelIndexCollection` and
+  `ExpectedRtVersionCollection`; the auto-increment classes over `AutoIncrementCollection` and
+  `AutoIncrementReleaseCollection`; the data permission classes over `DataPermissionCollection` and
+  `DataPermissionDifferentialCollection`. Each collection has its own fixture instance, and the classes are spread by
+  measured duration. Add a new class to the shortest fitting collection.
+- `TiebreakIndexUpgradeLockTests` has a collection of its own, `TiebreakIndexUpgradeLockCollection`, with
+  `DisableParallelization = true`: its import race against the index upgrade was timing dependent while seven other
+  collections loaded the same mongod (green alone). xUnit runs such a collection after all parallel collections, alone;
+  it takes about a minute. This isolates a known flaky test, it does not fix its root cause.
+- **Dispose every session a test opens** (`using var session = await systemContext.GetAdminSessionAsync();`). A
+  session left with an open transaction holds its locks until mongod aborts the transaction after 60 s: the next
+  snapshot reset or the fixture's teardown drop waits that long (a teardown is abandoned after 60 s and the database
+  stays in the server).
 - `SeedValueGuardBlueprintIntegrationTests` (`TestBlueprints/.../SeedGuardBp`, CK type
   `Test/SeedGuardEntity`) proves the engine's seed value guard against a real tenant: a blueprint update
   with empty/omitted seed values keeps non-empty tenant values (Merge and Full), reports them, applies them

@@ -33,7 +33,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     one number after the retry, and <c>End</c> is never passed.
 ///     Model: Note (no auto-increment) and Ticket (<c>Number</c> from the counter "TicketNumber", which starts at 41).
 /// </summary>
-[Collection(CkModelImportGuardCollection.Name)]
+[Collection(AutoIncrementCollection.Name)]
 public class AutoIncrementModifierTests(CkModelImportGuardFixture fixture)
 {
     private const int CounterStart = 41;

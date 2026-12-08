@@ -32,7 +32,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.Q
 ///     pipelines with stages around the match keep the planner's choice; a hint that names a dropped index is retried
 ///     without it.
 /// </summary>
-[Collection(ImportTestCkModelCollection.Name)]
+[Collection(ImportTestCkModelQueryCollection.Name)]
 public class PagedQuerySortHintTests(ImportTestCkModelFixture fixture)
 {
     private const int EntityCount = 3_000;
