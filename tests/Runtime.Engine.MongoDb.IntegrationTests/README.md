@@ -42,7 +42,9 @@ suite in about 6 minutes.
   skipped with "The CrateDB memory breaker never tripped" in most runs, with 2, 4 and 8 CPUs alike, and passed in the one
   run without a limit; the other three stress tests tripped the breaker and passed every time. A skip proves nothing and
   fails nothing; the nightly Linux run (`octo-construction-kit-engine-mongodb-Performance`) tripped the breaker in all four
-  tests (runs 79174, 71153, 70255).
+  tests (runs 79174, 71153, 70255). Later both archive tests skipped locally on a cold JVM or a loaded machine and in the
+  Performance run 164461, because their writers did not overlap by chance any more. Since then they no longer rely on
+  chance: see *Stress tests* below.
 - **One container per CrateDB fixture.** Each CrateDB fixture belongs to exactly one xUnit collection, so it starts one
   container, and the tests that share it run one after the other. At most three CrateDB containers exist at once (two
   without the stress tests).
@@ -247,6 +249,15 @@ the stress tests run in the pipeline `octo-construction-kit-engine-mongodb-Perfo
 test is a correctness finding: the write lost rows silently or the recompute flipped to an incomplete generation. A
 stress test that saw no breaker trip is skipped with that reason, it never passes without proving anything.
 
+The archive tests make the trip likely instead of leaving it to chance. One of their statements needs about
+1.7 MB, far below the breaker limit, so the breaker trips only when the eight writers' statements overlap; on a cold JVM
+or a loaded machine writers that start one after the other serialise and nothing trips. So each test first runs one
+uncounted warm-up round at the default limits (it opens a connection per writer and warms CrateDB and the client), every
+writer builds its data points before a round starts, and all writers are released together
+(`StreamDataWriteLoss/StressRounds.ReleaseTogetherAsync`). A test runs at least three rounds and then more until a round
+tripped the breaker or half the stress budget has passed (`StressRounds.RunUntilTrippedAsync`); only then does it skip.
+Every round checks every writer as before. `StressRoundsTests` (no container, in the CI) pins the release and the rounds.
+
 Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
 test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).
 Under a tight breaker a CrateDB statement can stay in `sys.jobs` without ever returning; without the budget the test, and
@@ -255,8 +266,10 @@ take it, and the calls of the code under test that accept a token), the wait end
 statements still running are listed, killed (`KILL ALL`) and the breaker is reset, and the test fails with a
 `TimeoutException` naming them. `KILL ALL` only reaches the collection's own container: the connection is built from the
 container the fixture started (its host name and mapped port), never from a configured connection string, and nothing is
-sent unless that container reports itself running. The tests drop their tables in `finally` with a clean-up token of
-their own (`StressTestBudget.RunCleanupAsync`, 2 minutes), so a timeout leaves no tables to the next test.
+sent unless that container reports itself running. Every round creates its tables inside a `try` (the rollup tests seed
+their source there too, `Rig.SeedAsync`) whose `finally` drops the tenant's tables with a clean-up token of its own
+(`StressTestBudget.RunCleanupAsync`, 2 minutes), so a round that fails, also while seeding, leaves no tables to the next
+round or test. After a timeout the clean-up runs once the abandoned round ends, which the killed statements let it do.
 `StressTestBudgetTests` and `CrateMemoryPressureKillTargetTests` (no container, in the CI) pin these paths.
 
 Run them locally (Docker running, solution built in DebugL):

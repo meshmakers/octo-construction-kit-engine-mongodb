@@ -53,6 +53,13 @@
   new measurement and also lists the collections of about a minute or more, which otherwise started last and stretched
   the end of the run. `SystemTenantSnapshotRestoreTests` covers the restore of non-CK documents and indexes. No
   production code changed.
+- AB#10595 Test: the archive memory-pressure stress tests no longer skip because their writers happened not to overlap
+  (both skipped in Performance run 164461 and in local runs on a cold JVM or a loaded machine: 0 breaker trips in runs of
+  13 to 21 s). Each test now runs an uncounted warm-up round at the default limits, builds every writer's data points
+  before a round starts, releases all writers together, and repeats rounds (at least three) until the breaker tripped or
+  half the stress budget has passed; only then does it skip. What a round checks is unchanged. The rollup stress tests
+  seed their source inside the guarded block, so a seed that runs out of the budget leaves no tables behind. Test and
+  docs change only.
 - AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
   system tenant before every test (`ImportTestCkModelFixture.ClearCollectionAsync` and the fixtures derived from it)
   now restores a snapshot taken right after its bootstrap (`Fixtures/SystemTenantSnapshot.cs`: collections, documents
