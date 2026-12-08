@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#8911 New: read cap of pipeline node reads (Feature AB#8793, part 2 of AB#9824). The runtime read guard section
+  `RuntimeReadGuard` gets mode `Enforce` and the options `DefaultTake` and `MaxResultTake` (both unset by default, so
+  nothing changes); `AddRuntimeReadGuard` registers `RuntimeReadCapPolicy`, which a host asks before a node read with a
+  node-configured take: without take it uses `DefaultTake`, above `MaxResultTake` it cuts the take in `Warn` and refuses
+  in `Enforce` (also without take and without `DefaultTake`, and above `MaxTake` when `MaxResultTake` is unset). Capped
+  reads log event 41003 once per execution and node and count `octo.engine.runtime_read.unbounded` with
+  `mode=capped`; refusals log event 41004 and count with `mode=enforce`. A cap below 1 is unset and logged (41002). The
+  guard's own reads (internal reads of the host) stay warn-only in `Enforce`. Docs: `docs/runtime-read-guard.md`
+  ("Read cap of node reads"). Tests: `RuntimeReadCapPolicyTests`.
+
 - AB#9630 Fix: a restore over an existing child tenant keeps the tenant's parent. `RestoreTenantAsync` reads the
   parent from the tenant's platform registry row before the drop and attaches the restored database under that parent
   (platform row and the parent's own child row in one transaction) instead of under the system tenant. A platform row

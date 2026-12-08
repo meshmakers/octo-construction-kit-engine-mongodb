@@ -152,20 +152,37 @@ public sealed class RuntimeReadGuardTests : IDisposable
     }
 
     [Fact]
-    public void Defaults_AreWarnAnd1000_AndNoModeBeyondOffAndWarnExists()
+    public void Defaults_AreWarnAnd1000_WithoutCaps()
     {
-        // AB#9824 is visibility only: the default warns, and no mode that caps or refuses a read exists (AB#8911).
+        // AB#9824 is visibility only: the default warns. AB#8911 adds Enforce and the caps, all off by default.
         var options = new RuntimeReadGuardOptions();
         Assert.Equal("Warn", options.Mode);
         Assert.True(options.TryGetMode(out var mode));
         Assert.Equal(RuntimeReadGuardMode.Warn, mode);
         Assert.Equal(1000, options.MaxTake);
         Assert.Equal(1000, RuntimeReadGuardOptions.DefaultMaxTake);
-        Assert.Equal(["Off", "Warn"], Enum.GetNames<RuntimeReadGuardMode>());
+        Assert.Equal(["Off", "Warn", "Enforce"], Enum.GetNames<RuntimeReadGuardMode>());
+        Assert.Null(options.DefaultTake);
+        Assert.Null(options.MaxResultTake);
+    }
+
+    [Fact]
+    public void Enforce_ObservedReads_AreReportedAsInWarn_NeverRefused()
+    {
+        // AB#8911: the guard's own reads (internal reads of the host) stay warn-only in Enforce.
+        _options.Mode = "Enforce";
+        using var execution = RuntimeReadScope.BeginExecution(new RuntimeReadExecution(Tenant, "p", null, "f", "e"));
+        using (RuntimeReadScope.BeginNode("A@1", "A@1", "0:A@1"))
+        {
+            _guard.Observe(Tenant, "ByType", CkType, null, null, 5);
+        }
+
+        Assert.Equal(RuntimeReadGuardEvents.UnboundedRead, Assert.Single(_logger.Warnings).EventId);
+        Assert.Equal(1, CollectCount(Tenant, CkType, "A@1"));
     }
 
     [Theory]
-    [InlineData("Enforce")]
+    [InlineData("Enforce,Off")]
     [InlineData("Refuse")]
     [InlineData("")]
     [InlineData("1")]
@@ -188,7 +205,7 @@ public sealed class RuntimeReadGuardTests : IDisposable
         var configWarning = Assert.Single(_logger.Warnings,
             w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
         Assert.Equal(invalid, configWarning.State["InvalidMode"]);
-        Assert.Equal("Off | Warn", configWarning.State["ValidModes"]);
+        Assert.Equal("Off | Warn | Enforce", configWarning.State["ValidModes"]);
         Assert.Equal(2, _logger.Warnings.Count(w => w.EventId == RuntimeReadGuardEvents.UnboundedRead));
         Assert.True(guard.IsCandidate(null, null));
     }
