@@ -125,8 +125,9 @@ system child (only the system tenant attaches, AB#10583). Tests: `RestoreKeepsPa
 **A tenant moves under another parent in one transaction (AB#9631).** `ITenantContext.MoveChildTenantAsync(tenantId,
 newParentTenantId, dryRun)` (REST `POST {tenantId}/v1/tenants/move`, octo-cli `MoveTenant`) re-parents a registered
 tenant and, with it, all its descendants. It owns its session and transaction: one read of the platform registry, the
-checks, then the writes - the new parent's platform row is confirmed by RtId and version (a version-checked replace
-with itself), the tenant's platform row is replaced by RtId and version with the new `ParentTenantId` (the system
+checks, then the writes - the platform rows of the new parent, of every ancestor of the new parent and of the old
+parent are confirmed by RtId and version (a version-checked replace with itself; MongoDB detects only write-write
+conflicts, so a row the move merely read would not be protected), the tenant's platform row is replaced by RtId and version with the new `ParentTenantId` (the system
 tenant id for a top-level tenant, as attach writes it), the old parent's row `{tenant id, database}` is deleted from
 the old parent's registry and the row is inserted into the new parent's registry (no `ParentTenantId`, as create writes
 it). The tenant's own database is not touched. The calling tenant must administer both parents: each is the calling
@@ -135,10 +136,13 @@ registered tenant. Outside the system tenant a tenant or parent that does not ex
 get the same refusal (`TenantManagementRequired`, AB#4763). Refusals and failures throw `TenantMoveException` with a
 code (`TenantMoveErrorCodes`) and the step (`TenantMoveSteps`); nothing is written. A parent detached, deleted or
 re-created under the same id between the read and the writes - the race of AB#9630 - makes the confirm fail with a
-version conflict, not-found or a write conflict of the transaction (`TenantMoveConcurrentChange`). A commit that throws
-is decided by reading the registry back: the platform row naming the new parent and the new parent holding the child
-row means moved, the old parent still named means not moved (`TenantMoveFailed`, step `commit`), anything else is
-`TenantMoveOutcomeUnknown`. The result names the registry writes, the former ancestors (ancestors before and not after
+version conflict, not-found or a write conflict of the transaction (`TenantMoveConcurrentChange`). Two concurrent
+moves that would together close a cycle (T under N while an ancestor of N moves under a descendant of T) always share a
+written row - the first confirms the ancestor the second re-parents - so one of them aborts. Duplicate platform rows of
+a tenant on either chain refuse the move (`TenantMoveFailed`, step `check`). A commit that throws is decided by reading
+the registry back: the platform row naming the new parent and the new parent holding the child row means moved, the old
+parent still named means not moved (`TenantMoveFailed`, step `commit`) unless the commit error says its result is
+unknown (the server may still apply it), anything else is `TenantMoveOutcomeUnknown`. The result names the registry writes, the former ancestors (ancestors before and not after
 the move, without the system tenant) and the moved tenants; the asset repository adds the identity providers and
 mirrored clients that name a former ancestor (report only). Scratch tenants are refused by the asset repository, which
 holds their records. Test seams: `BeforeMoveWriteForTests`, `CommitMoveForTests`. Tests: `MoveTenantTests`,

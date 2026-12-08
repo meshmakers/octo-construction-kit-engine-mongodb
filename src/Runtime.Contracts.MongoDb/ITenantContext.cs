@@ -271,9 +271,10 @@ public interface ITenantContext
     /// <remarks>
     ///     This tenant must administer both parents: each is this tenant itself or one of its registered children (the
     ///     system tenant administers every registered tenant). The tenant and the new parent are looked up in the
-    ///     platform registry; the new parent's row is confirmed by RtId and version and the tenant's row is written by
-    ///     RtId and version, so a concurrent change of either aborts the move. A commit that does not report its outcome
-    ///     is retried once and then decided by reading the registry back.
+    ///     platform registry; the rows of the new parent, of its ancestors and of the old parent are confirmed by RtId and
+    ///     version and the tenant's row is written by RtId and version, so a concurrent change of any of them (also a
+    ///     concurrent move that would close a cycle) aborts the move. Duplicate platform rows on either chain refuse it.
+    ///     A commit that does not report its outcome (the driver retries it once) is decided by reading the registry back.
     /// </remarks>
     /// <param name="tenantId">The tenant to move.</param>
     /// <param name="newParentTenantId">The new parent (the system tenant id makes it top-level).</param>

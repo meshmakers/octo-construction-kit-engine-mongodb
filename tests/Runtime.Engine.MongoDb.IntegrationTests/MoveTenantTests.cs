@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
@@ -352,6 +353,128 @@ public class MoveTenantTests(SystemFixture systemFixture)
         {
             systemContext.BeforeMoveWriteForTests = null;
             await DropAllAsync(tenantId, oldParentId, newParentId);
+        }
+    }
+
+    /// <summary>Replaces the platform row of <paramref name="tenantId" /> with itself in another session (bumps its version).</summary>
+    private async Task TouchPlatformRowAsync(string tenantId)
+    {
+        using var other = await SystemContext.GetAdminSessionAsync();
+        other.StartTransaction();
+        var repository = SystemContext.GetTenantRepositoryAsAdmin();
+        var row = (await repository.GetRtEntitiesByTypeAsync<RtTenant>(other,
+            RtEntityQueryOptions.Create().FieldFilter(nameof(RtTenant.TenantId), FieldFilterOperator.Equals,
+                tenantId))).Items.Single();
+        await repository.ReplaceOneRtEntityByIdAsync(other, row.RtId, row, row.RtVersion);
+        await other.CommitTransactionAsync();
+    }
+
+    /// <summary>
+    ///     Abuse case 3, the ancestor chain: a concurrent change of an ancestor of the new parent (as a concurrent move of
+    ///     that ancestor under a descendant of the tenant would make, closing a cycle with this move) aborts the move.
+    ///     MongoDB sees only write-write conflicts, so the move confirms every row of the new parent's ancestor chain.
+    /// </summary>
+    [Fact]
+    public async Task Move_WhenAnAncestorOfTheNewParentChangesConcurrently_IsRefused_AndWritesNothing()
+    {
+        var ancestorId = NewName("mva_");
+        var newParentId = NewName("mvn_");
+        var tenantId = NewName("mvt_");
+        var systemContext = (TenantContext)SystemContext;
+        try
+        {
+            await CreateTenantAsync(SystemContext, ancestorId);
+            var ancestor = await SystemContext.GetChildTenantContextAsync(ancestorId);
+            await CreateTenantAsync(ancestor, newParentId);
+            var newParent = await SystemContext.GetChildTenantContextAsync(newParentId);
+            await CreateTenantAsync(SystemContext, tenantId);
+            systemContext.BeforeMoveWriteForTests = _ => TouchPlatformRowAsync(ancestorId);
+
+            var exception = await Assert.ThrowsAsync<TenantMoveException>(() =>
+                SystemContext.MoveChildTenantAsync(tenantId, newParentId, dryRun: false));
+
+            Assert.Equal(TenantMoveErrorCodes.ConcurrentChange, exception.Code);
+            Assert.Equal(TenantMoveSteps.NewParentConfirm, exception.Step);
+            await AssertUnchangedAsync(tenantId, SystemTenantId, null, newParent);
+        }
+        finally
+        {
+            systemContext.BeforeMoveWriteForTests = null;
+            await DropAllAsync(tenantId, newParentId, ancestorId);
+        }
+    }
+
+    /// <summary>
+    ///     Abuse case 3, the tenant itself: a concurrent change of the tenant's own row aborts the move at the write of
+    ///     that row, after the confirm step already wrote - the move's own abort takes those writes back.
+    /// </summary>
+    [Fact]
+    public async Task Move_WhenTheTenantChangesConcurrently_IsRefused_AndRollsBackItsEarlierWrites()
+    {
+        var oldParentId = NewName("mvo_");
+        var newParentId = NewName("mvn_");
+        var tenantId = NewName("mvt_");
+        var systemContext = (TenantContext)SystemContext;
+        try
+        {
+            await CreateTenantAsync(SystemContext, oldParentId);
+            await CreateTenantAsync(SystemContext, newParentId);
+            var oldParent = await SystemContext.GetChildTenantContextAsync(oldParentId);
+            var newParent = await SystemContext.GetChildTenantContextAsync(newParentId);
+            await CreateTenantAsync(oldParent, tenantId);
+            systemContext.BeforeMoveWriteForTests = _ => TouchPlatformRowAsync(tenantId);
+
+            var exception = await Assert.ThrowsAsync<TenantMoveException>(() =>
+                SystemContext.MoveChildTenantAsync(tenantId, newParentId, dryRun: false));
+
+            Assert.Equal(TenantMoveErrorCodes.ConcurrentChange, exception.Code);
+            Assert.Equal(TenantMoveSteps.PlatformRow, exception.Step);
+            await AssertUnchangedAsync(tenantId, oldParentId, oldParent, newParent);
+        }
+        finally
+        {
+            systemContext.BeforeMoveWriteForTests = null;
+            await DropAllAsync(tenantId, oldParentId, newParentId);
+        }
+    }
+
+    /// <summary>Duplicate platform rows of the tenant fail closed: no arbitrary row decides reach, cycle check or write.</summary>
+    [Fact]
+    public async Task Move_OfATenantWithDuplicatePlatformRows_IsRefused_AndWritesNothing()
+    {
+        var newParentId = NewName("mvn_");
+        var tenantId = NewName("mvt_");
+        try
+        {
+            await CreateTenantAsync(SystemContext, newParentId);
+            await CreateTenantAsync(SystemContext, tenantId);
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.GetTenantRepositoryAsAdmin().InsertOneRtEntityAsync(session,
+                    new RtTenant { TenantId = tenantId, ParentTenantId = newParentId, DatabaseName = tenantId + "_dup" });
+                await session.CommitTransactionAsync();
+            }
+
+            var exception = await Assert.ThrowsAsync<TenantMoveException>(() =>
+                SystemContext.MoveChildTenantAsync(tenantId, newParentId, dryRun: true));
+
+            Assert.Equal(TenantMoveErrorCodes.Failed, exception.Code);
+            Assert.Equal(TenantMoveSteps.Check, exception.Step);
+            Assert.Contains("more than one row", exception.Message);
+        }
+        finally
+        {
+            using (var session = await SystemContext.GetAdminSessionAsync())
+            {
+                session.StartTransaction();
+                await SystemContext.GetTenantRepositoryAsAdmin().DeleteManyRtEntitiesAsync<RtTenant>(session,
+                    FieldFilterCriteria.Create().FieldEquals(nameof(RtTenant.DatabaseName), tenantId + "_dup"),
+                    DeleteOptions.Erase);
+                await session.CommitTransactionAsync();
+            }
+
+            await DropAllAsync(tenantId, newParentId);
         }
     }
 

@@ -1228,12 +1228,15 @@ public class TenantContext : ITenantContext
         RtTenant? oldParentRow;
         try
         {
-            // One read of the platform registry (it is small) for the checks, the ancestor walks and the report. In the
-            // transaction, so every later write conflicts with a concurrent change of a row read here.
-            var platformRows = (await ReadRegistryAsync(() => GetSystemTenantRepositoryAsAdmin()
+            // One read of the platform registry (it is small) for the checks, the ancestor walks and the report, in the
+            // transaction. MongoDB detects only write-write conflicts, so every row a decision rests on is written
+            // below (the tenant's row, and a versioned self-replace of the old parent and of the new parent's whole
+            // ancestor chain): a concurrent change of any of them aborts the move.
+            var rowsById = (await ReadRegistryAsync(() => GetSystemTenantRepositoryAsAdmin()
                     .GetRtEntitiesByTypeAsync<RtTenant>(session, RtEntityQueryOptions.Create()))).Items
                 .GroupBy(r => r.TenantId.NormalizeString())
-                .ToDictionary(g => g.Key, g => g.First());
+                .ToDictionary(g => g.Key, g => g.ToList());
+            var platformRows = rowsById.ToDictionary(e => e.Key, e => e.Value[0]);
 
             platformRows.TryGetValue(normalizedTenantId, out var foundTenantRow);
             var oldParentId = foundTenantRow == null ? null : ParentOf(foundTenantRow, systemTenantId);
@@ -1286,6 +1289,21 @@ public class TenantContext : ITenantContext
                     "the move would make a cycle.");
             }
 
+            // Duplicate platform rows of a tenant on either chain would let an arbitrary row decide reach, cycle check
+            // and write: fail closed (checked after the reach checks, so it reveals nothing to an unreached caller).
+            var tenantAncestry = AncestorsOf(normalizedTenantId, platformRows, systemTenantId);
+            var duplicated = new[] { normalizedTenantId, oldParentId!, normalizedNewParentId }
+                .Concat(tenantAncestry).Concat(newParentAncestry)
+                .Where(id => rowsById.TryGetValue(id, out var rows) && rows.Count > 1)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (duplicated.Count > 0)
+            {
+                throw MoveRefused(TenantMoveErrorCodes.Failed,
+                    $"The platform registry holds more than one row for tenant(s) {string.Join(", ", duplicated.Select(d => $"'{d}'"))}; " +
+                    "repair the registry (ReviewTenantOwnership, ReconcileTenantRegistry) before moving.");
+            }
+
             // AB#8672: a database another OctoMesh instance owns is never re-registered here.
             var databaseName = NormalizeDatabaseName(tenantRow.DatabaseName);
             if (await FindForeignOwnerAsync(databaseName) != null)
@@ -1298,7 +1316,7 @@ public class TenantContext : ITenantContext
             oldParentRow = oldParentId == systemTenantId ? null : platformRows.GetValueOrDefault(oldParentId!);
 
             var ancestorsAfter = new HashSet<string>(newParentAncestry) { normalizedNewParentId };
-            var formerAncestors = AncestorsOf(normalizedTenantId, platformRows, systemTenantId)
+            var formerAncestors = tenantAncestry
                 .Where(a => !ancestorsAfter.Contains(a))
                 .ToList();
             var movedTenants = new List<string> { normalizedTenantId };
@@ -1343,10 +1361,27 @@ public class TenantContext : ITenantContext
                 // Comment 6732211 (race of AB#9630): the new parent is confirmed by its RtId and version, not only by
                 // its id. A parent detached, deleted or re-created under the same id since the read above fails here
                 // (version conflict, not found, or a write conflict of the transaction), and nothing is written.
+                // The same versioned self-replace confirms every row of the new parent's ancestor chain and the old
+                // parent's row: a concurrent move that re-parents one of them (e.g. an ancestor of N under a
+                // descendant of T, which would close a cycle with this move) then shares a written row with this
+                // move, so one of the two aborts; and the old parent cannot leave this tenant's reach unnoticed.
+                var confirmIds = new List<string>();
                 if (newParentRow != null)
                 {
-                    await GetSystemTenantRepositoryAsAdmin().ReplaceOneRtEntityByIdAsync(session, newParentRow.RtId,
-                        newParentRow, newParentRow.RtVersion);
+                    confirmIds.Add(normalizedNewParentId);
+                }
+
+                confirmIds.AddRange(newParentAncestry);
+                if (oldParentRow != null)
+                {
+                    confirmIds.Add(oldParentRow.TenantId.NormalizeString());
+                }
+
+                foreach (var id in confirmIds.Distinct(StringComparer.Ordinal))
+                {
+                    var row = platformRows[id];
+                    await GetSystemTenantRepositoryAsAdmin().ReplaceOneRtEntityByIdAsync(session, row.RtId, row,
+                        row.RtVersion);
                 }
             });
 
@@ -1540,7 +1575,11 @@ public class TenantContext : ITenantContext
             return plan with { Moved = true };
         }
 
-        if (seenParent == oldParentId)
+        // An UnknownTransactionCommitResult may still be applied by the server after this read: then the old parent seen
+        // here proves nothing, and the answer stays "unknown" (falls through below).
+        var commitMayStillApply = commitError is MongoDB.Driver.MongoException mongoCommitError &&
+                                  mongoCommitError.HasErrorLabel("UnknownTransactionCommitResult");
+        if (seenParent == oldParentId && !commitMayStillApply)
         {
             throw new TenantMoveException(TenantMoveErrorCodes.Failed, TenantMoveSteps.Commit,
                 $"Tenant '{plan.TenantId}' was not moved: the commit failed ({commitError.Message}) and the registry " +
