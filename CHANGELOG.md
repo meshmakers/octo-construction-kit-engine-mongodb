@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10458 Fix (docs only): the large-batch query of `docs/runtime-read-guard.md` adds each `sum(...)` term
+  with `or vector(0)`.
+  `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
+  (no effective-take series started within the hour) and nothing while only new series existed. The remark of
+  `RuntimeReadGuardMetrics` says the same. Checked with promtool unit tests (only old, only new, both, no series).
+  No code changed.
 - AB#10703 Test: the engine-mongodb integration suite runs faster again, with the same reset isolation. After a
   snapshot restore `SystemTenantSnapshot` verifies only the collections it wrote (the collection set, and the
   type-exact checksum and the index specs of every collection it re-created, refilled or changed an index of); the
