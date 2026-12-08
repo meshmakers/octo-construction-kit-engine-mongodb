@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AB#9631 New: `ITenantContext.MoveChildTenantAsync(tenantId, newParentTenantId, dryRun)` moves a registered tenant under
+  another parent, keeping its database untouched: the platform registry row names the new parent, the old parent's
+  child row goes and the new parent gets one, in one transaction the method owns. The calling tenant must administer
+  both parents (itself or a registered child; the system tenant administers all). Refusals and failures throw
+  `TenantMoveException` with a stable code (`TenantMoveErrorCodes`) and the step; nothing is written, except that
+  after `TenantMoveOutcomeUnknown` the commit may have applied (check the registry before retrying). The rows of the
+  new parent, its ancestors and the old parent are confirmed by RtId and version and the tenant's row is written by RtId
+  and version, so a parent detached or re-created during the move (race carried over from AB#9630) and a concurrent move
+  that would close a cycle abort it; duplicate platform rows on either chain refuse it; a tenant or parent whose database another instance owns
+  refuses it (AB#8672); a commit that throws is decided by reading the
+  registry back (moved / not moved / outcome unknown). The result lists the registry writes, the former ancestors and
+  the tenants that move with it. No CK model change.
+
 - AB#8911 New: read cap of pipeline node reads (Feature AB#8793, part 2 of AB#9824). The runtime read guard section
   `RuntimeReadGuard` gets mode `Enforce` and the options `DefaultTake` and `MaxResultTake` (both unset by default, so
   nothing changes); `AddRuntimeReadGuard` registers `RuntimeReadCapPolicy`, which a host asks before a node read with a

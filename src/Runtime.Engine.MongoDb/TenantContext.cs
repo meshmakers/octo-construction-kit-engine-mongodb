@@ -1182,6 +1182,444 @@ public class TenantContext : ITenantContext
         }
     }
 
+    #region Tenant move (AB#9631)
+
+    /// <summary>
+    ///     Test seam (AB#9631): runs after every check of a move passed and before its first write, inside the move's
+    ///     transaction (argument: the tenant id). A test changes a registry row here from another session to prove that
+    ///     a concurrent change aborts the move.
+    /// </summary>
+    internal Func<string, Task>? BeforeMoveWriteForTests { get; set; }
+
+    /// <summary>
+    ///     Test seam (AB#9631): replaces the commit of a move (argument: the move's session). A test throws here to prove
+    ///     that a commit without a reported outcome is decided by reading the registry back.
+    /// </summary>
+    internal Func<IOctoAdminSession, Task>? CommitMoveForTests { get; set; }
+
+    /// <inheritdoc />
+    public async Task<TenantMovePlan> MoveChildTenantAsync(string tenantId, string newParentTenantId, bool dryRun)
+    {
+        ArgumentValidation.ValidateString(nameof(tenantId), tenantId);
+        ArgumentValidation.ValidateString(nameof(newParentTenantId), newParentTenantId);
+        var normalizedTenantId = tenantId.NormalizeString();
+        var normalizedNewParentId = newParentTenantId.NormalizeString();
+        var systemTenantId = _systemConfiguration.Value.SystemTenantId.NormalizeString();
+
+        // Refusals that need no registry read and reveal nothing.
+        if (normalizedTenantId == systemTenantId)
+        {
+            throw MoveRefused(TenantMoveErrorCodes.SystemTenant,
+                "The system tenant has no parent and cannot be moved.");
+        }
+
+        if (normalizedNewParentId == normalizedTenantId)
+        {
+            throw MoveRefused(TenantMoveErrorCodes.TargetIsTenant,
+                $"Tenant '{normalizedTenantId}' cannot become its own parent.");
+        }
+
+        using var session = await GetAdminSessionAsync();
+        session.StartTransaction();
+        var committed = false;
+        TenantMovePlan plan;
+        RtTenant tenantRow;
+        RtTenant? newParentRow;
+        RtTenant? oldParentRow;
+        try
+        {
+            // One read of the platform registry (it is small) for the checks, the ancestor walks and the report, in the
+            // transaction. MongoDB detects only write-write conflicts, so every row a decision rests on is written
+            // below (the tenant's row, and a versioned self-replace of the old parent and of the new parent's whole
+            // ancestor chain): a concurrent change of any of them aborts the move.
+            var rowsById = (await ReadRegistryAsync(() => GetSystemTenantRepositoryAsAdmin()
+                    .GetRtEntitiesByTypeAsync<RtTenant>(session, RtEntityQueryOptions.Create()))).Items
+                .GroupBy(r => r.TenantId.NormalizeString())
+                .ToDictionary(g => g.Key, g => g.ToList());
+            var platformRows = rowsById.ToDictionary(e => e.Key, e => e.Value[0]);
+
+            platformRows.TryGetValue(normalizedTenantId, out var foundTenantRow);
+            var oldParentId = foundTenantRow == null ? null : ParentOf(foundTenantRow, systemTenantId);
+
+            // AB#4763: outside the system tenant a tenant that does not exist and one this tenant does not administer
+            // get the same answer, so the call is no existence oracle. The system tenant administers every registered
+            // tenant and is told exactly what is missing.
+            if (foundTenantRow == null)
+            {
+                throw IsSystemTenant
+                    ? MoveRefused(TenantMoveErrorCodes.TenantNotFound,
+                        $"Tenant '{normalizedTenantId}' is not registered in this instance.")
+                    : MoveNotAdministered(normalizedTenantId, normalizedNewParentId);
+            }
+
+            tenantRow = foundTenantRow;
+            if (!await AdministersAsync(session, oldParentId!))
+            {
+                throw MoveNotAdministered(normalizedTenantId, normalizedNewParentId);
+            }
+
+            newParentRow = null;
+            if (normalizedNewParentId != systemTenantId)
+            {
+                if (!platformRows.TryGetValue(normalizedNewParentId, out newParentRow))
+                {
+                    throw IsSystemTenant
+                        ? MoveRefused(TenantMoveErrorCodes.NewParentNotFound,
+                            $"The new parent '{normalizedNewParentId}' is not registered in this instance.")
+                        : MoveNotAdministered(normalizedTenantId, normalizedNewParentId);
+                }
+            }
+
+            if (!await AdministersAsync(session, normalizedNewParentId))
+            {
+                throw MoveNotAdministered(normalizedTenantId, normalizedNewParentId);
+            }
+
+            // Duplicate platform rows of a tenant on either chain would let an arbitrary row decide reach, cycle check
+            // and write: fail closed (checked after the reach checks, so it reveals nothing to an unreached caller, and
+            // before the already-child and cycle checks, so the answer does not depend on which row the read returned
+            // first).
+            var newParentAncestry = AncestorsOf(normalizedNewParentId, platformRows, systemTenantId);
+            var tenantAncestry = AncestorsOf(normalizedTenantId, platformRows, systemTenantId);
+            var duplicated = new[] { normalizedTenantId, oldParentId!, normalizedNewParentId }
+                .Concat(tenantAncestry).Concat(newParentAncestry)
+                .Where(id => rowsById.TryGetValue(id, out var rows) && rows.Count > 1)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (duplicated.Count > 0)
+            {
+                throw MoveRefused(TenantMoveErrorCodes.Failed,
+                    $"The platform registry holds more than one row for tenant(s) {string.Join(", ", duplicated.Select(d => $"'{d}'"))}; " +
+                    "repair the registry (ReviewTenantOwnership, ReconcileTenantRegistry) before moving.");
+            }
+
+            if (oldParentId == normalizedNewParentId)
+            {
+                throw MoveRefused(TenantMoveErrorCodes.AlreadyChild,
+                    $"Tenant '{normalizedTenantId}' already is a child of '{normalizedNewParentId}'.");
+            }
+
+            if (newParentAncestry.Contains(normalizedTenantId))
+            {
+                throw MoveRefused(TenantMoveErrorCodes.Cycle,
+                    $"The new parent '{normalizedNewParentId}' is a descendant of tenant '{normalizedTenantId}'; " +
+                    "the move would make a cycle.");
+            }
+
+            // AB#8672: a database another OctoMesh instance owns is never re-registered here.
+            var databaseName = NormalizeDatabaseName(tenantRow.DatabaseName);
+            if (await FindForeignOwnerAsync(databaseName) != null)
+            {
+                throw MoveRefused(TenantMoveErrorCodes.OwnedByAnotherInstance,
+                    $"The database of tenant '{normalizedTenantId}' is owned by another OctoMesh instance; move it " +
+                    "there, or detach it there first.");
+            }
+
+            oldParentRow = oldParentId == systemTenantId ? null : platformRows.GetValueOrDefault(oldParentId!);
+
+            // AB#8672: the move deletes the child row in the old parent's database and inserts one in the new parent's;
+            // nothing is ever written into a database another instance owns, so a non-system parent whose database
+            // another instance owns refuses the move too.
+            foreach (var (parentId, parentRow) in new[] { (oldParentId!, oldParentRow), (normalizedNewParentId, newParentRow) })
+            {
+                if (parentRow != null &&
+                    await FindForeignOwnerAsync(NormalizeDatabaseName(parentRow.DatabaseName)) != null)
+                {
+                    throw MoveRefused(TenantMoveErrorCodes.OwnedByAnotherInstance,
+                        $"The database of parent tenant '{parentId}' is owned by another OctoMesh instance; the move " +
+                        "would write its child registry there. Repair the registry (ReviewTenantOwnership) first.");
+                }
+            }
+
+            var ancestorsAfter = new HashSet<string>(newParentAncestry) { normalizedNewParentId };
+            var formerAncestors = tenantAncestry
+                .Where(a => !ancestorsAfter.Contains(a))
+                .ToList();
+            var movedTenants = new List<string> { normalizedTenantId };
+            movedTenants.AddRange(platformRows.Keys
+                .Where(id => id != normalizedTenantId &&
+                             AncestorsOf(id, platformRows, systemTenantId).Contains(normalizedTenantId))
+                .OrderBy(id => id, StringComparer.Ordinal));
+
+            var changes = new List<TenantMoveRegistryChange>
+            {
+                new(systemTenantId, "update",
+                    $"platform registry row of '{normalizedTenantId}': parent '{oldParentId}' -> '{normalizedNewParentId}'")
+            };
+            if (oldParentRow != null)
+            {
+                changes.Add(new TenantMoveRegistryChange(oldParentRow.TenantId.NormalizeString(), "delete",
+                    $"child row of '{normalizedTenantId}' in the registry of the old parent '{oldParentId}'"));
+            }
+
+            if (newParentRow != null)
+            {
+                changes.Add(new TenantMoveRegistryChange(normalizedNewParentId, "insert",
+                    $"child row of '{normalizedTenantId}' in the registry of the new parent '{normalizedNewParentId}'"));
+            }
+
+            plan = new TenantMovePlan(normalizedTenantId, databaseName, oldParentId!, normalizedNewParentId, changes,
+                formerAncestors, movedTenants, DryRun: dryRun, Moved: false);
+
+            if (dryRun)
+            {
+                await session.AbortTransactionAsync();
+                return plan;
+            }
+
+            if (BeforeMoveWriteForTests != null)
+            {
+                await BeforeMoveWriteForTests(normalizedTenantId);
+            }
+
+            await RunMoveStepAsync(TenantMoveSteps.NewParentConfirm, normalizedTenantId, async () =>
+            {
+                // Comment 6732211 (race of AB#9630): the new parent is confirmed by its RtId and version, not only by
+                // its id. A parent detached, deleted or re-created under the same id since the read above fails here
+                // (version conflict, not found, or a write conflict of the transaction), and nothing is written.
+                // The same versioned self-replace confirms every row of the new parent's ancestor chain and the old
+                // parent's row: a concurrent move that re-parents one of them (e.g. an ancestor of N under a
+                // descendant of T, which would close a cycle with this move) then shares a written row with this
+                // move, so one of the two aborts; and the old parent cannot leave this tenant's reach unnoticed.
+                var confirmIds = new List<string>();
+                if (newParentRow != null)
+                {
+                    confirmIds.Add(normalizedNewParentId);
+                }
+
+                confirmIds.AddRange(newParentAncestry);
+                if (oldParentRow != null)
+                {
+                    confirmIds.Add(oldParentRow.TenantId.NormalizeString());
+                }
+
+                foreach (var id in confirmIds.Distinct(StringComparer.Ordinal))
+                {
+                    var row = platformRows[id];
+                    await GetSystemTenantRepositoryAsAdmin().ReplaceOneRtEntityByIdAsync(session, row.RtId, row,
+                        row.RtVersion);
+                }
+            });
+
+            await RunMoveStepAsync(TenantMoveSteps.PlatformRow, normalizedTenantId, async () =>
+            {
+                // Written exactly like attach writes it: the system tenant id for a top-level tenant.
+                tenantRow.ParentTenantId = normalizedNewParentId;
+                await GetSystemTenantRepositoryAsAdmin().ReplaceOneRtEntityByIdAsync(session, tenantRow.RtId,
+                    tenantRow, tenantRow.RtVersion);
+            });
+
+            await RunMoveStepAsync(TenantMoveSteps.OldParentRow, normalizedTenantId, async () =>
+            {
+                if (oldParentRow != null)
+                {
+                    await DeleteRegistryRowsAsync(session, oldParentRow.TenantId, oldParentRow.DatabaseName,
+                        normalizedTenantId, row => NormalizeDatabaseName(row.DatabaseName) == databaseName);
+                }
+            });
+
+            await RunMoveStepAsync(TenantMoveSteps.NewParentRow, normalizedTenantId, async () =>
+            {
+                if (newParentRow != null)
+                {
+                    // The parent-local row, written exactly like CreateChildTenantAsync writes it in the parent's
+                    // context (no ParentTenantId). A stale row of the same id there goes first.
+                    await DeleteRegistryRowsAsync(session, newParentRow.TenantId, newParentRow.DatabaseName,
+                        normalizedTenantId, _ => true);
+                    var parentRepository = GetTenantRepositoryAsAdmin(normalizedNewParentId,
+                        NormalizeDatabaseName(newParentRow.DatabaseName));
+                    await parentRepository.InsertOneRtEntityAsync(session,
+                        new RtTenant { TenantId = normalizedTenantId, DatabaseName = databaseName });
+                }
+            });
+
+            committed = true;
+            try
+            {
+                if (CommitMoveForTests != null)
+                {
+                    await CommitMoveForTests(session);
+                }
+                else
+                {
+                    await session.CommitTransactionAsync();
+                }
+            }
+            catch (MongoDB.Driver.MongoException ex) when (IsWriteConflict(ex) &&
+                                                           !ex.HasErrorLabel("UnknownTransactionCommitResult"))
+            {
+                throw new TenantMoveException(TenantMoveErrorCodes.ConcurrentChange, TenantMoveSteps.Commit,
+                    $"Tenant '{normalizedTenantId}' was not moved: a registry row it depends on changed concurrently. " +
+                    "Nothing was changed; check the tenants and try again.", ex);
+            }
+            catch (Exception ex)
+            {
+                // CodeRabbit on #319: a commit that throws may still have committed on the server (the driver already
+                // retried it once). The registry decides, never a guess.
+                return await DecideMoveAfterUnclearCommitAsync(plan, oldParentId!, ex);
+            }
+        }
+        catch when (!committed)
+        {
+            await session.AbortTransactionAsync();
+            throw;
+        }
+
+        _logger.LogInformation(
+            "Moved tenant '{TenantId}' from parent '{OldParentTenantId}' to '{NewParentTenantId}' (called in tenant " +
+            "'{CallerTenantId}'); {MovedCount} tenant(s) moved with it, former ancestors: [{FormerAncestors}]",
+            plan.TenantId, plan.OldParentTenantId, plan.NewParentTenantId, TenantId, plan.MovedTenantIds.Count,
+            string.Join(", ", plan.FormerAncestors));
+        return plan with { Moved = true };
+    }
+
+    /// <summary>
+    ///     Whether this tenant administers <paramref name="tenantId" />: it is this tenant itself or one of its registered
+    ///     children (the system tenant administers every registered tenant) - the reach of every child-tenant operation.
+    /// </summary>
+    private async Task<bool> AdministersAsync(IOctoAdminSession session, string tenantId)
+    {
+        var normalized = tenantId.NormalizeString();
+        if (normalized == TenantId.NormalizeString() || IsSystemTenant)
+        {
+            return true;
+        }
+
+        return await IsChildTenantExistingAsync(session, normalized);
+    }
+
+    /// <summary>The parent a platform row names; the system tenant for a row without one.</summary>
+    private static string ParentOf(RtTenant platformRow, string systemTenantId) =>
+        string.IsNullOrWhiteSpace(platformRow.ParentTenantId)
+            ? systemTenantId
+            : platformRow.ParentTenantId.NormalizeString();
+
+    /// <summary>
+    ///     The registry ancestors of <paramref name="tenantId" />, nearest first, without the system tenant (it is an
+    ///     ancestor of every tenant before and after a move). A cycle in a hand-edited registry ends the walk.
+    /// </summary>
+    private static List<string> AncestorsOf(string tenantId, IReadOnlyDictionary<string, RtTenant> platformRows,
+        string systemTenantId)
+    {
+        var ancestors = new List<string>();
+        var visited = new HashSet<string>(StringComparer.Ordinal) { tenantId };
+        var current = tenantId;
+        while (platformRows.TryGetValue(current, out var row))
+        {
+            var parent = ParentOf(row, systemTenantId);
+            if (parent == systemTenantId || !visited.Add(parent))
+            {
+                break;
+            }
+
+            ancestors.Add(parent);
+            current = parent;
+        }
+
+        return ancestors;
+    }
+
+    /// <summary>
+    ///     Runs one write step of a move; a failure becomes a <see cref="TenantMoveException" /> that names the step
+    ///     (a concurrent change of a row the move read is <see cref="TenantMoveErrorCodes.ConcurrentChange" />).
+    /// </summary>
+    private static async Task RunMoveStepAsync(string step, string tenantId, Func<Task> write)
+    {
+        try
+        {
+            await write();
+        }
+        catch (TenantMoveException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is RtVersionConflictException or EntityNotFoundException ||
+                                   ex is MongoDB.Driver.MongoException mongoException && IsWriteConflict(mongoException))
+        {
+            throw new TenantMoveException(TenantMoveErrorCodes.ConcurrentChange, step,
+                $"Tenant '{tenantId}' was not moved: a registry row it depends on was changed, replaced or removed " +
+                $"concurrently (step '{step}'). Nothing was changed; check the tenants and try again.", ex);
+        }
+        catch (Exception ex)
+        {
+            throw new TenantMoveException(TenantMoveErrorCodes.Failed, step,
+                $"Tenant '{tenantId}' was not moved: step '{step}' failed ({ex.Message}). Nothing was changed.", ex);
+        }
+    }
+
+    /// <summary>
+    ///     Decides a move whose commit threw: the platform row naming the new parent and the new parent holding the child
+    ///     row (or the new parent being the system tenant) means it committed; the old parent still named means nothing
+    ///     changed. Anything else, or a registry that cannot be read, is reported as unknown with what was seen.
+    /// </summary>
+    private async Task<TenantMovePlan> DecideMoveAfterUnclearCommitAsync(TenantMovePlan plan, string oldParentId,
+        Exception commitError)
+    {
+        string? seenParent;
+        bool newParentHasRow;
+        try
+        {
+            using var readSession = await GetAdminSessionAsync();
+            var row = await GetRtSystemTenantAsync(readSession, plan.TenantId);
+            seenParent = row == null ? null : ParentOf(row, _systemConfiguration.Value.SystemTenantId.NormalizeString());
+            newParentHasRow = true;
+            if (seenParent == plan.NewParentTenantId &&
+                plan.RegistryChanges.Any(c => c.Change == "insert"))
+            {
+                var newParentRow = await GetRtSystemTenantAsync(readSession, plan.NewParentTenantId);
+                newParentHasRow = newParentRow != null && (await GetRegistryRowsAsync(readSession,
+                    GetTenantRepositoryAsAdmin(newParentRow.TenantId.NormalizeString(),
+                        NormalizeDatabaseName(newParentRow.DatabaseName)), plan.TenantId)).Count > 0;
+            }
+        }
+        catch (Exception readError)
+        {
+            _logger.LogError(readError,
+                "The commit of the move of tenant '{TenantId}' to '{NewParentTenantId}' did not report its outcome, and " +
+                "the registry could not be read back", plan.TenantId, plan.NewParentTenantId);
+            throw new TenantMoveException(TenantMoveErrorCodes.OutcomeUnknown, TenantMoveSteps.Commit,
+                $"The move of tenant '{plan.TenantId}' to '{plan.NewParentTenantId}' may or may not have been committed " +
+                $"({commitError.Message}), and the registry could not be read back. Check it with GetTenants in " +
+                $"'{plan.NewParentTenantId}' and '{oldParentId}' before you try again.", commitError);
+        }
+
+        if (seenParent == plan.NewParentTenantId && newParentHasRow)
+        {
+            _logger.LogWarning(commitError,
+                "The commit of the move of tenant '{TenantId}' threw, but the registry shows it under " +
+                "'{NewParentTenantId}': the move is committed", plan.TenantId, plan.NewParentTenantId);
+            return plan with { Moved = true };
+        }
+
+        // An UnknownTransactionCommitResult may still be applied by the server after this read: then the old parent seen
+        // here proves nothing, and the answer stays "unknown" (falls through below).
+        var commitMayStillApply = commitError is MongoDB.Driver.MongoException mongoCommitError &&
+                                  mongoCommitError.HasErrorLabel("UnknownTransactionCommitResult");
+        if (seenParent == oldParentId && !commitMayStillApply)
+        {
+            throw new TenantMoveException(TenantMoveErrorCodes.Failed, TenantMoveSteps.Commit,
+                $"Tenant '{plan.TenantId}' was not moved: the commit failed ({commitError.Message}) and the registry " +
+                $"still shows it under '{oldParentId}'. Nothing was changed.", commitError);
+        }
+
+        throw new TenantMoveException(TenantMoveErrorCodes.OutcomeUnknown, TenantMoveSteps.Commit,
+            $"The commit of the move of tenant '{plan.TenantId}' failed ({commitError.Message}), and the registry now " +
+            $"names '{seenParent ?? "no row"}' as its parent. Check it with GetTenants before you try again.",
+            commitError);
+    }
+
+    private static TenantMoveException MoveRefused(string code, string message) =>
+        new(code, TenantMoveSteps.Check, message + " Nothing was changed.");
+
+    private TenantMoveException MoveNotAdministered(string tenantId, string newParentId) =>
+        new(TenantMoveErrorCodes.TenantManagementRequired, TenantMoveSteps.Check,
+            $"Moving tenant '{tenantId}' under '{newParentId}' needs TenantManagement on its current parent and on the " +
+            $"new parent: run it in a tenant that administers both (each is that tenant or one of its registered " +
+            $"children). Tenant '{TenantId}' does not administer one of them, or one of them does not exist. Nothing " +
+            "was changed.");
+
+    #endregion Tenant move (AB#9631)
+
     /// <summary>
     ///     Filter that identifies exactly one registry record.
     /// </summary>
