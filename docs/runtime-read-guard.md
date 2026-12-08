@@ -116,5 +116,4 @@ series twice):
 `(sum(increase(octo_engine_runtime_read_effective_take_count[1h]) and octo_engine_runtime_read_effective_take_count offset 1h) or vector(0)) + (sum(octo_engine_runtime_read_effective_take_count unless octo_engine_runtime_read_effective_take_count offset 1h) or vector(0))`.
 Each term needs its `or vector(0)`: `sum()` over no series is empty, not 0, and an empty side empties the sum. Without
 it the query shows nothing in the steady state (no series started within the hour) and nothing while only new series
-exist,
-and the buckets of `octo_engine_runtime_read_effective_take_bucket` by `tenant`, `node_type`, `read_kind`.
+exist. Buckets: `octo_engine_runtime_read_effective_take_bucket` by `tenant`, `node_type`, `read_kind`.
