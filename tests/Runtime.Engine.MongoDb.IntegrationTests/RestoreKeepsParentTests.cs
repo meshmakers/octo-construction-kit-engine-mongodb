@@ -372,7 +372,7 @@ public class RestoreKeepsParentTests(SystemFixture systemFixture)
             using (var session = await SystemContext.GetAdminSessionAsync())
             {
                 session.StartTransaction();
-                await Assert.ThrowsAnyAsync<Exception>(() =>
+                await Assert.ThrowsAsync<TenantException>(() =>
                     engineSystemContext.AttachRestoredChildTenantAsync(session, otherId, newId, parentId));
             }
 

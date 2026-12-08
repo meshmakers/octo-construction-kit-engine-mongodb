@@ -439,6 +439,15 @@ internal class TenantBackupService(
 
             parentToKeep = parentTenantId;
         }
+        else if (existingTenantContext != null && dropExistingTenant)
+        {
+            // A system context that is not the engine's TenantContext (a decorator or proxy) cannot read the parent:
+            // the restored tenant is then attached under the system tenant as before. Said in the log, never silent.
+            logger.LogWarning(
+                "Restore of tenant '{TenantId}': the system context is not the engine's tenant context, so the " +
+                "tenant's parent cannot be kept; the restored tenant is attached under the system tenant (AB#9630)",
+                tenantId);
+        }
 
         StagedRestore? staged = null;
         try
