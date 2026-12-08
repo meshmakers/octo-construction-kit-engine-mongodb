@@ -396,29 +396,59 @@ internal class TenantBackupService(
         TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         var deleteNotificationWarning = new StrongBox<string?>();
+        var droppedFromParent = new StrongBox<string?>();
         CommandResult result;
         try
         {
             result = await RestoreClaimedTargetCoreAsync(tenantId, databaseName, archivePath,
                 effectiveSourceDatabaseName, detectedDatabases, dropExistingTenant, attachTenant,
-                overrideForeignOwnership, claim, deleteNotificationWarning, timeout, cancellationToken);
+                overrideForeignOwnership, claim, deleteNotificationWarning, droppedFromParent, timeout,
+                cancellationToken);
         }
-        catch (Exception ex) when (deleteNotificationWarning.Value != null)
+        catch (Exception ex) when (deleteNotificationWarning.Value != null || droppedFromParent.Value != null)
         {
             logger.LogError(ex, "Error during restore of tenant '{TenantId}'", tenantId);
             result = CommandResult.Failure($"Exception during restore: {ex.Message}");
         }
 
         AppendWarning(result, deleteNotificationWarning.Value);
+        NameTheLostParent(result, tenantId, droppedFromParent.Value);
         return result;
     }
 
     private async Task<CommandResult> RestoreClaimedTargetCoreAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
         bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
-        StrongBox<string?> deleteNotificationWarning, TimeSpan? timeout, CancellationToken? cancellationToken)
+        StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent, TimeSpan? timeout,
+        CancellationToken? cancellationToken)
     {
         var existingTenantContext = await systemContext.TryFindTenantContextAsync(tenantId);
+
+        // AB#9630: a restore over an existing tenant keeps the tenant's position in the tenant tree. Its parent is read
+        // here, from the platform registry only (never from the archive or the caller) and before anything is dropped;
+        // a parent that is not registered refuses the restore while the existing tenant is still intact.
+        string? parentToKeep = null;
+        if (existingTenantContext != null && dropExistingTenant && systemContext is TenantContext parentLookupContext)
+        {
+            var (parentTenantId, parentRefusal) = await parentLookupContext.GetParentToKeepForRestoreAsync(tenantId);
+            if (parentRefusal != null)
+            {
+                logger.LogError("Restore of tenant '{TenantId}' refused: {Message}", tenantId, parentRefusal);
+                return CommandResult.Failure(parentRefusal);
+            }
+
+            parentToKeep = parentTenantId;
+        }
+        else if (existingTenantContext != null && dropExistingTenant)
+        {
+            // A system context that is not the engine's TenantContext (a decorator or proxy) cannot read the parent:
+            // the restored tenant is then attached under the system tenant as before. Said in the log, never silent.
+            logger.LogWarning(
+                "Restore of tenant '{TenantId}': the system context is not the engine's tenant context, so the " +
+                "tenant's parent cannot be kept; the restored tenant is attached under the system tenant (AB#9630)",
+                tenantId);
+        }
+
         StagedRestore? staged = null;
         try
         {
@@ -465,7 +495,8 @@ internal class TenantBackupService(
 
             return await RestoreIntoTargetAsync(tenantId, databaseName, archivePath, effectiveSourceDatabaseName,
                 detectedDatabases, dropExistingTenant, attachTenant, overrideForeignOwnership, claim,
-                deleteNotificationWarning, existingTenantContext, staged, timeout, cancellationToken);
+                deleteNotificationWarning, droppedFromParent, existingTenantContext, staged, parentToKeep, timeout,
+                cancellationToken);
         }
         finally
         {
@@ -480,8 +511,9 @@ internal class TenantBackupService(
     private async Task<CommandResult> RestoreIntoTargetAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
         bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
-        StrongBox<string?> deleteNotificationWarning, ITenantContext? existingTenantContext, StagedRestore? staged,
-        TimeSpan? timeout, CancellationToken? cancellationToken)
+        StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent,
+        ITenantContext? existingTenantContext, StagedRestore? staged, string? parentToKeep, TimeSpan? timeout,
+        CancellationToken? cancellationToken)
     {
         // Check if tenant exists and optionally drop it
         if (existingTenantContext != null)
@@ -494,6 +526,14 @@ internal class TenantBackupService(
             }
 
             logger.LogInformation("Tenant '{TenantId}' already exists, dropping it before restore", tenantId);
+            if (parentToKeep != null)
+            {
+                // AB#9630: named before the drop, so the parent is on record also when a later step fails.
+                logger.LogInformation(
+                    "Tenant '{TenantId}' is a child of '{ParentTenantId}'; the restore attaches it there again",
+                    tenantId, parentToKeep);
+            }
+
             // The delete has its own ownership guard (AB#8807) for the existing tenant's database. The
             // administrator's override was checked against the restore TARGET only (AB#8672), so it
             // covers the drop only when the existing tenant lives in that very database; a different
@@ -510,6 +550,8 @@ internal class TenantBackupService(
                     overrideForeignOwnership: overrideForeignOwnership && existingDatabaseIsTarget);
                 await session.CommitTransactionAsync();
                 logger.LogInformation("Tenant '{TenantId}' dropped successfully", tenantId);
+                // From here on a failure leaves no registry row of the tenant: its result names the parent it had.
+                droppedFromParent.Value = parentToKeep;
 
                 // After the commit (see the detach of the backup); a failure does not stop the restore.
                 deleteNotificationWarning.Value =
@@ -629,7 +671,29 @@ internal class TenantBackupService(
                 using var session = await systemContext.GetAdminSessionAsync();
                 using var notification = TenantNotificationScope.Begin(session);
                 session.StartTransaction();
-                await systemContext.AttachChildTenantAsync(session, databaseName, tenantId);
+                if (parentToKeep != null && systemContext is TenantContext attachContext)
+                {
+                    // AB#9630: back under the parent the tenant had before the drop - the platform row names it and the
+                    // parent's registry gets its child row, in this one transaction. A failure throws before the commit,
+                    // so no registry row of the tenant is left behind, and its message names the parent.
+                    try
+                    {
+                        await attachContext.AttachRestoredChildTenantAsync(session, databaseName, tenantId,
+                            parentToKeep);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            $"Tenant '{tenantId}' was restored into database '{databaseName}' but could not be " +
+                            $"attached under its parent '{parentToKeep}': {ex.Message} No registry row was written; " +
+                            "the database stays unattached.", ex);
+                    }
+                }
+                else
+                {
+                    await systemContext.AttachChildTenantAsync(session, databaseName, tenantId);
+                }
+
                 await session.CommitTransactionAsync();
                 attached = true;
 
@@ -901,6 +965,31 @@ internal class TenantBackupService(
             logger.LogWarning(ex, "Tenant '{TenantId}': {Warning}", tenantId, warning);
             return warning;
         }
+    }
+
+    /// <summary>
+    ///     AB#9630: a restore that failed after it dropped a child tenant left no registry row of the tenant. The error
+    ///     names the parent the tenant had and says that neither a new restore nor an attach puts it back there, because
+    ///     both go by the registry, which no longer names that parent. A result that succeeded, or whose error already
+    ///     carries the note, is left as it is.
+    /// </summary>
+    internal static void NameTheLostParent(CommandResult result, string tenantId, string? droppedFromParent)
+    {
+        if (result.Success || droppedFromParent == null)
+        {
+            return;
+        }
+
+        var note = $"Tenant '{tenantId}' was dropped and is no longer registered; it was a child of " +
+                   $"'{droppedFromParent}'. A new restore or an attach puts it under the system tenant, not under " +
+                   $"'{droppedFromParent}': moving it back under '{droppedFromParent}' needs a repair of the tenant " +
+                   "registry (see AB#9631).";
+        if (result.Error.Contains(note, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        result.Error = string.IsNullOrEmpty(result.Error) ? note : result.Error + " " + note;
     }
 
     private static void AppendWarning(CommandResult result, string? warning)

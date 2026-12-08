@@ -103,6 +103,25 @@ follows it) and find out whose database it is. If it does belong to a tenant of 
 is an operator task on the database (restore the platform row and the marker) that this API does not offer yet.
 Tests: `TenantChildRegistryCheckTests`.
 
+**A restore keeps the tenant's position in the tree (AB#9630).** A restore over an existing tenant
+(`TenantBackupService.RestoreTenantAsync` with `dropExistingTenant`, the path of octo-cli `Restore`, Refinery Studio's
+settings and child-tenant restore, MCP and the bot's `RestoreRepositoryJob`) reads the tenant's parent from its
+**platform** row before anything is dropped - never from the archive or the caller. After mongorestore the system
+tenant attaches the database under that parent (`TenantContext.AttachRestoredChildTenantAsync`): the platform row names
+the parent again and the parent's own registry gets the row `{tenant id, database}` back, both in one transaction. A
+platform row without a parent id or naming the system tenant stays top-level. A platform row naming a parent that is
+not registered refuses the restore before the drop (the error names the parent; nothing is changed). When the attach
+under the parent fails after mongorestore, the transaction is not committed: no registry row of the tenant is left,
+the error names the parent, and the restored database stays unattached. Every failure after the drop (mongorestore,
+the re-claim of the target, the attach) leaves no registry row of the tenant, so its error names the parent the tenant
+had (`TenantBackupService.NameTheLostParent`) and the log names it before the drop. Neither a new restore nor an
+attach puts the tenant back under that parent: both go by the registry, which no longer names it, so both make it a
+system child (only the system tenant attaches, AB#10583); moving it back under the parent needs a repair of the
+registry (AB#9631). A restore into a tenant
+id that does not exist yet is attached under the system tenant, the context every restore runs in. A restore without
+attach (`attachTenant: false`) drops the tenant and leaves the database unattached, so an attach afterwards makes it a
+system child (only the system tenant attaches, AB#10583). Tests: `RestoreKeepsParentTests`.
+
 ## Resolving a tenant without the registry — the two runtime seams
 
 A process normally answers "where does tenant X live and how do I open it" from the installation:
