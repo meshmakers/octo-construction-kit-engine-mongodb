@@ -84,13 +84,15 @@ enumerations (`MongoArchiveRuntimeStore.EnumerateAsync`, `MongoRollupArchiveRunt
 jobs of an archive (`MongoRecomputeJobStore`, read by the computed-column backfill drain every tick), the
 data-policy table load and the engine's whole-registry walks: the stale-row purge on tenant create and attach
 (the system registry and the registry rows of every owner) and the registry walk of
-`ISystemContext.ReconcileTenantRegistryAsync`. The mesh adapter chart sets the section from `runtimeReadGuard.mode` / `runtimeReadGuard.maxTake`.
+`ISystemContext.ReconcileTenantRegistryAsync`. The mesh adapter chart sets the section from `runtimeReadGuard.mode` / `runtimeReadGuard.maxTake` and, only when
+set, `runtimeReadGuard.defaultTake` / `runtimeReadGuard.maxResultTake`.
 
 ## Read cap of node reads (AB#8911)
 
 `AddRuntimeReadGuard` also registers `RuntimeReadCapPolicy`. A host asks it before a node read with a node-configured
-`take` (the mesh adapter does it in `RtReadPaging` for `GetRtEntitiesByType@1`, `GetRtEntitiesByWellKnownName@1` and
-`GetQueryById@1` simple queries, before paging) and runs the read with the take it returns, or refuses the read.
+`take` (the mesh adapter does it in `RtReadPaging` for `GetRtEntitiesByType@1` and `GetQueryById@1` simple queries,
+before paging; `GetRtEntitiesByWellKnownName@1` is never capped, its read is bounded by the names it resolves) and
+runs the read with the take it returns, or refuses the read.
 
 **Invariant:** with `Warn` or `Enforce` a capped node read never returns more entities than its effective limit and
 never more than the node's own take, and in `Enforce` a read is never capped silently: it is within the limit or
@@ -111,8 +113,10 @@ refused. `Off` and unset caps keep the node's take unchanged (the shipped defaul
   `mode=enforce`; the host fails the node (mesh adapter: `RUNTIME_READ_UNBOUNDED`).
 - A `DefaultTake` or `MaxResultTake` below 1 counts as unset and is logged once (event 41002); an invalid `Mode` runs
   as `Warn`, never as `Off` or `Enforce`.
-- **Rollout:** switch caps on for an environment only after the guard's warnings (AB#9824) showed which pipelines are
-  affected and those got an explicit take; order: `Warn` everywhere, then `DefaultTake`/`MaxResultTake` per environment,
+- **Rollout:** switch caps on for an environment only after the evidence showed which pipelines are affected and those
+  got an explicit take. The paged node reads of the mesh adapter never trigger warning 41001 (every page is bounded);
+  their evidence is the adapter's information event 41101 (`MeshAdapter.PagedRuntimeRead`), which names every node
+  read that returned more than `MaxTake` entities - a cap of at least `MaxTake` affects only those; order: `Warn` everywhere, then `DefaultTake`/`MaxResultTake` per environment,
   `Enforce` last. Each switch is a configuration change with the usual go.
 
 ## Warning and metric
