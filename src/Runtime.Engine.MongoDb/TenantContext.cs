@@ -1275,22 +1275,11 @@ public class TenantContext : ITenantContext
                 throw MoveNotAdministered(normalizedTenantId, normalizedNewParentId);
             }
 
-            if (oldParentId == normalizedNewParentId)
-            {
-                throw MoveRefused(TenantMoveErrorCodes.AlreadyChild,
-                    $"Tenant '{normalizedTenantId}' already is a child of '{normalizedNewParentId}'.");
-            }
-
-            var newParentAncestry = AncestorsOf(normalizedNewParentId, platformRows, systemTenantId);
-            if (newParentAncestry.Contains(normalizedTenantId))
-            {
-                throw MoveRefused(TenantMoveErrorCodes.Cycle,
-                    $"The new parent '{normalizedNewParentId}' is a descendant of tenant '{normalizedTenantId}'; " +
-                    "the move would make a cycle.");
-            }
-
             // Duplicate platform rows of a tenant on either chain would let an arbitrary row decide reach, cycle check
-            // and write: fail closed (checked after the reach checks, so it reveals nothing to an unreached caller).
+            // and write: fail closed (checked after the reach checks, so it reveals nothing to an unreached caller, and
+            // before the already-child and cycle checks, so the answer does not depend on which row the read returned
+            // first).
+            var newParentAncestry = AncestorsOf(normalizedNewParentId, platformRows, systemTenantId);
             var tenantAncestry = AncestorsOf(normalizedTenantId, platformRows, systemTenantId);
             var duplicated = new[] { normalizedTenantId, oldParentId!, normalizedNewParentId }
                 .Concat(tenantAncestry).Concat(newParentAncestry)
@@ -1304,6 +1293,19 @@ public class TenantContext : ITenantContext
                     "repair the registry (ReviewTenantOwnership, ReconcileTenantRegistry) before moving.");
             }
 
+            if (oldParentId == normalizedNewParentId)
+            {
+                throw MoveRefused(TenantMoveErrorCodes.AlreadyChild,
+                    $"Tenant '{normalizedTenantId}' already is a child of '{normalizedNewParentId}'.");
+            }
+
+            if (newParentAncestry.Contains(normalizedTenantId))
+            {
+                throw MoveRefused(TenantMoveErrorCodes.Cycle,
+                    $"The new parent '{normalizedNewParentId}' is a descendant of tenant '{normalizedTenantId}'; " +
+                    "the move would make a cycle.");
+            }
+
             // AB#8672: a database another OctoMesh instance owns is never re-registered here.
             var databaseName = NormalizeDatabaseName(tenantRow.DatabaseName);
             if (await FindForeignOwnerAsync(databaseName) != null)
@@ -1314,6 +1316,20 @@ public class TenantContext : ITenantContext
             }
 
             oldParentRow = oldParentId == systemTenantId ? null : platformRows.GetValueOrDefault(oldParentId!);
+
+            // AB#8672: the move deletes the child row in the old parent's database and inserts one in the new parent's;
+            // nothing is ever written into a database another instance owns, so a non-system parent whose database
+            // another instance owns refuses the move too.
+            foreach (var (parentId, parentRow) in new[] { (oldParentId!, oldParentRow), (normalizedNewParentId, newParentRow) })
+            {
+                if (parentRow != null &&
+                    await FindForeignOwnerAsync(NormalizeDatabaseName(parentRow.DatabaseName)) != null)
+                {
+                    throw MoveRefused(TenantMoveErrorCodes.OwnedByAnotherInstance,
+                        $"The database of parent tenant '{parentId}' is owned by another OctoMesh instance; the move " +
+                        "would write its child registry there. Repair the registry (ReviewTenantOwnership) first.");
+                }
+            }
 
             var ancestorsAfter = new HashSet<string>(newParentAncestry) { normalizedNewParentId };
             var formerAncestors = tenantAncestry

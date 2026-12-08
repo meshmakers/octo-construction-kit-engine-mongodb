@@ -139,7 +139,9 @@ re-created under the same id between the read and the writes - the race of AB#96
 version conflict, not-found or a write conflict of the transaction (`TenantMoveConcurrentChange`). Two concurrent
 moves that would together close a cycle (T under N while an ancestor of N moves under a descendant of T) always share a
 written row - the first confirms the ancestor the second re-parents - so one of them aborts. Duplicate platform rows of
-a tenant on either chain refuse the move (`TenantMoveFailed`, step `check`). A commit that throws is decided by reading
+a tenant on either chain refuse the move (`TenantMoveFailed`, step `check`), before the already-child and cycle
+checks. A tenant, old parent or new parent whose database another instance owns refuses it too
+(`TenantMoveOwnedByAnotherInstance`, AB#8672): the move never writes a child row into such a database. A commit that throws is decided by reading
 the registry back: the platform row naming the new parent and the new parent holding the child row means moved, the old
 parent still named means not moved (`TenantMoveFailed`, step `commit`) unless the commit error says its result is
 unknown (the server may still apply it), anything else is `TenantMoveOutcomeUnknown`. The result names the registry writes, the former ancestors (ancestors before and not after
