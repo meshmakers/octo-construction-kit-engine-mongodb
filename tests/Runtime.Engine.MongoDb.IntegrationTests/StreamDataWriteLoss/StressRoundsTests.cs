@@ -126,6 +126,44 @@ public class StressRoundsTests
         Assert.Equal(0, result.Trips);
     }
 
+    [Fact]
+    public async Task RunUntilTripped_StartsNoRoundPastTheMinimum_OnceTheGuardRefuses()
+    {
+        var clock = new SteppingTimeProvider();
+        var guardCalls = 0;
+
+        var result = await StressRounds.RunUntilTrippedAsync(2, TimeSpan.FromMinutes(5), (_, _) =>
+            {
+                clock.Advance(TimeSpan.FromMinutes(1));
+                return Task.FromResult(0);
+            },
+            _ =>
+            {
+                guardCalls++;
+                return Task.FromResult(guardCalls < 3);
+            }, clock, Ct);
+
+        Assert.Equal(4, result.Rounds);
+        Assert.Equal(0, result.Trips);
+    }
+
+    [Fact]
+    public async Task RunUntilTripped_DoesNotAskTheGuardWithinTheMinimum()
+    {
+        var clock = new SteppingTimeProvider();
+        var guardCalls = 0;
+
+        var result = await StressRounds.RunUntilTrippedAsync(3, TimeSpan.FromMinutes(5), (_, _) => Task.FromResult(1),
+            _ =>
+            {
+                guardCalls++;
+                return Task.FromResult(false);
+            }, clock, Ct);
+
+        Assert.Equal(3, result.Rounds);
+        Assert.Equal(0, guardCalls);
+    }
+
     private sealed class SteppingTimeProvider : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);

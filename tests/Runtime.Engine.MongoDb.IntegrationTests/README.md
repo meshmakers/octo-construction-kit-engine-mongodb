@@ -249,14 +249,22 @@ the stress tests run in the pipeline `octo-construction-kit-engine-mongodb-Perfo
 test is a correctness finding: the write lost rows silently or the recompute flipped to an incomplete generation. A
 stress test that saw no breaker trip is skipped with that reason, it never passes without proving anything.
 
-The archive tests make the trip likely instead of leaving it to chance. One of their statements needs about
-1.7 MB, far below the breaker limit, so the breaker trips only when the eight writers' statements overlap; on a cold JVM
-or a loaded machine writers that start one after the other serialise and nothing trips. So each test first runs one
-uncounted warm-up round at the default limits (it opens a connection per writer and warms CrateDB and the client), every
-writer builds its data points before a round starts, and all writers are released together
+The archive tests make the trip likely instead of leaving it to chance. Their writers used to start one after the
+other, so on a cold JVM or a loaded machine their statements did not overlap and nothing tripped. Each test now first runs
+one uncounted warm-up round at the default limits (it opens a connection per writer and warms CrateDB and the client),
+every writer builds its data points before a round starts, and all writers are released together
 (`StreamDataWriteLoss/StressRounds.ReleaseTogetherAsync`). A test runs at least three rounds and then more until a round
-tripped the breaker or half the stress budget has passed (`StressRounds.RunUntilTrippedAsync`); only then does it skip.
-Every round checks every writer as before. `StressRoundsTests` (no container, in the CI) pins the release and the rounds.
+tripped the breaker, half the stress budget has passed or CrateDB's heap is above 75 % (`StressRounds.RunUntilTrippedAsync`);
+only then does it skip. Every round checks every writer as before. `StressRoundsTests` (no container, in the CI) pins the
+release and the rounds.
+
+The query breaker limits sit below one request, measured in the CrateDB log (2026-12-08): a guarded upsert request is
+accounted at about 170 MB against 128 MB, an unguarded one at about 9 MB against 8 MiB. The unguarded limit used to be
+25.5 MB (5 % of the former 512 MiB heap); with the 1 GiB heap it never tripped, not even in 15 rounds with every writer
+released together, and the rounds filled CrateDB's heap until its JVM stopped with `OutOfMemoryError`. A CrateDB that runs
+out of heap fails the test with that reason (`CrateMemoryPressureFixture.FailNamingHeapExhaustionAsync`) instead of a
+refused connection; it is not the loud failure the test looks for. The stress CrateDB sets its heap (1 GiB) and memory
+limit (3 GiB) itself (`CrateMemoryPressureFixture.HeapSize`, `MemoryLimitBytes`).
 
 Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
 test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).

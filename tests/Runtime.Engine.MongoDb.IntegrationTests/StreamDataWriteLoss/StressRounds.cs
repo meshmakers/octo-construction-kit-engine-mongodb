@@ -32,17 +32,27 @@ internal static class StressRounds
     }
 
     /// <summary>
+    ///     Runs the rounds as the overload with a guard does, without the guard: only the trips, the window and the
+    ///     token decide on further rounds.
+    /// </summary>
+    public static Task<RoundsResult> RunUntilTrippedAsync(int minimumRounds, TimeSpan window,
+        Func<int, CancellationToken, Task<int>> round, TimeProvider timeProvider, CancellationToken ct)
+        => RunUntilTrippedAsync(minimumRounds, window, round, _ => Task.FromResult(true), timeProvider, ct);
+
+    /// <summary>
     ///     Runs at least <paramref name="minimumRounds" /> rounds and then more, one after the other, until the breaker
     ///     tripped (each round returns its trips) or <paramref name="window" /> has passed since the first round started.
-    ///     No round beyond the minimum starts once <paramref name="ct" /> is cancelled.
+    ///     No round beyond the minimum starts once <paramref name="ct" /> is cancelled or
+    ///     <paramref name="mayStartAnotherRound" /> refuses, which the tests use to stop before CrateDB's heap runs full.
     /// </summary>
     public static async Task<RoundsResult> RunUntilTrippedAsync(int minimumRounds, TimeSpan window,
-        Func<int, CancellationToken, Task<int>> round, TimeProvider timeProvider, CancellationToken ct)
+        Func<int, CancellationToken, Task<int>> round, Func<CancellationToken, Task<bool>> mayStartAnotherRound,
+        TimeProvider timeProvider, CancellationToken ct)
     {
         var startedAt = timeProvider.GetUtcNow();
         var trips = 0;
         var rounds = 0;
-        while (rounds < minimumRounds || (trips == 0 && WindowOpen() && !ct.IsCancellationRequested))
+        while (rounds < minimumRounds || await MayGoOnAsync())
         {
             trips += await round(rounds, ct);
             rounds++;
@@ -50,6 +60,10 @@ internal static class StressRounds
 
         return new RoundsResult(rounds, trips);
 
-        bool WindowOpen() => timeProvider.GetUtcNow() - startedAt < window;
+        async Task<bool> MayGoOnAsync()
+        {
+            var windowOpen = timeProvider.GetUtcNow() - startedAt < window;
+            return trips == 0 && windowOpen && !ct.IsCancellationRequested && await mayStartAnotherRound(ct);
+        }
     }
 }

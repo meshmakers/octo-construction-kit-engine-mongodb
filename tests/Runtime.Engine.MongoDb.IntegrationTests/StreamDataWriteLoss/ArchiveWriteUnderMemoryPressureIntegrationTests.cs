@@ -22,9 +22,12 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 ///     breaker limit; the breaker trips only when the writers' statements overlap. So every writer builds its data points
 ///     before the round starts, all writers are released together (<see cref="StressRounds.ReleaseTogetherAsync" />),
 ///     and an uncounted warm-up round at the default limits opens the connections and warms both JVM and client first.
-///     A test runs at least <see cref="MinimumRounds" /> rounds and goes on until a round tripped the breaker or
-///     <see cref="RoundWindow" /> has passed. The verdict per writer reads the table after <c>REFRESH</c>. A test that saw
-///     no breaker trip even then proves nothing and is skipped with that reason instead of passing. Each test runs within
+///     A test runs at least <see cref="MinimumRounds" /> rounds and goes on until a round tripped the breaker,
+///     <see cref="RoundWindow" /> has passed or CrateDB's heap is too full for another round
+///     (<see cref="CrateMemoryPressureFixture.HeapShareForAnotherRound" />). The verdict per writer reads the table after
+///     <c>REFRESH</c>. A test that saw no breaker trip even then proves nothing and is skipped with that reason instead of
+///     passing. A CrateDB that runs out of heap fails the test with that reason; it is not the loud failure the test
+///     looks for. Each test runs within
 ///     its <see cref="StressTestBudget" />: a write that never returns fails the test instead of hanging it.
 /// </remarks>
 // Stress test: own CrateDB with absolute query breaker limits, minutes of load. Not in the CI integration step
@@ -68,17 +71,25 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
     private sealed record Outcome(int Writer, Exception? Error, IReadOnlyList<SkippedArchiveRow> Skipped);
 
     /// <summary>
-    ///     Absolute query breaker limits equivalent to 25% and 5% of the original 512 MiB heap. The guarded write
-    ///     (with RETURNING) trips at the higher limit, while the unguarded write needs the lower limit. Keeping the
-    ///     limits independent of heap size preserves pressure while giving normal queries headroom.
+    ///     Absolute query breaker limit of the guarded write, equivalent to 25% of the original 512 MiB heap. One guarded
+    ///     upsert request (with RETURNING) is accounted at about 170 MB (CrateDB log 2026-12-08), so the writes trip it.
+    ///     Keeping the limit independent of the heap size preserves the pressure while giving normal queries headroom.
     /// </summary>
     private const string GuardedBreakerLimit = "128mb";
 
-    private const string UnguardedBreakerLimit = "26843545";
+    /// <summary>
+    ///     Absolute query breaker limit of the unguarded write: 8 MiB, below one request. One unguarded upsert request of
+    ///     this test is accounted at about 9 MB against the query breaker (CrateDB log 2026-12-08: 8.9 and 9.0 MB). At
+    ///     the former 25.5 MB (5% of the original 512 MiB heap) no request ever tripped once the stress heap was 1 GiB:
+    ///     15 rounds with all writers released together, 0 trips. Below one request the trip does not depend on how the
+    ///     writers overlap, so the loud-failure path is exercised on every machine: 3 rounds, 167 trips, 23 of 24 writes
+    ///     failed loudly.
+    /// </summary>
+    private const string UnguardedBreakerLimit = "8388608";
 
     [Fact]
     public Task GuardedWrites_StoreWhatTheyReport_OrFailLoudly()
-        => StressTestBudget.RunAsync("Guarded archive write stress", async ct =>
+        => StressTestBudget.RunAsync("Guarded archive write stress", ct => fixture.FailNamingHeapExhaustionAsync(async () =>
         {
             await WarmUpAsync(guarded: true, ct);
             await fixture.SetQueryBreakerLimitAsync(GuardedBreakerLimit, ct);
@@ -90,11 +101,11 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             {
                 await fixture.ResetQueryBreakerLimitAsync(ct);
             }
-        }, fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
+        }), fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
 
     [Fact]
     public Task UnguardedWrites_StoreEveryRow_OrFailLoudly()
-        => StressTestBudget.RunAsync("Unguarded archive write stress", async ct =>
+        => StressTestBudget.RunAsync("Unguarded archive write stress", ct => fixture.FailNamingHeapExhaustionAsync(async () =>
         {
             await WarmUpAsync(guarded: false, ct);
             await fixture.SetQueryBreakerLimitAsync(UnguardedBreakerLimit, ct);
@@ -106,7 +117,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
             {
                 await fixture.ResetQueryBreakerLimitAsync(ct);
             }
-        }, fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
+        }), fixture.KillRunningJobsAsync, TestContext.Current.CancellationToken);
 
     private async Task GuardedWritesAsync(CancellationToken ct)
     {
@@ -190,8 +201,10 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 await StressTestBudget.RunCleanupAsync(t => fixture.DropTenantTablesAsync(tenant, t));
             }
 
-            return await fixture.BreakerTripsAsync(roundToken) - tripsBefore;
-        }, TimeProvider.System, ct);
+            var roundTrips = await fixture.BreakerTripsAsync(roundToken) - tripsBefore;
+            await ReportRoundAsync(round, roundTrips, loud, roundToken);
+            return roundTrips;
+        }, MayStartAnotherRoundAsync, TimeProvider.System, ct);
 
         SkipUnlessTheBreakerTripped(rounds, loud);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
@@ -237,11 +250,40 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 await StressTestBudget.RunCleanupAsync(t => fixture.DropTenantTablesAsync(tenant, t));
             }
 
-            return await fixture.BreakerTripsAsync(roundToken) - tripsBefore;
-        }, TimeProvider.System, ct);
+            var roundTrips = await fixture.BreakerTripsAsync(roundToken) - tripsBefore;
+            await ReportRoundAsync(round, roundTrips, loud, roundToken);
+            return roundTrips;
+        }, MayStartAnotherRoundAsync, TimeProvider.System, ct);
 
         SkipUnlessTheBreakerTripped(rounds, loud);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    private async Task ReportRoundAsync(int round, int roundTrips, int loudSoFar, CancellationToken ct)
+    {
+        const long bytesPerMegabyte = 1024 * 1024;
+        var (usedBytes, maxBytes) = await fixture.HeapAsync(ct);
+        TestContext.Current.SendDiagnosticMessage(
+            $"Archive write stress round {round}: {roundTrips} breaker trips, {loudSoFar} loud writes so far, " +
+            $"CrateDB heap {usedBytes / bytesPerMegabyte} of {maxBytes / bytesPerMegabyte} MB");
+    }
+
+    /// <summary>
+    ///     Rounds without a trip leave CrateDB's heap fuller each time; a further round starts only while it is below
+    ///     <see cref="CrateMemoryPressureFixture.HeapShareForAnotherRound" />, so the test skips instead of running
+    ///     CrateDB out of heap.
+    /// </summary>
+    private async Task<bool> MayStartAnotherRoundAsync(CancellationToken ct)
+    {
+        var (usedBytes, maxBytes) = await fixture.HeapAsync(ct);
+        var heapAllowsAnotherRound = usedBytes < maxBytes * CrateMemoryPressureFixture.HeapShareForAnotherRound;
+        if (!heapAllowsAnotherRound)
+        {
+            TestContext.Current.SendDiagnosticMessage(
+                $"Archive write stress: no further round, CrateDB heap {usedBytes} of {maxBytes} bytes in use");
+        }
+
+        return heapAllowsAnotherRound;
     }
 
     private static int AssertLoud(Outcome outcome, List<string> failures)

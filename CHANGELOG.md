@@ -57,7 +57,10 @@
   (both skipped in Performance run 164461 and in local runs on a cold JVM or a loaded machine: 0 breaker trips in runs of
   13 to 21 s). Each test now runs an uncounted warm-up round at the default limits, builds every writer's data points
   before a round starts, releases all writers together, and repeats rounds (at least three) until the breaker tripped or
-  half the stress budget has passed; only then does it skip. What a round checks is unchanged. The rollup stress tests
+  half the stress budget has passed or CrateDB's heap is above 75 %; only then does it skip. What a round checks is
+  unchanged. The unguarded query breaker limit is now 8 MiB, below one unguarded request (about 9 MB in the CrateDB
+  log): at 25.5 MB it never tripped with the 1 GiB heap, and the extra rounds then ran CrateDB out of heap. A CrateDB
+  that runs out of heap now fails the test naming that reason instead of a refused connection. The rollup stress tests
   seed their source inside the guarded block, so a seed that runs out of the budget leaves no tables behind. Test and
   docs change only.
 - AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
