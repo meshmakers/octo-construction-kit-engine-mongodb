@@ -72,7 +72,52 @@ internal sealed class RuntimeReadGuard
 
         // Validate the configuration when the host first resolves the guard, so a wrong value is in the log at
         // startup and not only at the first unbounded read.
-        ResolveSettings();
+        ResolveCapSettings();
+    }
+
+    /// <summary>The metrics of the guard, shared with <see cref="RuntimeReadCapPolicy" />.</summary>
+    internal RuntimeReadGuardMetrics Metrics => _metrics;
+
+    /// <summary>The logger of the guard, shared with <see cref="RuntimeReadCapPolicy" />.</summary>
+    internal ILogger Logger => _logger;
+
+    /// <summary>
+    ///     AB#8911: the effective mode and limit (<see cref="ResolveSettings" />) plus the caps of the node reads. A
+    ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
+    ///     below 1 counts as unset and is logged once per distinct value (event 41002): a wrong value never becomes a
+    ///     take of 0 and never caps silently. Never throws.
+    /// </summary>
+    internal RuntimeReadCapSettings ResolveCapSettings()
+    {
+        var (mode, maxTake) = ResolveSettings();
+        RuntimeReadGuardOptions options;
+        try
+        {
+            options = _options();
+        }
+        catch
+        {
+            // Already reported by ResolveSettings; without a bound section there is no cap.
+            return new RuntimeReadCapSettings(mode, maxTake, null, null);
+        }
+
+        return new RuntimeReadCapSettings(mode, maxTake,
+            ValidCap(options.DefaultTake, nameof(RuntimeReadGuardOptions.DefaultTake)),
+            ValidCap(options.MaxResultTake, nameof(RuntimeReadGuardOptions.MaxResultTake)));
+    }
+
+    private int? ValidCap(int? value, string name)
+    {
+        if (value is not { } v || v > 0)
+        {
+            return value;
+        }
+
+        ReportConfigurationError(name + ":" + v, () => _logger.LogWarning(RuntimeReadGuardEvents.InvalidConfiguration,
+            "Runtime read guard {Setting} {InvalidValue} (configuration {Section}:{Setting}) is not valid: it must be " +
+            "a whole number of at least 1. It is treated as unset; reads are not capped by it.",
+            name, v, RuntimeReadGuardOptions.SectionName, name));
+        return null;
     }
 
     /// <summary>
