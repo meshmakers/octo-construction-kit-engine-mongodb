@@ -243,12 +243,13 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
 
     internal void AddTextSearchFilter(TextSearchFilter? textSearchFilter)
     {
-        if (textSearchFilter?.SearchTerm == null)
+        var searchTerm = textSearchFilter?.SearchTerm?.ToString();
+        if (string.IsNullOrWhiteSpace(searchTerm))
         {
             return;
         }
 
-        _textFilter = Builders<TEntity>.Filter.Text(textSearchFilter.SearchTerm.ToString(), new TextSearchOptions
+        _textFilter = Builders<TEntity>.Filter.Text(searchTerm, new TextSearchOptions
         {
             CaseSensitive = false,
             Language = Language,

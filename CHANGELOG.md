@@ -43,7 +43,8 @@
   `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
   `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
   `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the
-  first stage. A page read with navigation enrichment keeps the order of the page (text score, distance). The
+  first stage. A blank search term (empty or whitespace only, as a list view sends after its search box was cleared)
+  is no text search: the query returns what it returns without a term, also next to a near filter. A page read with navigation enrichment keeps the order of the page (text score, distance). The
   multiple-origin association and deep-graph queries are unchanged. Integration tests `RtTypeQueryTextSearchTests`,
   `TextSearchIndexCheckTests`.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
