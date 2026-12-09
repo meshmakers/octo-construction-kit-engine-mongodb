@@ -382,7 +382,10 @@ public static class RuntimeEngineBuilderExtensions
     /// API has its own runtime query guard, so a read is never counted twice. Bind the options from your
     /// configuration, e.g. the <c>RuntimeReadGuard</c> section (<see cref="RuntimeReadGuardOptions.SectionName" />:
     /// <c>Mode</c> <c>Off</c> | <c>Warn</c> | <c>Enforce</c>, <c>MaxTake</c>, <c>DefaultTake</c>, <c>MaxResultTake</c>);
-    /// unbound they keep the defaults (<c>Warn</c>, 1000, no caps).
+    /// unbound they keep the defaults (<c>Warn</c>, 1000, no caps). When the section cannot be bound, the
+    /// guard reads the raw <c>RuntimeReadGuard:Mode</c> and <c>:MaxTake</c> from the host's registered
+    /// <c>IConfiguration</c> and fails closed in <c>Enforce</c>; that needs the options bound from the root section
+    /// <c>RuntimeReadGuard</c> (a host that binds another path, or registers no <c>IConfiguration</c>, gets <c>Warn</c>).
     /// The counter is exported on the meter of <c>AddObservability()</c>.
     /// </remarks>
     public static IRuntimeEngineBuilder AddRuntimeReadGuard(this IRuntimeEngineBuilder builder)

@@ -63,15 +63,15 @@ Section `RuntimeReadGuard` of the host:
 |-----|--------|---------|
 | `Mode` | `Off` (nothing is logged, counted or capped), `Warn` or `Enforce` (case ignored) | `Warn` |
 | `MaxTake` | the largest `take` that counts as bounded; below 1 = default | `1000` |
-| `DefaultTake` | AB#8911: take of a capped node read without `take`; unset or below 1 = none | unset |
+| `DefaultTake` | Take of a capped node read without `take`; unset or below 1 = none; never above the effective maximum | unset |
 | `MaxResultTake` | AB#8911: largest total a capped node read returns; unset or below 1 = none | unset |
 
 The guard itself never caps or refuses; in `Enforce` it reports the reads it observes as in `Warn`. Only the node reads
 that ask `RuntimeReadCapPolicy` are capped or refused (next section). A `Mode` that names none of the values (for
-example `enforce,off` or `2`), or a section that
-cannot be bound, is logged once per value as a warning (event 41002, `RuntimeReadGuard.InvalidConfiguration`, naming
-the invalid and the valid values) and the guard runs as `Warn` - with the configured `MaxTake` for an invalid `Mode`,
-with the default limit for a section that cannot be bound; a misconfiguration never turns the guard off silently. A
+example `enforce,off` or `2`) is logged once per value as a warning (event 41002, `RuntimeReadGuard.InvalidConfiguration`,
+naming the invalid and the valid values) and the guard runs as `Warn` with the configured `MaxTake`; a
+misconfiguration never turns the guard off silently. A section that cannot be bound is described in "Invalid section
+in Enforce: fail-closed" below. A
 `take` of `int.MaxValue` always counts as unbounded, whatever `MaxTake` is - unless a key list of at most `MaxTake` ids
 bounds it (reads by id). An empty target id list does not bound an association read: the repository adds no id
 filter for it, so the read returns every target and counts as a read without key list (a read by id with an empty list
@@ -98,9 +98,14 @@ runs the read with the take it returns, or refuses the read.
 never more than the node's own take, and in `Enforce` a read is never capped silently: it is within the limit or
 refused. `Off` and unset caps keep the node's take unchanged (the shipped defaults keep every result).
 
+The **effective maximum** of a node read is `MaxResultTake` when it is set, otherwise in `Enforce` the guard's bound
+`MaxTake`; in `Warn` without `MaxResultTake` there is none. `DefaultTake` is bounded by it, so a read
+without `take` never gets more than an explicit take may have: with `Enforce`, `MaxTake` 1000, `DefaultTake` 5000 and
+no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 is refused.
+
 | Node take | `Warn` | `Enforce` |
 |-----------|--------|-----------|
-| none (null, negative or `int.MaxValue`), `DefaultTake` set | capped to `DefaultTake` (never above `MaxResultTake`) | capped to `DefaultTake` |
+| none (null, negative or `int.MaxValue`), `DefaultTake` set | capped to `DefaultTake` (never above `MaxResultTake`) | capped to `DefaultTake` (never above `MaxResultTake`, else `MaxTake`) |
 | none, no `DefaultTake` | unchanged (whole result) | refused |
 | above `MaxResultTake` | capped to `MaxResultTake` | refused |
 | above `MaxTake`, no `MaxResultTake` | unchanged | refused (the limit is `MaxTake`) |
@@ -108,11 +113,42 @@ refused. `Off` and unset caps keep the node's take unchanged (the shipped defaul
 
 - A capped read logs one warning per execution and node (event 41003, `RuntimeReadGuard.CappedRead`: node type and
   path, tenant, CK type, take, capped take, limit, mode, pipeline, execution) and counts
-  `octo.engine.runtime_read.unbounded` with `mode=capped`.
+  `octo.engine.runtime_read.unbounded` with `mode=capped`. Outside an execution (no `RuntimeReadScope` execution, e.g.
+  a host's own read) the warning and the count happen at most once per tenant, CK type and hour, like the
+  guard's unknown-caller reads, in a throttle table of their own (bounded the same way; `ForgetTenant` clears both).
 - A refused read logs a warning every time (event 41004, `RuntimeReadGuard.RefusedRead`) and counts with
   `mode=enforce`; the host fails the node (mesh adapter: `RUNTIME_READ_UNBOUNDED`).
 - A `DefaultTake` or `MaxResultTake` below 1 counts as unset and is logged once (event 41002); an invalid `Mode` runs
   as `Warn`, never as `Off` or `Enforce`.
+- A `DefaultTake` above the effective maximum is logged once per value as a warning (event 41002, fields
+  `DefaultTake`, `EffectiveMaximum`, `Bound` = `MaxResultTake` or `MaxTake`, `Mode`) - at startup, when the host first
+  resolves the guard, and again after a configuration change to another such value - and the reads use the maximum.
+  `Off` reports nothing; `Warn` without `MaxResultTake` has no maximum and keeps `DefaultTake`.
+- Every decision reads the options once (one snapshot): a configuration change while a decision runs cannot mix the
+  mode of the old settings with the caps of the new ones.
+
+### Invalid section in Enforce: fail-closed
+
+A section that cannot be bound - for example a non-integer `DefaultTake` (`250.5`, `abc`) or a `MaxResultTake` above
+`2147483647` - makes the options binding throw. Decision: **in `Enforce` the node reads fail closed; the
+service does not refuse to start.** Reasons: the options are reloaded at runtime (`IOptionsMonitor`), so a check at
+startup would not catch a later reload; a mesh adapter that does not start stops every pipeline of every tenant it
+serves, also the reads that are within any limit; and the mesh adapter chart
+refuses such values when it renders (`helm` fails), which catches them at deploy time.
+
+- The guard then reads the raw `Mode` of the section from the host's `IConfiguration` (`RuntimeReadGuard:Mode`; the
+  guard takes `IConfiguration` when the host registers it, as every ASP.NET Core and generic host does). When it is
+  `Enforce`, the guard stays in `Enforce` with the strictest caps (this needs the host to bind the options from the
+  root section `RuntimeReadGuard`, as the mesh adapter does; a host that binds another section path gets `Warn`): no `DefaultTake`, no `MaxResultTake`, and as limit
+  the raw `MaxTake` when it is a whole number from 1 to 1000, otherwise 1000. Node reads without take or with a take
+  above that limit are refused (`RUNTIME_READ_UNBOUNDED`, event 41004); reads with a take at or below it run
+  unchanged. The error is logged once per distinct binding error as an **error** (event 41002, field
+  `FallbackMaxTake`).
+- When the raw `Mode` is `Off`, `Warn`, invalid or cannot be read (no `IConfiguration`), the guard runs as `Warn` with
+  the default limit 1000 and without caps, as before; a warning (event 41002) names the error. `Off` and `Warn`
+  tenants are unaffected by this fallback.
+- **Hot reload:** every decision reads the options again. Once the section is valid again, the next node read uses the
+  valid settings, with no restart; a section that becomes invalid at runtime fails closed from the next read on.
 - **Rollout:** switch caps on for an environment only after the evidence showed which pipelines are affected and those
   got an explicit take. The paged node reads of the mesh adapter never trigger warning 41001 (every page is bounded);
   their evidence is the adapter's information event 41101 (`MeshAdapter.PagedRuntimeRead`), which names every node

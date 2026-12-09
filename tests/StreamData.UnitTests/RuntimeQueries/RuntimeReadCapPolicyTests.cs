@@ -5,7 +5,11 @@ using System.Diagnostics.Metrics;
 using System.Linq;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
+using FakeItEasy;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.UnitTests.RuntimeQueries;
@@ -13,7 +17,9 @@ namespace Meshmakers.Octo.Runtime.Engine.UnitTests.RuntimeQueries;
 /// <summary>
 ///     AB#8911: the cap of node reads - no take / take = limit / take = limit + 1 in each mode, with and without
 ///     DefaultTake, the abuse cases of the invariant (A1-A4, A6-A8; A5 paging is tested in the mesh adapter), the warning
-///     once per execution and node, and the metric labels.
+///     once per execution and node, and the metric labels. DefaultTake bounded by the effective maximum (with
+///     the startup report), an unbindable section failing closed in Enforce, one options read per decision and the
+///     throttle of capped reads outside an execution.
 /// </summary>
 public sealed class RuntimeReadCapPolicyTests : IDisposable
 {
@@ -255,6 +261,334 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Equal(2, CollectCount(RuntimeReadCapPolicy.RefusedModeLabel));
     }
 
+    // ---- DefaultTake bounded by the effective maximum ----
+
+    [Theory]
+    // mode, take, defaultTake, maxResult, outcome, effective take
+    [InlineData(RuntimeReadGuardMode.Enforce, null, 5000, null, RuntimeReadCapOutcome.Capped, 1000)]
+    [InlineData(RuntimeReadGuardMode.Enforce, 5000, 5000, null, RuntimeReadCapOutcome.Refused, null)]
+    [InlineData(RuntimeReadGuardMode.Enforce, 1000, 5000, null, RuntimeReadCapOutcome.Unchanged, 1000)]
+    [InlineData(RuntimeReadGuardMode.Enforce, null, 50000, 5000, RuntimeReadCapOutcome.Capped, 5000)]
+    [InlineData(RuntimeReadGuardMode.Enforce, null, 500, null, RuntimeReadCapOutcome.Capped, 500)]
+    // Warn without MaxResultTake has no maximum: the default stays (Warn unchanged).
+    [InlineData(RuntimeReadGuardMode.Warn, null, 5000, null, RuntimeReadCapOutcome.Capped, 5000)]
+    public void DefaultTake_IsBoundedByTheEffectiveMaximum_SameBoundAsAnExplicitTake(RuntimeReadGuardMode mode,
+        int? take, int defaultTake, int? maxResult, RuntimeReadCapOutcome outcome, int? effective)
+    {
+        var decision = Decide(mode, take, defaultTake, maxResult);
+
+        Assert.Equal(outcome, decision.Outcome);
+        Assert.Equal(effective, decision.Take);
+    }
+
+    [Fact]
+    public void DefaultTakeAboveTheMaximum_IsReportedAtStartup_OnceAndBounded()
+    {
+        var options = new RuntimeReadGuardOptions { Mode = "Enforce", DefaultTake = 5000 };
+        var logger = new CapturingLogger();
+
+        // Constructing the guard is the host's startup: the warning is there before the first read.
+        var policy = new RuntimeReadCapPolicy(new RuntimeReadGuard(() => options,
+            new RuntimeReadGuardMetrics(_meterFactory), logger, TimeProvider.System));
+
+        var startup = Assert.Single(logger.Warnings);
+        Assert.Equal(RuntimeReadGuardEvents.InvalidConfiguration, startup.EventId);
+        Assert.Equal(5000, startup.State["DefaultTake"]);
+        Assert.Equal(1000, startup.State["EffectiveMaximum"]);
+        Assert.Equal("MaxTake", startup.State["Bound"]);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(1000, policy.Apply(Tenant, CkType, Node, Path, null).Take);
+        }
+
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
+    }
+
+    [Fact]
+    public void DefaultTakeAboveMaxResultTake_IsReportedAtStartup_InWarnToo()
+    {
+        var options = new RuntimeReadGuardOptions { DefaultTake = 5000, MaxResultTake = 500 };
+        var logger = new CapturingLogger();
+
+        _ = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger,
+            TimeProvider.System);
+
+        var startup = Assert.Single(logger.Warnings);
+        Assert.Equal(500, startup.State["EffectiveMaximum"]);
+        Assert.Equal("MaxResultTake", startup.State["Bound"]);
+    }
+
+    [Theory]
+    [InlineData("Off")]
+    [InlineData("Warn")]
+    public void DefaultTakeAboveMaxTake_WithoutMaxResultTake_IsNoConfigurationErrorInOffOrWarn(string mode)
+    {
+        var options = new RuntimeReadGuardOptions { Mode = mode, DefaultTake = 5000 };
+        var logger = new CapturingLogger();
+
+        _ = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger,
+            TimeProvider.System);
+
+        Assert.DoesNotContain(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
+    }
+
+    // ---- A section that cannot be bound fails closed in Enforce ----
+
+    private static readonly Func<RuntimeReadGuardOptions> Unbindable = () =>
+        throw new InvalidOperationException("Failed to convert configuration value '250.5' at " +
+                                            "'RuntimeReadGuard:DefaultTake' to type 'System.Nullable`1[System.Int32]'.");
+
+    private RuntimeReadCapPolicy PolicyWithRaw(Func<RuntimeReadGuardOptions> options,
+        Dictionary<string, string?>? raw, CapturingLogger logger) =>
+        new(new RuntimeReadGuard(options, new RuntimeReadGuardMetrics(_meterFactory), logger, TimeProvider.System,
+            raw is null ? null : key => raw.GetValueOrDefault(key)));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1001)]
+    [InlineData(5000)]
+    [InlineData(int.MaxValue)]
+    public void UnbindableSection_Enforce_RefusesReadsWithoutTakeOrAboveTheBound_NeverWarn(int? take)
+    {
+        var logger = new CapturingLogger();
+        var policy = PolicyWithRaw(Unbindable, new Dictionary<string, string?> { ["Mode"] = "Enforce" }, logger);
+
+        var decision = policy.Apply(Tenant, CkType, Node, Path, take);
+
+        Assert.Equal(RuntimeReadGuardMode.Enforce, decision.Mode);
+        Assert.Equal(RuntimeReadCapOutcome.Refused, decision.Outcome);
+        Assert.Null(decision.Take);
+        Assert.Equal(1000, decision.Limit);
+        var error = Assert.Single(logger.Errors);
+        Assert.Equal(RuntimeReadGuardEvents.InvalidConfiguration, error.EventId);
+        Assert.Equal(1000, error.State["FallbackMaxTake"]);
+    }
+
+    [Fact]
+    public void UnbindableSection_Enforce_RunsBoundedReads_AndLogsTheErrorOnce()
+    {
+        var logger = new CapturingLogger();
+        var policy = PolicyWithRaw(Unbindable, new Dictionary<string, string?> { ["Mode"] = " enforce " }, logger);
+
+        for (var i = 0; i < 3; i++)
+        {
+            var decision = policy.Apply(Tenant, CkType, Node, Path, 1000);
+            Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+            Assert.Equal(1000, decision.Take);
+        }
+
+        Assert.Single(logger.Errors);
+        Assert.DoesNotContain(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
+    }
+
+    [Theory]
+    // raw MaxTake, effective bound: a valid raw MaxTake of at most 1000 is used, anything else is 1000.
+    [InlineData("500", 500)]
+    [InlineData(" 1 ", 1)]
+    [InlineData("1000", 1000)]
+    [InlineData("5000", 1000)]
+    [InlineData("0", 1000)]
+    [InlineData("-5", 1000)]
+    [InlineData("250.5", 1000)]
+    [InlineData("abc", 1000)]
+    [InlineData("3000000000", 1000)]
+    [InlineData(null, 1000)]
+    public void UnbindableSection_Enforce_UsesTheRawMaxTakeOnlyWhenValidAndAtMost1000(string? rawMaxTake,
+        int bound)
+    {
+        var logger = new CapturingLogger();
+        var policy = PolicyWithRaw(Unbindable,
+            new Dictionary<string, string?> { ["Mode"] = "Enforce", ["MaxTake"] = rawMaxTake }, logger);
+
+        Assert.Equal(RuntimeReadCapOutcome.Unchanged, policy.Apply(Tenant, CkType, Node, Path, bound).Outcome);
+        var above = policy.Apply(Tenant, CkType, Node, Path, bound + 1);
+        Assert.Equal(RuntimeReadCapOutcome.Refused, above.Outcome);
+        Assert.Equal(bound, above.Limit);
+    }
+
+    [Theory]
+    [InlineData("Warn")]
+    [InlineData("Off")]
+    [InlineData("nonsense")]
+    [InlineData(null)]
+    public void UnbindableSection_NotEnforce_RunsAsWarnWithoutCaps_AsBefore(string? rawMode)
+    {
+        var logger = new CapturingLogger();
+        var policy = PolicyWithRaw(Unbindable, new Dictionary<string, string?> { ["Mode"] = rawMode }, logger);
+
+        var decision = policy.Apply(Tenant, CkType, Node, Path, null);
+
+        Assert.Equal(RuntimeReadGuardMode.Warn, decision.Mode);
+        Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+        Assert.Empty(logger.Errors);
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
+    }
+
+    [Fact]
+    public void UnbindableSection_WithoutRawReader_RunsAsWarn_AsBefore()
+    {
+        var logger = new CapturingLogger();
+        var policy = PolicyWithRaw(Unbindable, null, logger);
+
+        Assert.Equal(RuntimeReadGuardMode.Warn, policy.Apply(Tenant, CkType, Node, Path, null).Mode);
+    }
+
+    [Fact]
+    public void UnbindableSection_RawReaderThrows_RunsAsWarn_NeverThrows()
+    {
+        var logger = new CapturingLogger();
+        var policy = new RuntimeReadCapPolicy(new RuntimeReadGuard(Unbindable,
+            new RuntimeReadGuardMetrics(_meterFactory), logger, TimeProvider.System,
+            _ => throw new InvalidOperationException("configuration down")));
+
+        Assert.Equal(RuntimeReadGuardMode.Warn, policy.Apply(Tenant, CkType, Node, Path, null).Mode);
+    }
+
+    [Fact]
+    public void UnbindableSection_HotReload_TheNextDecisionUsesTheValidSectionAgain()
+    {
+        var logger = new CapturingLogger();
+        var valid = new RuntimeReadGuardOptions { Mode = "Enforce", DefaultTake = 200 };
+        var broken = true;
+        var policy = PolicyWithRaw(() => broken ? Unbindable() : valid,
+            new Dictionary<string, string?> { ["Mode"] = "Enforce" }, logger);
+
+        Assert.Equal(RuntimeReadCapOutcome.Refused, policy.Apply(Tenant, CkType, Node, Path, null).Outcome);
+
+        broken = false;
+        var decision = policy.Apply(Tenant, CkType, Node, Path, null);
+        Assert.Equal(RuntimeReadCapOutcome.Capped, decision.Outcome);
+        Assert.Equal(200, decision.Take);
+    }
+
+    [Fact]
+    public void UnbindableSection_RealConfigurationBinding_Enforce_FailsClosed()
+    {
+        // The host's binding: a fractional DefaultTake and a MaxResultTake above int.MaxValue make Bind throw.
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RuntimeReadGuard:Mode"] = "Enforce",
+            ["RuntimeReadGuard:MaxTake"] = "800",
+            ["RuntimeReadGuard:DefaultTake"] = "250.5",
+            ["RuntimeReadGuard:MaxResultTake"] = "3000000000"
+        }).Build();
+        var monitor = A.Fake<IOptionsMonitor<RuntimeReadGuardOptions>>();
+        A.CallTo(() => monitor.CurrentValue).ReturnsLazily(() =>
+        {
+            var options = new RuntimeReadGuardOptions();
+            configuration.GetSection(RuntimeReadGuardOptions.SectionName).Bind(options);
+            return options;
+        });
+
+        var guard = new RuntimeReadGuard(monitor, new RuntimeReadGuardMetrics(_meterFactory),
+            NullLogger<RuntimeReadGuard>.Instance, configuration);
+
+        Assert.Throws<InvalidOperationException>(() => monitor.CurrentValue);
+        var settings = guard.ResolveCapSettings();
+        Assert.Equal(RuntimeReadGuardMode.Enforce, settings.Mode);
+        Assert.Equal(800, settings.MaxTake);
+        Assert.Null(settings.DefaultTake);
+        Assert.Null(settings.MaxResultTake);
+    }
+
+    // ---- One options read per decision ----
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(500)]
+    [InlineData(5000)]
+    public void Apply_ReadsTheOptionsOncePerDecision(int? take)
+    {
+        var reads = 0;
+        var options = new RuntimeReadGuardOptions { Mode = "Enforce", DefaultTake = 100, MaxResultTake = 1000 };
+        var policy = new RuntimeReadCapPolicy(new RuntimeReadGuard(() =>
+        {
+            reads++;
+            return options;
+        }, new RuntimeReadGuardMetrics(_meterFactory), new CapturingLogger(), TimeProvider.System));
+        reads = 0; // the startup validation
+
+        policy.Apply(Tenant, CkType, Node, Path, take);
+
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void Apply_ConfigChangeBetweenReads_CannotMixModeAndCaps()
+    {
+        // Each read of the options returns the next snapshot. With two reads per decision the mode of one snapshot
+        // and the caps of the next would mix (Enforce from the first, no cap from the second, or the reverse).
+        var snapshots = new Queue<RuntimeReadGuardOptions>([
+            new RuntimeReadGuardOptions(), // startup validation
+            new RuntimeReadGuardOptions { Mode = "Enforce", MaxResultTake = 10 },
+            new RuntimeReadGuardOptions { Mode = "Warn" }
+        ]);
+        var policy = new RuntimeReadCapPolicy(new RuntimeReadGuard(() => snapshots.Dequeue(),
+            new RuntimeReadGuardMetrics(_meterFactory), new CapturingLogger(), TimeProvider.System));
+
+        var decision = policy.Apply(Tenant, CkType, Node, Path, 50);
+
+        Assert.Equal(RuntimeReadGuardMode.Enforce, decision.Mode);
+        Assert.Equal(RuntimeReadCapOutcome.Refused, decision.Outcome);
+        Assert.Equal(10, decision.Limit);
+        Assert.Single(snapshots); // exactly one snapshot read
+    }
+
+    // ---- Capped reads outside an execution are throttled per tenant, CK type and hour ----
+
+    [Fact]
+    public void Capped_OutsideAnExecution_WarnsAndCountsOncePerTenantCkTypeAndHour()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new CapturingLogger();
+        var options = new RuntimeReadGuardOptions { DefaultTake = 20 };
+        var guard = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger, time);
+        var policy = new RuntimeReadCapPolicy(guard);
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(20, policy.Apply(Tenant, CkType, Node, Path, null).Take);
+        }
+
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadCapEvents.CappedRead);
+        Assert.Equal(1, CollectCount(RuntimeReadCapPolicy.CappedModeLabel));
+
+        // Another CK type and another tenant are reported on their own.
+        policy.Apply(Tenant, "Test-1.0.0/Other", Node, Path, null);
+        policy.Apply("tenant-b", CkType, Node, Path, null);
+        Assert.Equal(3, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.CappedRead));
+
+        // Within the hour nothing more, after it once again.
+        time.Advance(TimeSpan.FromMinutes(59));
+        policy.Apply(Tenant, CkType, Node, Path, null);
+        Assert.Equal(3, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.CappedRead));
+        time.Advance(TimeSpan.FromMinutes(1));
+        policy.Apply(Tenant, CkType, Node, Path, null);
+        Assert.Equal(4, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.CappedRead));
+        Assert.Equal(2, CollectCount(RuntimeReadCapPolicy.CappedModeLabel));
+    }
+
+    [Fact]
+    public void Capped_OutsideAnExecution_ThrottleIsIndependentOfTheUnboundedReadThrottle_AndForgottenPerTenant()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new CapturingLogger();
+        var options = new RuntimeReadGuardOptions { DefaultTake = 20 };
+        var guard = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger, time);
+        var policy = new RuntimeReadCapPolicy(guard);
+
+        // The guard's own unknown-caller report of the same tenant and CK type does not swallow the cap's warning.
+        guard.Observe(Tenant, "ByType", CkType, null, null, 5000);
+        policy.Apply(Tenant, CkType, Node, Path, null);
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.UnboundedRead);
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadCapEvents.CappedRead);
+
+        guard.ForgetTenant(Tenant);
+        policy.Apply(Tenant, CkType, Node, Path, null);
+        Assert.Equal(2, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.CappedRead));
+    }
+
     private long CollectCount(string mode)
     {
         // The counter is observable: the first collection publishes new series as 0, the second the real value.
@@ -331,6 +665,17 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
             }
         }
 
+        public List<LogEntry> Errors
+        {
+            get
+            {
+                lock (_entries)
+                {
+                    return _entries.Where(e => e.Level == LogLevel.Error).ToList();
+                }
+            }
+        }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -352,5 +697,14 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
                 _entries.Add(new LogEntry(logLevel, eventId, dict));
             }
         }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
     }
 }

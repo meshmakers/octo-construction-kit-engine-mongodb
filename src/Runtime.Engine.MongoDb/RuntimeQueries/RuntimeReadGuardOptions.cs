@@ -61,10 +61,16 @@ public sealed class RuntimeReadGuardOptions
     ///     <see cref="Mode" /> as a <see cref="RuntimeReadGuardMode" />, or false when it names none (empty, unknown, a
     ///     number or a list).
     /// </summary>
-    internal bool TryGetMode(out RuntimeReadGuardMode mode)
+    internal bool TryGetMode(out RuntimeReadGuardMode mode) => TryParseMode(Mode, out mode);
+
+    /// <summary>
+    ///     A mode text as a <see cref="RuntimeReadGuardMode" /> by the rules of <see cref="Mode" />, or false when it
+    ///     names none. Also used for the raw <c>Mode</c> value of a section that cannot be bound.
+    /// </summary>
+    internal static bool TryParseMode(string? value, out RuntimeReadGuardMode mode)
     {
         mode = RuntimeReadGuardMode.Warn;
-        var text = Mode?.Trim();
+        var text = value?.Trim();
         // Only a plain name: Enum.TryParse would also take numbers and comma lists ("Off,Warn").
         if (string.IsNullOrEmpty(text) || !text.All(char.IsLetter))
         {
@@ -85,8 +91,10 @@ public sealed class RuntimeReadGuardOptions
 
     /// <summary>
     ///     AB#8911: the take a capped node read without <c>take</c> uses (<see cref="RuntimeReadCapPolicy" />). Unset
-    ///     (default) keeps the complete result; a value below 1 counts as unset and is logged once. Never above
-    ///     <see cref="MaxResultTake" /> when that is set.
+    ///     (default) keeps the complete result; a value below 1 counts as unset and is logged once. Never above the
+    ///     effective maximum: <see cref="MaxResultTake" /> when that is set, else in
+    ///     <see cref="RuntimeReadGuardMode.Enforce" /> <see cref="MaxTake" />; a larger value is logged once as a
+    ///     warning (also at startup) and the reads use the maximum.
     /// </summary>
     public int? DefaultTake { get; set; }
 

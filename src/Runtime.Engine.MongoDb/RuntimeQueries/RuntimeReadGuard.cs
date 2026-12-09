@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -43,10 +44,12 @@ internal sealed class RuntimeReadGuard
                                             "the node a take (and page) or a filter that bounds it.";
 
     private readonly Func<RuntimeReadGuardOptions> _options;
+    private readonly Func<string, string?>? _rawSetting;
     private readonly RuntimeReadGuardMetrics _metrics;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerReported = new();
+    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerCapped = new();
     private readonly ConcurrentDictionary<string, byte> _reportedConfigurationErrors = new();
 
     /// <summary>
@@ -56,16 +59,33 @@ internal sealed class RuntimeReadGuard
     /// </summary>
     internal long DroppedUnknownCallerReports => _metrics.DroppedUnknownCallerReports;
 
+    /// <summary>
+    ///     Creates the guard of a host. <paramref name="configuration" /> (optional) is read only when the section cannot
+    ///     be bound, for its raw <c>Mode</c> and <c>MaxTake</c>: an Enforce section with a wrong value fails
+    ///     closed instead of degrading to Warn.
+    /// </summary>
     public RuntimeReadGuard(IOptionsMonitor<RuntimeReadGuardOptions> options, RuntimeReadGuardMetrics metrics,
-        ILogger<RuntimeReadGuard> logger)
-        : this(() => options.CurrentValue, metrics, logger, TimeProvider.System)
+        ILogger<RuntimeReadGuard> logger, IConfiguration? configuration = null)
+        : this(() => options.CurrentValue, metrics, logger, TimeProvider.System,
+            configuration is null
+                ? null
+                : key => configuration[RuntimeReadGuardOptions.SectionName + ConfigurationPath.KeyDelimiter + key])
     {
     }
 
+    /// <param name="options">The current options (throws when the section cannot be bound).</param>
+    /// <param name="metrics">The metrics.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="timeProvider">The clock of the unknown-caller throttle.</param>
+    /// <param name="rawSetting">
+    ///     Reads a raw value of the section by key (<c>Mode</c>, <c>MaxTake</c>), or null when the host has none; used
+    ///     only when <paramref name="options" /> throws.
+    /// </param>
     internal RuntimeReadGuard(Func<RuntimeReadGuardOptions> options, RuntimeReadGuardMetrics metrics, ILogger logger,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider, Func<string, string?>? rawSetting = null)
     {
         _options = options;
+        _rawSetting = rawSetting;
         _metrics = metrics;
         _logger = logger;
         _timeProvider = timeProvider;
@@ -82,28 +102,48 @@ internal sealed class RuntimeReadGuard
     internal ILogger Logger => _logger;
 
     /// <summary>
-    ///     AB#8911: the effective mode and limit (<see cref="ResolveSettings" />) plus the caps of the node reads. A
+    ///     The effective mode and limit plus the caps of the node reads, from one read of the options
+    ///     (one snapshot, so a configuration change cannot mix old and new settings within one decision). A
     ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
     ///     below 1 counts as unset and is logged once per distinct value (event 41002): a wrong value never becomes a
-    ///     take of 0 and never caps silently. Never throws.
+    ///     take of 0 and never caps silently. A <see cref="RuntimeReadGuardOptions.DefaultTake" /> above the effective
+    ///     maximum (<see cref="RuntimeReadGuardOptions.MaxResultTake" />, else in Enforce
+    ///     <see cref="RuntimeReadGuardOptions.MaxTake" />) is logged once per distinct value and bounded by it. A section
+    ///     that cannot be bound fails closed in Enforce (<see cref="ResolveUnboundSection" />). Never throws.
     /// </summary>
     internal RuntimeReadCapSettings ResolveCapSettings()
     {
-        var (mode, maxTake) = ResolveSettings();
         RuntimeReadGuardOptions options;
         try
         {
             options = _options();
         }
-        catch
+        catch (Exception e)
         {
-            // Already reported by ResolveSettings; without a bound section there is no cap.
-            return new RuntimeReadCapSettings(mode, maxTake, null, null);
+            // Without a bound section there is no cap: in Enforce the strictest bound applies, otherwise Warn.
+            var (unboundMode, unboundMaxTake) = ResolveUnboundSection(e);
+            return new RuntimeReadCapSettings(unboundMode, unboundMaxTake, null, null);
         }
 
-        return new RuntimeReadCapSettings(mode, maxTake,
-            ValidCap(options.DefaultTake, nameof(RuntimeReadGuardOptions.DefaultTake)),
-            ValidCap(options.MaxResultTake, nameof(RuntimeReadGuardOptions.MaxResultTake)));
+        var (mode, maxTake) = ResolveSettings(options);
+        var maxResult = ValidCap(options.MaxResultTake, nameof(RuntimeReadGuardOptions.MaxResultTake));
+        var defaultTake = ValidCap(options.DefaultTake, nameof(RuntimeReadGuardOptions.DefaultTake));
+        var effectiveMax = RuntimeReadCapPolicy.EffectiveMaximum(mode, maxTake, maxResult);
+        if (mode != RuntimeReadGuardMode.Off && defaultTake is { } d && effectiveMax is { } m && d > m)
+        {
+            var bound = maxResult is not null
+                ? nameof(RuntimeReadGuardOptions.MaxResultTake)
+                : nameof(RuntimeReadGuardOptions.MaxTake);
+            ReportConfigurationError("defaultTakeAboveMax:" + mode + ":" + d + ":" + m, () => _logger.LogWarning(
+                RuntimeReadGuardEvents.InvalidConfiguration,
+                "Runtime read guard DefaultTake {DefaultTake} (configuration {Section}:DefaultTake) is above the " +
+                "effective maximum {EffectiveMaximum} ({Bound}, mode {Mode}). Reads without take use {EffectiveMaximum}, " +
+                "the same bound as an explicit take.",
+                d, RuntimeReadGuardOptions.SectionName, m, bound, mode, m));
+            defaultTake = m;
+        }
+
+        return new RuntimeReadCapSettings(mode, maxTake, defaultTake, maxResult);
     }
 
     private int? ValidCap(int? value, string name)
@@ -121,11 +161,10 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     The effective mode and limit. A configuration that names no <see cref="RuntimeReadGuardMode" />, or that
-    ///     cannot be bound at all, is logged once per distinct value as a warning (event 41002) and the guard runs as
-    ///     <see cref="RuntimeReadGuardMode.Warn" />: with the configured limit for an invalid mode, with the default
-    ///     limit for a section that cannot be bound. A misconfiguration never silently turns the guard off. Never
-    ///     throws.
+    ///     The effective mode and limit. A configuration that names no <see cref="RuntimeReadGuardMode" /> is logged
+    ///     once per distinct value as a warning (event 41002) and the guard runs as <see cref="RuntimeReadGuardMode.Warn" />
+    ///     with the configured limit. A section that cannot be bound at all: <see cref="ResolveUnboundSection" />. A
+    ///     misconfiguration never silently turns the guard off. Reads the options once. Never throws.
     /// </summary>
     internal (RuntimeReadGuardMode Mode, int MaxTake) ResolveSettings()
     {
@@ -136,16 +175,14 @@ internal sealed class RuntimeReadGuard
         }
         catch (Exception e)
         {
-            ReportConfigurationError("binding:" + e.GetType().Name + ":" + e.Message, () => _logger.LogWarning(
-                RuntimeReadGuardEvents.InvalidConfiguration, e,
-                "Runtime read guard configuration (section {Section}) cannot be bound: {Error}. Valid: Mode {ValidModes}, " +
-                "MaxTake a positive integer. The guard runs as {FallbackMode} with MaxTake {FallbackMaxTake}; reads " +
-                "are not changed.",
-                RuntimeReadGuardOptions.SectionName, e.Message, ValidModes, RuntimeReadGuardMode.Warn,
-                RuntimeReadGuardOptions.DefaultMaxTake));
-            return (RuntimeReadGuardMode.Warn, RuntimeReadGuardOptions.DefaultMaxTake);
+            return ResolveUnboundSection(e);
         }
 
+        return ResolveSettings(options);
+    }
+
+    private (RuntimeReadGuardMode Mode, int MaxTake) ResolveSettings(RuntimeReadGuardOptions options)
+    {
         if (options.TryGetMode(out var mode))
         {
             return (mode, options.EffectiveMaxTake);
@@ -157,6 +194,59 @@ internal sealed class RuntimeReadGuard
             "{ValidModes}. The guard runs as {FallbackMode}; reads are not changed.",
             value, RuntimeReadGuardOptions.SectionName, ValidModes, RuntimeReadGuardMode.Warn));
         return (RuntimeReadGuardMode.Warn, options.EffectiveMaxTake);
+    }
+
+    /// <summary>
+    ///     The mode and limit of a section that cannot be bound (e.g. a non-integer <c>DefaultTake</c>). The
+    ///     raw <c>Mode</c> of the section decides: <see cref="RuntimeReadGuardMode.Enforce" /> stays Enforce and fails
+    ///     closed - no <c>DefaultTake</c>, no <c>MaxResultTake</c>, and as limit the raw <c>MaxTake</c> when it is a
+    ///     whole number from 1 to <see cref="RuntimeReadGuardOptions.DefaultMaxTake" />, else
+    ///     <see cref="RuntimeReadGuardOptions.DefaultMaxTake" /> - so node reads without take or above the limit are
+    ///     refused (error, event 41002, once per distinct error). Any other raw mode, or no readable raw value, runs as
+    ///     <see cref="RuntimeReadGuardMode.Warn" /> with the default limit, as before (warning, event 41002). Never
+    ///     throws.
+    /// </summary>
+    private (RuntimeReadGuardMode Mode, int MaxTake) ResolveUnboundSection(Exception e)
+    {
+        var rawMode = ReadRaw(nameof(RuntimeReadGuardOptions.Mode));
+        if (RuntimeReadGuardOptions.TryParseMode(rawMode, out var mode) && mode == RuntimeReadGuardMode.Enforce)
+        {
+            var maxTake = ReadRaw(nameof(RuntimeReadGuardOptions.MaxTake)) is { } rawMaxTake &&
+                          int.TryParse(rawMaxTake.Trim(), System.Globalization.NumberStyles.None,
+                              System.Globalization.CultureInfo.InvariantCulture, out var parsed) &&
+                          parsed is >= 1 and <= RuntimeReadGuardOptions.DefaultMaxTake
+                ? parsed
+                : RuntimeReadGuardOptions.DefaultMaxTake;
+            ReportConfigurationError("binding:enforce:" + maxTake + ":" + e.GetType().Name + ":" + e.Message,
+                () => _logger.LogError(RuntimeReadGuardEvents.InvalidConfiguration, e,
+                    "Runtime read guard configuration (section {Section}) cannot be bound: {Error}. Mode Enforce fails " +
+                    "closed: no DefaultTake and no MaxResultTake apply, node reads without take or with a take above " +
+                    "{FallbackMaxTake} are refused (RUNTIME_READ_UNBOUNDED) until the section is valid. Valid: " +
+                    "DefaultTake, MaxResultTake and MaxTake whole numbers of at least 1.",
+                    RuntimeReadGuardOptions.SectionName, e.Message, maxTake));
+            return (RuntimeReadGuardMode.Enforce, maxTake);
+        }
+
+        ReportConfigurationError("binding:" + e.GetType().Name + ":" + e.Message, () => _logger.LogWarning(
+            RuntimeReadGuardEvents.InvalidConfiguration, e,
+            "Runtime read guard configuration (section {Section}) cannot be bound: {Error}. Valid: Mode {ValidModes}, " +
+            "MaxTake a positive integer. The guard runs as {FallbackMode} with MaxTake {FallbackMaxTake}; reads " +
+            "are not changed.",
+            RuntimeReadGuardOptions.SectionName, e.Message, ValidModes, RuntimeReadGuardMode.Warn,
+            RuntimeReadGuardOptions.DefaultMaxTake));
+        return (RuntimeReadGuardMode.Warn, RuntimeReadGuardOptions.DefaultMaxTake);
+    }
+
+    private string? ReadRaw(string key)
+    {
+        try
+        {
+            return _rawSetting?.Invoke(key);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string ValidModes => string.Join(" | ", Enum.GetNames<RuntimeReadGuardMode>());
@@ -361,18 +451,32 @@ internal sealed class RuntimeReadGuard
             return execution.TryMarkReported(caller.NodeKey);
         }
 
+        return TryMarkUnknownCaller(_unknownCallerReported, tenantId, ckTypeId);
+    }
+
+    /// <summary>
+    ///     True when a capped node read outside an execution (no <see cref="RuntimeReadScope" /> execution) may
+    ///     be reported (event 41003, metric <c>mode=capped</c>): once per tenant, CK type and
+    ///     <see cref="UnknownCallerInterval" />, as the guard's unknown-caller reads, in a table of its own.
+    /// </summary>
+    internal bool ShouldReportCappedWithoutExecution(string tenantId, string ckTypeId) =>
+        TryMarkUnknownCaller(_unknownCallerCapped, tenantId, ckTypeId);
+
+    private bool TryMarkUnknownCaller(ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> table,
+        string tenantId, string ckTypeId)
+    {
         var now = _timeProvider.GetUtcNow();
         var key = (tenantId, ckTypeId);
         while (true)
         {
-            if (_unknownCallerReported.TryGetValue(key, out var last))
+            if (table.TryGetValue(key, out var last))
             {
                 if (now - last < UnknownCallerInterval)
                 {
                     return false;
                 }
 
-                if (_unknownCallerReported.TryUpdate(key, now, last))
+                if (table.TryUpdate(key, now, last))
                 {
                     return true;
                 }
@@ -380,10 +484,10 @@ internal sealed class RuntimeReadGuard
                 continue;
             }
 
-            if (_unknownCallerReported.Count >= MaxUnknownCallerKeys)
+            if (table.Count >= MaxUnknownCallerKeys)
             {
-                PruneExpiredUnknownCallers(now);
-                if (_unknownCallerReported.Count >= MaxUnknownCallerKeys)
+                PruneExpiredUnknownCallers(table, now);
+                if (table.Count >= MaxUnknownCallerKeys)
                 {
                     // Full of active keys: keep their throttle (clearing them would report every one of them again)
                     // and leave the new key out.
@@ -392,7 +496,7 @@ internal sealed class RuntimeReadGuard
                 }
             }
 
-            if (_unknownCallerReported.TryAdd(key, now))
+            if (table.TryAdd(key, now))
             {
                 return true;
             }
@@ -400,10 +504,10 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     Forgets the unknown-caller throttle of a tenant, the guard's only tenant-keyed state, so nothing of the
-    ///     tenant outlives its lease on a pooled adapter or its deletion (AB#9824). Called by
-    ///     <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant without execution is
-    ///     reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
+    ///     Forgets the unknown-caller throttles of a tenant (unbounded reads and capped reads), the guard's
+    ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion.
+    ///     Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
+    ///     without execution is reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
     ///     only as a label and are cumulative by design. Never throws.
     /// </summary>
     internal void ForgetTenant(string tenantId)
@@ -413,22 +517,26 @@ internal sealed class RuntimeReadGuard
             return;
         }
 
-        foreach (var key in _unknownCallerReported.Keys)
+        foreach (var table in new[] { _unknownCallerReported, _unknownCallerCapped })
         {
-            if (string.Equals(key.Tenant, tenantId, StringComparison.OrdinalIgnoreCase))
+            foreach (var key in table.Keys)
             {
-                _unknownCallerReported.TryRemove(key, out _);
+                if (string.Equals(key.Tenant, tenantId, StringComparison.OrdinalIgnoreCase))
+                {
+                    table.TryRemove(key, out _);
+                }
             }
         }
     }
 
-    private void PruneExpiredUnknownCallers(DateTimeOffset now)
+    private static void PruneExpiredUnknownCallers(
+        ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> table, DateTimeOffset now)
     {
-        foreach (var (key, last) in _unknownCallerReported)
+        foreach (var (key, last) in table)
         {
             if (now - last >= UnknownCallerInterval)
             {
-                _unknownCallerReported.TryRemove(new KeyValuePair<(string Tenant, string CkType), DateTimeOffset>(key, last));
+                table.TryRemove(new KeyValuePair<(string Tenant, string CkType), DateTimeOffset>(key, last));
             }
         }
     }
@@ -447,7 +555,10 @@ internal static class RuntimeReadGuardEvents
     /// <summary>An unbounded runtime-entity read was reported.</summary>
     public static readonly EventId UnboundedRead = new(41001, "RuntimeReadGuard.UnboundedRead");
 
-    /// <summary>The configuration names no valid mode or cannot be bound; the guard runs as Warn.</summary>
+    /// <summary>
+    ///     The configuration names no valid mode or cannot be bound (the guard runs as Warn, or in Enforce fails closed),
+    ///     a cap is below 1, or DefaultTake is above the effective maximum.
+    /// </summary>
     public static readonly EventId InvalidConfiguration = new(41002, "RuntimeReadGuard.InvalidConfiguration");
 }
 
