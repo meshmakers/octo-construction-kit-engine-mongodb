@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
+  (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
+  `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once
+  (warning 41002, also at startup). A section that cannot be bound (e.g. `DefaultTake` `250.5`) no longer degrades to
+  `Warn` when its raw `Mode` is `Enforce`: the guard reads `RuntimeReadGuard:Mode` and `:MaxTake` from the host's
+  `IConfiguration` (new optional constructor parameter) and refuses node reads without take or above the raw `MaxTake`
+  (at most 1000, else 1000), error 41002 once; `Off`/`Warn` are unchanged. Every cap decision reads the options once.
+  Capped reads outside an execution log 41003 and count `mode=capped` at most once per tenant, CK type and hour. New
+  overload `RuntimeReadCapPolicy.Create(options, logger, meterFactory, rawSetting)`. No CK model change.
+
 - AB#9631 New: `ITenantContext.MoveChildTenantAsync(tenantId, newParentTenantId, dryRun)` moves a registered tenant under
   another parent, keeping its database untouched: the platform registry row names the new parent, the old parent's
   child row goes and the new parent gets one, in one transaction the method owns. The calling tenant must administer
