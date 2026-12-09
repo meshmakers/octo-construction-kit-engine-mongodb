@@ -133,12 +133,13 @@ A section that cannot be bound - for example a non-integer `DefaultTake` (`250.5
 `2147483647` - makes the options binding throw. Decision of AB#10713: **in `Enforce` the node reads fail closed; the
 service does not refuse to start.** Reasons: the options are reloaded at runtime (`IOptionsMonitor`), so a check at
 startup would not catch a later reload; a mesh adapter that does not start stops every pipeline of every tenant it
-serves, also the reads that are within any limit; and the mesh adapter chart already refuses such values when it
-renders (`helm` fails), which catches them at deploy time.
+serves, also the reads that are within any limit; and the mesh adapter chart (octo-mesh-adapter from AB#10713 on)
+refuses such values when it renders (`helm` fails), which catches them at deploy time.
 
 - The guard then reads the raw `Mode` of the section from the host's `IConfiguration` (`RuntimeReadGuard:Mode`; the
   guard takes `IConfiguration` when the host registers it, as every ASP.NET Core and generic host does). When it is
-  `Enforce`, the guard stays in `Enforce` with the strictest caps: no `DefaultTake`, no `MaxResultTake`, and as limit
+  `Enforce`, the guard stays in `Enforce` with the strictest caps (this needs the host to bind the options from the
+  root section `RuntimeReadGuard`, as the mesh adapter does; a host that binds another section path gets `Warn`): no `DefaultTake`, no `MaxResultTake`, and as limit
   the raw `MaxTake` when it is a whole number from 1 to 1000, otherwise 1000. Node reads without take or with a take
   above that limit are refused (`RUNTIME_READ_UNBOUNDED`, event 41004); reads with a take at or below it run
   unchanged. The error is logged once per distinct binding error as an **error** (event 41002, field
