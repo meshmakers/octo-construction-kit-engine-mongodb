@@ -12,11 +12,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 /// </summary>
 internal static class TextSearchIndexCheck
 {
+    private const int IndexNotFoundErrorCode = 27;
+
     /// <summary>
     ///     True when the server refused a text search because the collection has no text index (any more).
     /// </summary>
     internal static bool IsMissingTextIndex(MongoDB.Driver.MongoCommandException exception) =>
-        exception.Code == 27 &&
+        exception.Code == IndexNotFoundErrorCode &&
         exception.ErrorMessage?.Contains("text index", StringComparison.OrdinalIgnoreCase) == true;
 
     private static readonly ConcurrentDictionary<string, byte> WarnedTypes = new();

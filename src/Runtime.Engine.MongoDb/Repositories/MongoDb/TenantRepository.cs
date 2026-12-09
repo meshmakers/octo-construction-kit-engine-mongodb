@@ -50,7 +50,7 @@ internal class TenantRepository(
         dataPermissionResolver, auditEventSink, logger), ITenantRepository,
         ISecureSessionFactory, ISyncWriterSessionFactory
 {
-    private readonly ILogger? _importLookupLogger = logger;
+    private readonly ILogger? _logger = logger;
 
     /// <summary>
     ///     The host's runtime query time limit (AB#8897), or null when the host did not opt in
@@ -142,7 +142,7 @@ internal class TenantRepository(
         }
 
         return new RuntimeQueryTimeLimiter(TenantId, ckTypeId, QueryTimeLimitSettings?.MaxTime,
-            _importLookupLogger)
+            _logger)
         {
             MaxTimeObserver = RuntimeQueryMaxTimeObserver
         };
@@ -231,7 +231,7 @@ internal class TenantRepository(
         }
         catch (Exception lookupException)
         {
-            _importLookupLogger?.LogWarning(lookupException,
+            _logger?.LogWarning(lookupException,
                 "Could not read the running CK model imports after the CK cache load of tenant {TenantId} failed",
                 TenantId);
             return null;
@@ -247,7 +247,7 @@ internal class TenantRepository(
         }
         catch (Exception waitException)
         {
-            _importLookupLogger?.LogWarning(waitException,
+            _logger?.LogWarning(waitException,
                 "Could not wait for the running CK model imports after the CK cache load of tenant {TenantId} failed",
                 TenantId);
             return false;
@@ -1227,10 +1227,10 @@ internal class TenantRepository(
         var query =
             new SingleOriginRtQuery<TEntity>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
-                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
+                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false, _logger);
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
-        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
+        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1290,11 +1290,11 @@ internal class TenantRepository(
         var query =
             new SingleOriginRtQuery<TEntity>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
-                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
+                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false, _logger);
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
         query.AddIdFilter(rtIds);
-        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
+        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1342,10 +1342,10 @@ internal class TenantRepository(
         var query =
             new SingleOriginRtQuery<RtEntityGraphItem>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
-                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
+                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false, _logger);
         query.AddSecurityFilter(securityQueryFilter);
         query.AddFieldFilterCriteria(queryOptions);
-        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
+        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1421,11 +1421,11 @@ internal class TenantRepository(
         var query =
             new SingleOriginRtQuery<RtEntityGraphItem>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
-                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false);
+                queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false, _logger);
         query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
         query.AddFieldFilterCriteria(queryOptions);
         query.AddIdFilter(rtIds);
-        await query.ApplyTextSearchFilterAsync(queryOptions.TextSearchFilter, _importLookupLogger);
+        query.AddTextSearchFilter(queryOptions.TextSearchFilter);
         query.AddAttributeSearchFilter(queryOptions.AttributeSearchFilter);
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
@@ -1952,7 +1952,7 @@ internal class TenantRepository(
             removed += result.DeletedCount;
         }
 
-        _importLookupLogger?.LogWarning(
+        _logger?.LogWarning(
             "CK migration of tenant '{TenantId}': {RemovedCount} association(s) were also stored with the new " +
             "{Field} '{NewValue}'; their copies with '{OldValue}' were removed so the rewrite stores each association once",
             TenantId, removed, field, newValue, oldValue);

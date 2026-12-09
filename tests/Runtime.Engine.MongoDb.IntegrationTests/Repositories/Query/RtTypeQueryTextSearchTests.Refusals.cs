@@ -1,3 +1,9 @@
+using FakeItEasy;
+
+using Meshmakers.Common.Metrics.Context;
+using Meshmakers.Common.Metrics.Meters;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.Geospatial.Geometry;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -33,14 +39,10 @@ public partial class RtTypeQueryTextSearchTests
         var textSearched = await repository.GetRtEntitiesByTypeAsync(session, TestCkIds.RtCkContinentTypeId,
             RtEntityQueryOptions.Create().TextSearch(SearchWord));
 
-        var query = await repository.CreateRtEntitiesByTypeQueryAsync<RtEntity>(session,
-            TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create());
         var logs = new CapturingLoggerProvider();
         TextSearchIndexCheck.ForgetWarnings();
-        await query.ApplyTextSearchFilterAsync(RtEntityQueryOptions.Create().TextSearch(SearchWord).TextSearchFilter,
-            logs.CreateLogger("test"));
-        await query.ApplyTextSearchFilterAsync(RtEntityQueryOptions.Create().TextSearch(SearchWord).TextSearchFilter,
-            logs.CreateLogger("test"));
+        await CreateTextSearchQuery(repository, logs.CreateLogger("test")).ExecuteQuery(session);
+        await CreateTextSearchQuery(repository, logs.CreateLogger("test")).ExecuteQuery(session);
 
         Assert.Equal(unfiltered.Items.Select(entity => entity.RtId), textSearched.Items.Select(entity => entity.RtId));
         Assert.Equal(unfiltered.TotalCount, textSearched.TotalCount);
@@ -48,6 +50,40 @@ public partial class RtTypeQueryTextSearchTests
         Assert.Contains("Continent", warning.Message);
         Assert.Contains(fixture.GetSystemContext().TenantId, warning.Message);
         await session.AbortTransactionAsync();
+    }
+
+    [Fact]
+    public async Task TextSearch_AddedAfterANearFilter_IsRefusedWhenTheQueryRuns()
+    {
+        var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
+        using var session = await repository.GetSessionAsync();
+        var query = CreateQuery(repository, TestCkIds.RtCkTestPositionTypeId, null);
+        query.AddGeospatialFilters(RtEntityQueryOptions.Create()
+            .NearGeospatialFilter("GeoPosition", new Point(new Position(47.8, 13.0)), null, 1_000).GeospatialFilters);
+        query.AddTextSearchFilter(RtEntityQueryOptions.Create().TextSearch(SearchWord).TextSearchFilter);
+
+        var refusal = await Assert.ThrowsAsync<TextSearchWithGeospatialFilterException>(() =>
+            query.ExecuteQuery(session));
+
+        Assert.Equal(TextSearchWithGeospatialFilterException.RefusalCode, refusal.Code);
+    }
+
+    private SingleOriginRtQuery<RtEntity> CreateTextSearchQuery(TenantRepository repository, ILogger logger)
+    {
+        var query = CreateQuery(repository, TestCkIds.RtCkContinentTypeId, logger);
+        query.AddTextSearchFilter(RtEntityQueryOptions.Create().TextSearch(SearchWord).TextSearchFilter);
+        return query;
+    }
+
+    private SingleOriginRtQuery<RtEntity> CreateQuery(TenantRepository repository, RtCkId<CkTypeId> ckTypeId,
+        ILogger? logger)
+    {
+        var tenantId = fixture.GetSystemContext().TenantId;
+        var ckCacheService = fixture.GetService<ICkCacheService>();
+        var metricsContext = A.Fake<IMetricsContext>();
+        A.CallTo(() => metricsContext.CreateRuntimeMeter(A<string>.Ignored)).Returns(A.Fake<IRuntimeMeter>());
+        return new SingleOriginRtQuery<RtEntity>(metricsContext, ckCacheService, tenantId,
+            ckCacheService.GetRtCkType(tenantId, ckTypeId), repository.DataSource, "en", false, logger);
     }
 
     [Fact]

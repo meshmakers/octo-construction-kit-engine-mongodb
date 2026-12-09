@@ -31,10 +31,12 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     private readonly List<IPipelineStageDefinition> _geospatialFilters;
     private readonly List<IPipelineStageDefinition> _associationStageDefinitions;
     private readonly List<IPipelineStageDefinition> _enrichmentStageDefinitions;
+    private readonly ILogger? _logger;
 
     internal SingleOriginRtQuery(IMetricsContext metricsContext, ICkCacheService ckCacheService, string tenantId,
         CkTypeGraph ckTypeGraph,
-        IMongoDbRepositoryDataSource mongoDbRepositoryDataSource, string language, bool includeDeletedEntities)
+        IMongoDbRepositoryDataSource mongoDbRepositoryDataSource, string language, bool includeDeletedEntities,
+        ILogger? logger = null)
         : base(metricsContext, mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(ckTypeGraph),
             new RtEntityFieldFilterResolver<TEntity>(ckCacheService, tenantId, ckTypeGraph), language)
     {
@@ -46,6 +48,7 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         _geospatialFilters = new List<IPipelineStageDefinition>();
         _associationStageDefinitions = new List<IPipelineStageDefinition>();
         _enrichmentStageDefinitions = new List<IPipelineStageDefinition>();
+        _logger = logger;
     }
 
     private RtDataSecurityQueryFilter? _securityFilter;
@@ -204,32 +207,9 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     }
 
     /// <summary>
-    ///     Adds the text search of the query when the collection of its CK type has a text index, the only case in which
-    ///     MongoDB runs it. Without a text index the query keeps its unfiltered result, as before, and a warning names
-    ///     tenant and CK type once per process. A text search together with a geospatial filter is refused.
-    /// </summary>
-    internal async Task ApplyTextSearchFilterAsync(TextSearchFilter? textSearchFilter, ILogger? logger)
-    {
-        _textSearchLogger = logger;
-        AddTextSearchFilter(textSearchFilter);
-        if (!HasTextSearchFilter)
-        {
-            return;
-        }
-
-        _textSearchRequested = true;
-        RefuseTextSearchWithGeospatialFilter();
-
-        var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
-        if (TextSearchIndexCheck.CanRunTextSearch(indexes))
-        {
-            return;
-        }
-
-        DropTextSearchWithWarning();
-    }
-
-    /// <summary>
+    ///     Runs the text search of the query only when the collection of its CK type has a text index, the only case in
+    ///     which MongoDB runs it. Without a text index the query keeps its unfiltered result and a warning names tenant
+    ///     and CK type once per process. A text search together with a geospatial filter is refused.
     ///     A text search the server refuses for want of a text index - dropped by another process while this one
     ///     still had it cached - is answered as without a text index: the cached indexes are forgotten and the read
     ///     runs once more without the text search. Not in a transaction, which the refusal has already aborted.
@@ -237,6 +217,8 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     protected override async Task<TResult> RunWithFallbackAsync<TResult>(IOctoSession octoSession,
         Func<Task<TResult>> run)
     {
+        RefuseTextSearchWithGeospatialFilter();
+        await DropTextSearchWithoutTextIndexAsync();
         try
         {
             return await run();
@@ -252,7 +234,21 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         }
     }
 
-    private ILogger? _textSearchLogger;
+    private async Task DropTextSearchWithoutTextIndexAsync()
+    {
+        if (!HasTextSearchFilter)
+        {
+            return;
+        }
+
+        var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
+        if (TextSearchIndexCheck.CanRunTextSearch(indexes))
+        {
+            return;
+        }
+
+        DropTextSearchWithWarning();
+    }
 
     private void DropTextSearchWithWarning()
     {
@@ -260,22 +256,16 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
         if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId))
         {
-            _textSearchLogger?.LogWarning(
+            _logger?.LogWarning(
                 "Text search ignored: the collection of CK type '{CkTypeId}' in tenant '{TenantId}' has no text index, " +
                 "so the query returns its result unfiltered. Use an attribute search or add a Text index to the CK type",
                 ckTypeId, _tenantId);
         }
     }
 
-    /// <summary>
-    ///     True once the caller asked for a text search, also when it is not run for want of a text index: the
-    ///     combination with a geospatial filter is refused whatever the indexes of the collection are.
-    /// </summary>
-    private bool _textSearchRequested;
-
     private void RefuseTextSearchWithGeospatialFilter()
     {
-        if ((_textSearchRequested || HasTextSearchFilter) && _geospatialFilters.Count > 0)
+        if (HasTextSearchFilter && _geospatialFilters.Count > 0)
         {
             throw TextSearchWithGeospatialFilterException.Create(_ckTypeGraph.CkTypeId.ToString());
         }
