@@ -41,6 +41,7 @@ public class PagedQueryPipelineTests(SampleRtModelDataFixture fixture)
         if (c.Navigation == null)
         {
             var query = await repository.CreateRtEntitiesByTypeQueryAsync<RtEntity>(session, c.CkTypeId, c.Options());
+            await query.ExecuteCount(session);
             stages = CountOnlyParityTests.Render<RtEntity, RtEntity>(query.CreatePagePipelineStageDefinitions(1, 2));
             enrichmentStages = CountOnlyParityTests.Render<RtEntity, RtEntity>(query.GetEnrichmentStageDefinitions());
             countStages = CountOnlyParityTests.Render<RtEntity, AggregateCountResult>(
@@ -50,6 +51,7 @@ public class PagedQueryPipelineTests(SampleRtModelDataFixture fixture)
         {
             var (query, _) = await repository.CreateRtEntitiesGraphByTypeQueryAsync(session, c.CkTypeId,
                 c.Options(), c.Navigation(fixture));
+            await query.ExecuteCount(session);
             stages = CountOnlyParityTests.Render<RtEntityGraphItem, RtEntityGraphItem>(
                 query.CreatePagePipelineStageDefinitions(1, 2));
             enrichmentStages = CountOnlyParityTests.Render<RtEntityGraphItem, RtEntityGraphItem>(
@@ -59,7 +61,8 @@ public class PagedQueryPipelineTests(SampleRtModelDataFixture fixture)
         }
 
         // Every page sorts (AB#8960: the caller's keys, then _id - or _id alone without a sort order); the runtime
-        // text search filters in the $match.
+        // text search filters in the $match. The pipelines are rendered after a read, which drops a text search
+        // on a collection without a text index.
         AssertPagePipeline(stages, enrichmentStages, countStages);
     }
 
