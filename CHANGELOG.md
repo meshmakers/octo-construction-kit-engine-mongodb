@@ -67,6 +67,33 @@
   engine's `DataPermissionAudit`, so their log form (`AuditEvent.LogMessage`) and the counter
   `octo.datapermissions.audit.violations` (tag `client_id`, formerly `subject`) name the client, never the `sub`. The
   audit trail keeps the subject. Needs the engine package of AB#10636.
+- AB#8914 Fix (behaviour change): a runtime-entity query by CK type (`GetRtEntitiesByTypeAsync`,
+  `CountRtEntitiesByTypeAsync`, the graph queries by type and by id, GraphQL `runtime` type queries) filters by its text
+  search when the collection of the type has a Text index. Before, `SingleOriginRtQuery` replaced the text-search stages
+  by a second caller sort, so the text search was silently ignored: every entity of the type came back and the total
+  count was the count of all of them. Now only matching entities are returned, best match first (sorted by text score)
+  unless the caller sorts, and the total count, the count-only form and every page agree; field filters, attribute
+  search and a caller sort apply on top. Results and counts of such queries change: today only `System.Ai/KnowledgePage`
+  (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index; the check is per collection, so
+  every CK type stored in the collection root of such a type filters too. A CK type without a Text index keeps
+  the unfiltered result it returned before (MongoDB refuses a text search without one), and the repository logs one
+  warning per tenant and CK type and process ("Text search ignored ... has no text index"). The same answer comes
+  outside a transaction when the server refuses the text search because another process dropped the text index while
+  this one still had it cached: the cached indexes are forgotten and the read runs once more without the text search.
+  Indexes that cannot be listed count as unknown, not as missing: the text search runs and the server decides (a refusal
+  for want of a text index is answered as above); only inside a transaction, where no read can be repeated, the query
+  keeps its unfiltered result with the warning "Text search ignored: the indexes ... could not be read". GraphQL treats a
+  `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
+  `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
+  `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the
+  first stage. A page read with navigation enrichment keeps the order of the page (text score, distance). Apart from
+  the blank term below, the multiple-origin association and deep-graph queries are unchanged. **Behaviour change for
+  every query with a text search:** a blank search term (empty or whitespace only, as a list view sends after its
+  search box was cleared) is no text search in the runtime queries by CK type, the multiple-origin association
+  queries, the deep-graph queries and the CK model queries: they return their unfiltered result, as without a term
+  (the queries by CK type also next to a near filter). Before, a blank term became a `$text` search for an empty
+  string wherever a query sent its text stage: no entity (or a total of 0) on a collection with a text index, a
+  server error on one without. Integration tests `RtTypeQueryTextSearchTests`, `TextSearchIndexCheckTests`.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds

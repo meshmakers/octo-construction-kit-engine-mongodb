@@ -46,13 +46,33 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
 
     protected virtual void AddPreStagesToPipelines(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
-        if (_textFilter != null)
+        AddTextSearchStages(pipelineStageDefinitions, orderByScore: true);
+    }
+
+    /// <summary>
+    ///     The <c>$match</c> of the text search, which MongoDB accepts only as the first stage, and with
+    ///     <paramref name="orderByScore" /> the sort by text score (best match first). Nothing without a text search.
+    /// </summary>
+    protected void AddTextSearchStages(IList<IPipelineStageDefinition> pipelineStageDefinitions, bool orderByScore)
+    {
+        if (_textFilter == null)
         {
-            pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Match(_textFilter));
+            return;
+        }
+
+        pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Match(_textFilter));
+        if (orderByScore)
+        {
             pipelineStageDefinitions.Add(
                 PipelineStageDefinitionBuilder.Sort(Builders<TEntity>.Sort.MetaTextScore("score")));
         }
     }
+
+    /// <summary>True when the query carries a text search.</summary>
+    protected bool HasTextSearchFilter => _textFilter != null;
+
+    /// <summary>Drops the text search of the query, so that its stages are no longer added.</summary>
+    internal void RemoveTextSearchFilter() => _textFilter = null;
 
     /// <summary>
     ///     The stages of <see cref="AddPreStagesToPipelines" /> that narrow the result set, without the stages that
@@ -62,10 +82,7 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
     /// </summary>
     protected virtual void AddCountPreStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
-        if (_textFilter != null)
-        {
-            pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Match(_textFilter));
-        }
+        AddTextSearchStages(pipelineStageDefinitions, orderByScore: false);
     }
 
     protected virtual void AddPostStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
@@ -226,12 +243,13 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
 
     internal void AddTextSearchFilter(TextSearchFilter? textSearchFilter)
     {
-        if (textSearchFilter?.SearchTerm == null)
+        var searchTerm = textSearchFilter?.SearchTerm?.ToString();
+        if (string.IsNullOrWhiteSpace(searchTerm))
         {
             return;
         }
 
-        _textFilter = Builders<TEntity>.Filter.Text(textSearchFilter.SearchTerm.ToString(), new TextSearchOptions
+        _textFilter = Builders<TEntity>.Filter.Text(searchTerm, new TextSearchOptions
         {
             CaseSensitive = false,
             Language = Language,
