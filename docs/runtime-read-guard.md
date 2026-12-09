@@ -63,7 +63,7 @@ Section `RuntimeReadGuard` of the host:
 |-----|--------|---------|
 | `Mode` | `Off` (nothing is logged, counted or capped), `Warn` or `Enforce` (case ignored) | `Warn` |
 | `MaxTake` | the largest `take` that counts as bounded; below 1 = default | `1000` |
-| `DefaultTake` | AB#8911: take of a capped node read without `take`; unset or below 1 = none; never above the effective maximum (AB#10713) | unset |
+| `DefaultTake` | Take of a capped node read without `take`; unset or below 1 = none; never above the effective maximum | unset |
 | `MaxResultTake` | AB#8911: largest total a capped node read returns; unset or below 1 = none | unset |
 
 The guard itself never caps or refuses; in `Enforce` it reports the reads it observes as in `Warn`. Only the node reads
@@ -99,7 +99,7 @@ never more than the node's own take, and in `Enforce` a read is never capped sil
 refused. `Off` and unset caps keep the node's take unchanged (the shipped defaults keep every result).
 
 The **effective maximum** of a node read is `MaxResultTake` when it is set, otherwise in `Enforce` the guard's bound
-`MaxTake`; in `Warn` without `MaxResultTake` there is none. `DefaultTake` is bounded by it (AB#10713), so a read
+`MaxTake`; in `Warn` without `MaxResultTake` there is none. `DefaultTake` is bounded by it, so a read
 without `take` never gets more than an explicit take may have: with `Enforce`, `MaxTake` 1000, `DefaultTake` 5000 and
 no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 is refused.
 
@@ -114,7 +114,7 @@ no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 
 - A capped read logs one warning per execution and node (event 41003, `RuntimeReadGuard.CappedRead`: node type and
   path, tenant, CK type, take, capped take, limit, mode, pipeline, execution) and counts
   `octo.engine.runtime_read.unbounded` with `mode=capped`. Outside an execution (no `RuntimeReadScope` execution, e.g.
-  a host's own read) the warning and the count happen at most once per tenant, CK type and hour (AB#10713), like the
+  a host's own read) the warning and the count happen at most once per tenant, CK type and hour, like the
   guard's unknown-caller reads, in a throttle table of their own (bounded the same way; `ForgetTenant` clears both).
 - A refused read logs a warning every time (event 41004, `RuntimeReadGuard.RefusedRead`) and counts with
   `mode=enforce`; the host fails the node (mesh adapter: `RUNTIME_READ_UNBOUNDED`).
@@ -127,13 +127,13 @@ no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 
 - Every decision reads the options once (one snapshot): a configuration change while a decision runs cannot mix the
   mode of the old settings with the caps of the new ones.
 
-### Invalid section in Enforce: fail-closed (AB#10713)
+### Invalid section in Enforce: fail-closed
 
 A section that cannot be bound - for example a non-integer `DefaultTake` (`250.5`, `abc`) or a `MaxResultTake` above
-`2147483647` - makes the options binding throw. Decision of AB#10713: **in `Enforce` the node reads fail closed; the
+`2147483647` - makes the options binding throw. Decision: **in `Enforce` the node reads fail closed; the
 service does not refuse to start.** Reasons: the options are reloaded at runtime (`IOptionsMonitor`), so a check at
 startup would not catch a later reload; a mesh adapter that does not start stops every pipeline of every tenant it
-serves, also the reads that are within any limit; and the mesh adapter chart (octo-mesh-adapter from AB#10713 on)
+serves, also the reads that are within any limit; and the mesh adapter chart
 refuses such values when it renders (`helm` fails), which catches them at deploy time.
 
 - The guard then reads the raw `Mode` of the section from the host's `IConfiguration` (`RuntimeReadGuard:Mode`; the
@@ -146,7 +146,7 @@ refuses such values when it renders (`helm` fails), which catches them at deploy
   `FallbackMaxTake`).
 - When the raw `Mode` is `Off`, `Warn`, invalid or cannot be read (no `IConfiguration`), the guard runs as `Warn` with
   the default limit 1000 and without caps, as before; a warning (event 41002) names the error. `Off` and `Warn`
-  tenants are unaffected by AB#10713.
+  tenants are unaffected by this fallback.
 - **Hot reload:** every decision reads the options again. Once the section is valid again, the next node read uses the
   valid settings, with no restart; a section that becomes invalid at runtime fails closed from the next read on.
 - **Rollout:** switch caps on for an environment only after the evidence showed which pipelines are affected and those

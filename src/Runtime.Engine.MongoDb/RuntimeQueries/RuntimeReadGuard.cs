@@ -61,7 +61,7 @@ internal sealed class RuntimeReadGuard
 
     /// <summary>
     ///     Creates the guard of a host. <paramref name="configuration" /> (optional) is read only when the section cannot
-    ///     be bound, for its raw <c>Mode</c> and <c>MaxTake</c> (AB#10713): an Enforce section with a wrong value fails
+    ///     be bound, for its raw <c>Mode</c> and <c>MaxTake</c>: an Enforce section with a wrong value fails
     ///     closed instead of degrading to Warn.
     /// </summary>
     public RuntimeReadGuard(IOptionsMonitor<RuntimeReadGuardOptions> options, RuntimeReadGuardMetrics metrics,
@@ -102,7 +102,7 @@ internal sealed class RuntimeReadGuard
     internal ILogger Logger => _logger;
 
     /// <summary>
-    ///     AB#8911/AB#10713: the effective mode and limit plus the caps of the node reads, from one read of the options
+    ///     The effective mode and limit plus the caps of the node reads, from one read of the options
     ///     (one snapshot, so a configuration change cannot mix old and new settings within one decision). A
     ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
     ///     below 1 counts as unset and is logged once per distinct value (event 41002): a wrong value never becomes a
@@ -197,7 +197,7 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     AB#10713: the mode and limit of a section that cannot be bound (e.g. a non-integer <c>DefaultTake</c>). The
+    ///     The mode and limit of a section that cannot be bound (e.g. a non-integer <c>DefaultTake</c>). The
     ///     raw <c>Mode</c> of the section decides: <see cref="RuntimeReadGuardMode.Enforce" /> stays Enforce and fails
     ///     closed - no <c>DefaultTake</c>, no <c>MaxResultTake</c>, and as limit the raw <c>MaxTake</c> when it is a
     ///     whole number from 1 to <see cref="RuntimeReadGuardOptions.DefaultMaxTake" />, else
@@ -455,7 +455,7 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     AB#10713: true when a capped node read outside an execution (no <see cref="RuntimeReadScope" /> execution) may
+    ///     True when a capped node read outside an execution (no <see cref="RuntimeReadScope" /> execution) may
     ///     be reported (event 41003, metric <c>mode=capped</c>): once per tenant, CK type and
     ///     <see cref="UnknownCallerInterval" />, as the guard's unknown-caller reads, in a table of its own.
     /// </summary>
@@ -504,9 +504,9 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     Forgets the unknown-caller throttles of a tenant (unbounded reads and, AB#10713, capped reads), the guard's
-    ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion
-    ///     (AB#9824). Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
+    ///     Forgets the unknown-caller throttles of a tenant (unbounded reads and capped reads), the guard's
+    ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion.
+    ///     Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
     ///     without execution is reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
     ///     only as a label and are cumulative by design. Never throws.
     /// </summary>
@@ -556,8 +556,8 @@ internal static class RuntimeReadGuardEvents
     public static readonly EventId UnboundedRead = new(41001, "RuntimeReadGuard.UnboundedRead");
 
     /// <summary>
-    ///     The configuration names no valid mode or cannot be bound (the guard runs as Warn, or in Enforce fails closed,
-    ///     AB#10713), a cap is below 1, or DefaultTake is above the effective maximum.
+    ///     The configuration names no valid mode or cannot be bound (the guard runs as Warn, or in Enforce fails closed),
+    ///     a cap is below 1, or DefaultTake is above the effective maximum.
     /// </summary>
     public static readonly EventId InvalidConfiguration = new(41002, "RuntimeReadGuard.InvalidConfiguration");
 }

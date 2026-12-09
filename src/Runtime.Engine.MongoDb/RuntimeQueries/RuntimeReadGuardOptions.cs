@@ -65,7 +65,7 @@ public sealed class RuntimeReadGuardOptions
 
     /// <summary>
     ///     A mode text as a <see cref="RuntimeReadGuardMode" /> by the rules of <see cref="Mode" />, or false when it
-    ///     names none. Also used for the raw <c>Mode</c> value of a section that cannot be bound (AB#10713).
+    ///     names none. Also used for the raw <c>Mode</c> value of a section that cannot be bound.
     /// </summary>
     internal static bool TryParseMode(string? value, out RuntimeReadGuardMode mode)
     {
@@ -92,7 +92,7 @@ public sealed class RuntimeReadGuardOptions
     /// <summary>
     ///     AB#8911: the take a capped node read without <c>take</c> uses (<see cref="RuntimeReadCapPolicy" />). Unset
     ///     (default) keeps the complete result; a value below 1 counts as unset and is logged once. Never above the
-    ///     effective maximum (AB#10713): <see cref="MaxResultTake" /> when that is set, else in
+    ///     effective maximum: <see cref="MaxResultTake" /> when that is set, else in
     ///     <see cref="RuntimeReadGuardMode.Enforce" /> <see cref="MaxTake" />; a larger value is logged once as a
     ///     warning (also at startup) and the reads use the maximum.
     /// </summary>

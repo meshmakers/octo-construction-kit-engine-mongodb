@@ -52,7 +52,7 @@ internal readonly record struct RuntimeReadCapSettings(
 ///         Rules: "no take" is a take that is null, negative or <c>int.MaxValue</c>. The effective maximum
 ///         (<see cref="EffectiveMaximum" />) is <see cref="RuntimeReadGuardOptions.MaxResultTake" /> when set, else in
 ///         Enforce the guard's bound <see cref="RuntimeReadGuardOptions.MaxTake" /> (none in Warn). The effective
-///         default is <see cref="RuntimeReadGuardOptions.DefaultTake" />, never above the effective maximum (AB#10713),
+///         default is <see cref="RuntimeReadGuardOptions.DefaultTake" />, never above the effective maximum,
 ///         so a read without take never gets more than an explicit take may have. Without a take the read uses the
 ///         default (capped, also in Enforce); without a default it is unchanged in Warn and refused in Enforce. A take
 ///         above the effective maximum is cut to it in Warn and refused in Enforce. A take of 0 is never changed.
@@ -60,7 +60,7 @@ internal readonly record struct RuntimeReadCapSettings(
 ///     <para>
 ///         A capped read logs one warning (event 41003) per execution and node and counts
 ///         <c>octo.engine.runtime_read.unbounded</c> with <c>mode=capped</c>; outside an execution both happen at most
-///         once per tenant, CK type and hour (AB#10713). A refusal logs a warning (event 41004) and counts with
+///         once per tenant, CK type and hour. A refusal logs a warning (event 41004) and counts with
 ///         <c>mode=enforce</c> every time. Every decision reads the options once (one snapshot).
 ///     </para>
 /// </summary>
@@ -93,7 +93,7 @@ public sealed class RuntimeReadCapPolicy
         Create(options, logger, meterFactory, null);
 
     /// <summary>
-    ///     Creates a policy outside dependency injection with a reader of the raw section values (AB#10713): when
+    ///     Creates a policy outside dependency injection with a reader of the raw section values: when
     ///     <paramref name="options" /> throws because the section cannot be bound, the raw <c>Mode</c> and
     ///     <c>MaxTake</c> decide (Enforce fails closed).
     /// </summary>
@@ -107,7 +107,7 @@ public sealed class RuntimeReadCapPolicy
             rawSetting));
 
     /// <summary>
-    ///     The effective maximum of a node read (AB#10713): <paramref name="maxResultTake" /> when set, else in
+    ///     The effective maximum of a node read: <paramref name="maxResultTake" /> when set, else in
     ///     <see cref="RuntimeReadGuardMode.Enforce" /> <paramref name="maxTake" />; null (none) in Warn without
     ///     <c>MaxResultTake</c> and in Off.
     /// </summary>
@@ -129,7 +129,7 @@ public sealed class RuntimeReadCapPolicy
             return new RuntimeReadCapDecision(RuntimeReadCapOutcome.Unchanged, take, take, null, mode);
         }
 
-        // AB#10713: the default is bounded by the same maximum as an explicit take.
+        // The default is bounded by the same maximum as an explicit take.
         var limit = EffectiveMaximum(mode, settings.MaxTake, settings.MaxResultTake);
         var defaultTake = settings.DefaultTake is { } d && limit is { } m ? Math.Min(d, m) : settings.DefaultTake;
         var noTake = take is not { } t || t < 0 || t == int.MaxValue;
@@ -193,7 +193,7 @@ public sealed class RuntimeReadCapPolicy
             }
 
             // Capped: once per execution and node, as the guard's warning (its own key, so both can be reported);
-            // outside an execution once per tenant, CK type and hour (AB#10713), as the guard's unknown-caller reads.
+            // outside an execution once per tenant, CK type and hour, as the guard's unknown-caller reads.
             if (execution != null
                     ? !execution.TryMarkReported("cap:" + (caller?.NodeKey ?? nodePath))
                     : !_guard.ShouldReportCappedWithoutExecution(tenantId, ckTypeId))

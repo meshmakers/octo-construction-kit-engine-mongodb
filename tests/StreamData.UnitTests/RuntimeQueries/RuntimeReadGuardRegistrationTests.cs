@@ -10,7 +10,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.UnitTests.RuntimeQueries;
 
 /// <summary>
-///     AB#10713: the fail-closed fallback of an unbindable section through the real container of a host that calls
+///     The fail-closed fallback of an unbindable section through the real container of a host that calls
 ///     <c>AddRuntimeReadGuard()</c> and binds the section from its root <see cref="IConfiguration" />: the container
 ///     must hand the host's configuration to the guard, otherwise an Enforce section that cannot be bound would fall
 ///     back to Warn without caps.

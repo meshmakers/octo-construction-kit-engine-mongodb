@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Runtime.Engine.UnitTests.RuntimeQueries;
 /// <summary>
 ///     AB#8911: the cap of node reads - no take / take = limit / take = limit + 1 in each mode, with and without
 ///     DefaultTake, the abuse cases of the invariant (A1-A4, A6-A8; A5 paging is tested in the mesh adapter), the warning
-///     once per execution and node, and the metric labels. AB#10713: DefaultTake bounded by the effective maximum (with
+///     once per execution and node, and the metric labels. DefaultTake bounded by the effective maximum (with
 ///     the startup report), an unbindable section failing closed in Enforce, one options read per decision and the
 ///     throttle of capped reads outside an execution.
 /// </summary>
@@ -261,7 +261,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Equal(2, CollectCount(RuntimeReadCapPolicy.RefusedModeLabel));
     }
 
-    // ---- AB#10713: DefaultTake bounded by the effective maximum ----
+    // ---- DefaultTake bounded by the effective maximum ----
 
     [Theory]
     // mode, take, defaultTake, maxResult, outcome, effective take
@@ -270,7 +270,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
     [InlineData(RuntimeReadGuardMode.Enforce, 1000, 5000, null, RuntimeReadCapOutcome.Unchanged, 1000)]
     [InlineData(RuntimeReadGuardMode.Enforce, null, 50000, 5000, RuntimeReadCapOutcome.Capped, 5000)]
     [InlineData(RuntimeReadGuardMode.Enforce, null, 500, null, RuntimeReadCapOutcome.Capped, 500)]
-    // Warn without MaxResultTake has no maximum: the default stays (Warn unchanged by AB#10713).
+    // Warn without MaxResultTake has no maximum: the default stays (Warn unchanged).
     [InlineData(RuntimeReadGuardMode.Warn, null, 5000, null, RuntimeReadCapOutcome.Capped, 5000)]
     public void DefaultTake_IsBoundedByTheEffectiveMaximum_SameBoundAsAnExplicitTake(RuntimeReadGuardMode mode,
         int? take, int defaultTake, int? maxResult, RuntimeReadCapOutcome outcome, int? effective)
@@ -333,7 +333,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.DoesNotContain(logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.InvalidConfiguration);
     }
 
-    // ---- AB#10713: a section that cannot be bound fails closed in Enforce ----
+    // ---- A section that cannot be bound fails closed in Enforce ----
 
     private static readonly Func<RuntimeReadGuardOptions> Unbindable = () =>
         throw new InvalidOperationException("Failed to convert configuration value '250.5' at " +
@@ -492,7 +492,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Null(settings.MaxResultTake);
     }
 
-    // ---- AB#10713: one options read per decision ----
+    // ---- One options read per decision ----
 
     [Theory]
     [InlineData(null)]
@@ -535,7 +535,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Single(snapshots); // exactly one snapshot read
     }
 
-    // ---- AB#10713: capped reads outside an execution are throttled per tenant, CK type and hour ----
+    // ---- Capped reads outside an execution are throttled per tenant, CK type and hour ----
 
     [Fact]
     public void Capped_OutsideAnExecution_WarnsAndCountsOncePerTenantCkTypeAndHour()
