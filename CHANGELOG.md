@@ -36,10 +36,12 @@
   (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index; the check is per collection, so
   every CK type stored in the collection root of such a type filters too. A CK type without a Text index keeps
   the unfiltered result it returned before (MongoDB refuses a text search without one), and the repository logs one
-  warning per tenant and CK type and process ("Text search ignored ... has no text index"). The same answer comes when the
-  indexes cannot be listed, and outside a transaction when the server refuses the text search because another process
-  dropped the text index while this one still had it cached: the cached indexes are forgotten and the read runs once
-  more without the text search. GraphQL treats a
+  warning per tenant and CK type and process ("Text search ignored ... has no text index"). The same answer comes
+  outside a transaction when the server refuses the text search because another process dropped the text index while
+  this one still had it cached: the cached indexes are forgotten and the read runs once more without the text search.
+  Indexes that cannot be listed count as unknown, not as missing: the text search runs and the server decides (a refusal
+  for want of a text index is answered as above); only inside a transaction, where no read can be repeated, the query
+  keeps its unfiltered result with the warning "Text search ignored: the indexes ... could not be read". GraphQL treats a
   `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
   `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
   `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the

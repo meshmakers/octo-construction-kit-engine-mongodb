@@ -207,9 +207,11 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     }
 
     /// <summary>
-    ///     Runs the text search of the query only when the collection of its CK type has a text index, the only case in
-    ///     which MongoDB runs it. Without a text index the query keeps its unfiltered result and a warning names tenant
-    ///     and CK type once per process. A text search together with a geospatial filter is refused.
+    ///     Runs the text search of the query unless the collection of its CK type is known to have no text index, the
+    ///     one case in which MongoDB refuses it. Without a text index the query keeps its unfiltered result and a warning
+    ///     names tenant and CK type once per process. Indexes that cannot be listed are unknown: the text search runs and
+    ///     the server decides, except in a transaction, where the query keeps its unfiltered result and the warning
+    ///     says that the indexes could not be read. A text search together with a geospatial filter is refused.
     ///     A text search the server refuses for want of a text index - dropped by another process while this one
     ///     still had it cached - is answered as without a text index: the cached indexes are forgotten and the read
     ///     runs once more without the text search. Not in a transaction, which the refusal has already aborted.
@@ -218,23 +220,25 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         Func<Task<TResult>> run)
     {
         RefuseTextSearchWithGeospatialFilter();
-        await DropTextSearchWithoutTextIndexAsync();
+        await DropTextSearchThatCannotRunAsync(octoSession);
         try
         {
             return await run();
         }
         catch (MongoCommandException exception) when (HasTextSearchFilter &&
                                                        TextSearchIndexCheck.IsMissingTextIndex(exception) &&
-                                                       octoSession is not IOctoSessionInternal
-                                                           { IsTransactionActive: true })
+                                                       !IsInTransaction(octoSession))
         {
             CollectionIndexCache.Invalidate(GetMongoCollection());
-            DropTextSearchWithWarning();
+            DropTextSearchWithoutTextIndex();
             return await run();
         }
     }
 
-    private async Task DropTextSearchWithoutTextIndexAsync()
+    private static bool IsInTransaction(IOctoSession octoSession) =>
+        octoSession is IOctoSessionInternal { IsTransactionActive: true };
+
+    private async Task DropTextSearchThatCannotRunAsync(IOctoSession octoSession)
     {
         if (!HasTextSearchFilter)
         {
@@ -242,15 +246,33 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         }
 
         var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
-        if (TextSearchIndexCheck.CanRunTextSearch(indexes))
+        var textIndexState = TextSearchIndexCheck.GetTextIndexState(indexes);
+        if (textIndexState == TextIndexState.Missing)
         {
-            return;
+            DropTextSearchWithoutTextIndex();
         }
-
-        DropTextSearchWithWarning();
+        else if (textIndexState == TextIndexState.Unknown && IsInTransaction(octoSession))
+        {
+            DropTextSearchWithUnreadableIndexes();
+        }
     }
 
-    private void DropTextSearchWithWarning()
+    private void DropTextSearchWithUnreadableIndexes()
+    {
+        RemoveTextSearchFilter();
+        var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
+        if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId + UnreadableIndexesWarningSuffix))
+        {
+            _logger?.LogWarning(
+                "Text search ignored: the indexes of the collection of CK type '{CkTypeId}' in tenant '{TenantId}' " +
+                "could not be read inside a transaction, so the query returns its result unfiltered",
+                ckTypeId, _tenantId);
+        }
+    }
+
+    private const string UnreadableIndexesWarningSuffix = "|indexes-unreadable";
+
+    private void DropTextSearchWithoutTextIndex()
     {
         RemoveTextSearchFilter();
         var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
