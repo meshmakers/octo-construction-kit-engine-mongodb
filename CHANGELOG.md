@@ -43,10 +43,14 @@
   `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
   `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
   `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the
-  first stage. A blank search term (empty or whitespace only, as a list view sends after its search box was cleared)
-  is no text search: the query returns what it returns without a term, also next to a near filter. A page read with navigation enrichment keeps the order of the page (text score, distance). The
-  multiple-origin association and deep-graph queries are unchanged. Integration tests `RtTypeQueryTextSearchTests`,
-  `TextSearchIndexCheckTests`.
+  first stage. A page read with navigation enrichment keeps the order of the page (text score, distance). Apart from
+  the blank term below, the multiple-origin association and deep-graph queries are unchanged. **Behaviour change for
+  every query with a text search:** a blank search term (empty or whitespace only, as a list view sends after its
+  search box was cleared) is no text search in the runtime queries by CK type, the multiple-origin association
+  queries, the deep-graph queries and the CK model queries: they return their unfiltered result, as without a term
+  (the queries by CK type also next to a near filter). Before, a blank term became a `$text` search for an empty
+  string wherever a query sent its text stage: no entity (or a total of 0) on a collection with a text index, a
+  server error on one without. Integration tests `RtTypeQueryTextSearchTests`, `TextSearchIndexCheckTests`.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds
