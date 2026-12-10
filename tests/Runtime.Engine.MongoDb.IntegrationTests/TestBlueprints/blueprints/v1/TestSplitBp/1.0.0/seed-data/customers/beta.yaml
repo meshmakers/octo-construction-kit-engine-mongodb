@@ -8,6 +8,14 @@ entities:
     rtWellKnownName: Beta
     attributes:
       - id: Test/Contacts.Name
-        value: Beta Customer
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.LastName
+              value: Beta Customer
       - id: Test/Contacts.Address
-        value: Street 2
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Street 2

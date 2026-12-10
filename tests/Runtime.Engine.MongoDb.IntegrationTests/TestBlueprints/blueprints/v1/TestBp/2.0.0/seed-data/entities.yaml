@@ -8,14 +8,30 @@ entities:
     rtWellKnownName: Alpha
     attributes:
       - id: Test/Contacts.Name
-        value: Alpha Customer v2
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.LastName
+              value: Alpha Customer v2
       - id: Test/Contacts.Address
-        value: Street 1 (renamed)
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Street 1 (renamed)
   - rtId: 507f1f77bcf86cd799439003
     ckTypeId: Test/Customer
     rtWellKnownName: Gamma
     attributes:
       - id: Test/Contacts.Name
-        value: Gamma Customer
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.LastName
+              value: Gamma Customer
       - id: Test/Contacts.Address
-        value: Street 3
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Street 3

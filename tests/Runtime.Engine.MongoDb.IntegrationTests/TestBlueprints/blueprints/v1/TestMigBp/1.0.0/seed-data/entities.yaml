@@ -8,13 +8,21 @@ entities:
     rtWellKnownName: MigKept
     attributes:
       - id: Test/Contacts.Address
-        value: Mig Street 1
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Mig Street 1
   - rtId: 507f1f77bcf86cd79943b002
     ckTypeId: Test/Customer
     rtWellKnownName: MigLegacy
     attributes:
       - id: Test/Contacts.Address
-        value: Mig Street 2
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Mig Street 2
   - rtId: 507f1f77bcf86cd79943b010
     ckTypeId: Test/Continent
     rtWellKnownName: MigRegion
