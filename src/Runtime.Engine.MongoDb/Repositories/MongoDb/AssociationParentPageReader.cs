@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Linq.Expressions;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -24,6 +25,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 ///         Pipeline: <c>$match</c> (the filter of the call) → <c>$sort</c> by the parent index keys → <c>$group</c> by
 ///         parent with <c>count: { $sum: 1 }</c> and <c>items: { $firstN }</c> → <c>$unwind</c> of the items. The result
 ///         has one document per returned record, plus one without a record for a parent whose limit is 0.
+///         The server still examines every matching record of the parents (as the count does); only the records it
+///         holds and returns are bounded.
 ///     </para>
 ///     <para>
 ///         Order: outside a transaction the aggregate is hinted to the parent index (<c>targetCkTypeId, targetRtId</c>
@@ -34,9 +37,10 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 ///     <para>
 ///         Without the hint there is no <c>$sort</c> either, so no blocking sort can run over the records of a large
 ///         parent: when the server refuses the hint (the index is missing on a tenant whose index update never ran) the
-///         aggregate runs once more without hint and sort and logs a warning; inside a transaction no hint is given (a
-///         refused command would abort the transaction). The records then keep the order the planner reads them in, as
-///         a find without sort does. <c>allowDiskUse</c> is set, so a large <c>$group</c> spills instead of failing.
+///         aggregate runs once more without hint and sort and logs a warning (once per process for each tenant
+///         collection and index, so a busy tenant does not repeat it per request); inside a transaction no hint is
+///         given (a refused command would abort the transaction). The records then keep the order the planner reads
+///         them in, as a find without sort does. <c>allowDiskUse</c> is set, so a large <c>$group</c> spills instead of failing.
 ///     </para>
 /// </remarks>
 internal static class AssociationParentPageReader
@@ -47,12 +51,16 @@ internal static class AssociationParentPageReader
     internal const string OriginRtIdField = "originRtId";
 
     private const string CountField = "count";
+
+    // The tenant collections and parent indexes whose missing index was already reported by this process.
+    private static readonly ConcurrentDictionary<string, byte> ReportedMissingIndexes = new();
     private const string ItemsField = "items";
 
     /// <summary>Reads the pages; see the class remarks.</summary>
     internal static async Task<IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage>> ReadAsync(
         IMongoCollection<RtAssociation> collection, IOctoSession session, Expression<Func<RtAssociation, bool>> filter,
-        RtAssociationParentKey parentKey, IReadOnlyDictionary<OctoObjectId, int> limits, ILogger logger)
+        RtAssociationParentKey parentKey, IReadOnlyDictionary<OctoObjectId, int> limits, string tenantId,
+        ILogger logger)
     {
         if (limits.Count == 0)
         {
@@ -79,11 +87,16 @@ internal static class AssociationParentPageReader
             }
             catch (MongoCommandException exception) when (IsUnusableHint(exception))
             {
-                logger.LogWarning(
-                    "The association collection '{Collection}' has no index on ({CkTypeIdField}, {RtIdField}); the " +
-                    "association records of several origins are read without it, in the order of the planner. " +
-                    "Run the index update of the tenant.", collection.CollectionNamespace.FullName, ckTypeIdField,
-                    rtIdField);
+                if (ReportedMissingIndexes.TryAdd(
+                        $"{collection.CollectionNamespace.FullName}|{ckTypeIdField},{rtIdField}", 0))
+                {
+                    logger.LogWarning(
+                        "Tenant '{TenantId}': the association collection '{Collection}' has no index on " +
+                        "({CkTypeIdField}, {RtIdField}); the association records of several origins are read without " +
+                        "it, in the order of the planner. Run the index update of the tenant. Logged once per process.",
+                        tenantId, collection.CollectionNamespace.FullName, ckTypeIdField, rtIdField);
+                }
+
                 documents = await AggregateAsync(collection, internalSession, filter,
                     BuildStages(ckTypeIdField, rtIdField, limits, sortByParent: false), batchSize, null);
             }
@@ -91,6 +104,9 @@ internal static class AssociationParentPageReader
 
         return ToPages(documents, collection.DocumentSerializer);
     }
+
+    /// <summary>Forgets the reported missing indexes (tests).</summary>
+    internal static void ForgetReportedMissingIndexes() => ReportedMissingIndexes.Clear();
 
     /// <summary>
     ///     The stages after the <c>$match</c> of the filter: sort by the parent keys (only together with the hint to their

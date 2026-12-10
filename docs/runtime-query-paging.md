@@ -360,16 +360,18 @@ per CK type of the origins and direction:
   `$match` → `$sort` by the parent index keys → `$group` by parent with `count: { $sum: 1 }` and
   `items: { $firstN: { input: "$$ROOT", n } }` → `$unwind` of the items. `n` is `Skip + Take`, for the outbound records of
   `GraphDirections.Any` per origin what its inbound records left of it (a `$switch` on the group key; an origin with
-  nothing left gets `n: 1` and a `null` input, so it returns its count and no record). The server holds at most `n`
-  records per origin instead of every matching record, and the result has at most `n` records per origin, each its own
-  document (no 16 MB limit for a large window). `$firstN` needs MongoDB 5.2 or later.
+  nothing left gets `n: 1` and a `null` input, so it returns its count and no record). The server still examines every
+  matching record of the origins (as the count does); only the records it holds and returns are bounded: at most `n`
+  per origin instead of every matching record, each returned record its own document. `$firstN` needs MongoDB 5.2 or later.
 - **Order**: outside a transaction the aggregate is hinted to the parent index (`targetCkTypeId, targetRtId` or
   `originCkTypeId, originRtId`, created with the other association indexes by the full index update of every tenant,
   `CreateRtAssociationIndexesAsync`) and sorted by its keys, so the records of an origin enter `$group` in the order of
   that index - the store order - without a blocking sort.
 - **Without the index**: the `$sort` is only added together with the hint, so no blocking sort can run over the records
   of a large origin. When the server refuses the hint (the index is missing because the tenant's index update never
-  ran), the aggregate runs once more without hint and `$sort` and logs a warning; inside a transaction there is neither
+  ran), the aggregate runs once more without hint and `$sort` and logs a warning naming the tenant, the collection and
+  the index - once per process for each of them, so a busy tenant does not repeat it per request; inside a transaction
+  there is neither
   (a refused command would abort the transaction). The records then keep the order in which the planner reads them, as
   the find without sort of the form without `Take` does. Every aggregate sets `allowDiskUse`, so a large `$group` spills
   to disk instead of failing.

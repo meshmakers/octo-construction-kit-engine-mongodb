@@ -8,7 +8,10 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
+using Meshmakers.Octo.Runtime.Engine.Repositories;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using MongoDB.Bson;
@@ -139,21 +142,32 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     }
 
     [Fact]
-    public async Task APage_InsideATransaction_HasTheSameResult()
+    public async Task APage_InsideATransaction_HasTheSameResult_WithoutHintAndSort()
     {
         var seed = await SeedAsync();
-        using var session = await seed.Repository.GetSessionAsync();
-        session.StartTransaction();
-        foreach (var direction in Directions)
+        var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
+        var reads = await MongoProfiler.ProfileReadsAsync(config, seed.DatabaseName, async () =>
         {
-            var all = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
-                Options(direction));
-            var page = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
-                Options(direction, skip: 2, take: 3));
-            AssertSameResult(seed, all, page, 2, 3, $"{direction} in a transaction");
-        }
+            using var session = await seed.Repository.GetSessionAsync();
+            session.StartTransaction();
+            foreach (var direction in Directions)
+            {
+                var all = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                    Options(direction));
+                var page = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                    Options(direction, skip: 2, take: 3));
+                AssertSameResult(seed, all, page, 2, 3, $"{direction} in a transaction");
+            }
 
-        await session.CommitTransactionAsync();
+            await session.CommitTransactionAsync();
+        });
+
+        // A refused hint would abort the transaction: the pages inside it carry neither hint nor $sort.
+        var pages = reads.Where(r => r["ns"].AsString == seed.AssociationNamespace &&
+                                     Stage(r, "$group")?.Contains("items") == true).ToList();
+        Assert.Equal(seed.CkTypeGroups * 4, pages.Count);
+        Assert.All(pages, r => Assert.False(r["command"].AsBsonDocument.Contains("hint"), r["command"].ToJson()));
+        Assert.All(pages, r => Assert.Null(Stage(r, "$sort")));
     }
 
     /// <summary>
@@ -174,6 +188,29 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         await raw.Indexes.DropOneAsync(parentIndex["name"].AsString, TestContext.Current.CancellationToken);
         try
         {
+            // The missing index is reported once per process for the tenant collection, not once per request.
+            AssociationParentPageReader.ForgetReportedMissingIndexes();
+            var logs = new CapturingLoggerProvider();
+            var logger = logs.CreateLogger(nameof(AssociationParentPageReader));
+            var typed = await AssociationRawMongo.OpenTypedAsync(fixture);
+            var bigCountry = seed.BigCountry;
+            using (var session = await seed.Repository.GetSessionAsync())
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    var pages = await AssociationParentPageReader.ReadAsync(typed, session,
+                        a => a.TargetCkTypeId == bigCountry.CkTypeId && a.TargetRtId == bigCountry.RtId,
+                        RtAssociationParentKey.Target, new Dictionary<OctoObjectId, int> { [bigCountry.RtId] = 5 },
+                        "pagingtenant", logger);
+                    Assert.Equal(5, pages[bigCountry.RtId].Items.Count);
+                }
+            }
+
+            var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+            Assert.Contains("pagingtenant", warning.Message);
+            Assert.Contains(raw.CollectionNamespace.FullName, warning.Message);
+            Assert.Contains("targetCkTypeId, targetRtId", warning.Message);
+
             var all = await GetAsync(seed, GraphDirections.Inbound, NoFilter, null, null);
             var (page, reads) = await ProfileAsync(seed,
                 () => GetAsync(seed, GraphDirections.Inbound, NoFilter, 2, 3));

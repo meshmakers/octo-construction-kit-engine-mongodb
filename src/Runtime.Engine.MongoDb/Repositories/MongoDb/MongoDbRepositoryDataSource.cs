@@ -348,7 +348,7 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
             System.Linq.Expressions.Expression<Func<RtAssociation, bool>> filter, RtAssociationParentKey parentKey,
             IReadOnlyDictionary<OctoObjectId, int> limits) =>
         AssociationParentPageReader.ReadAsync(RtMongoDbDataSourceAssociations.GetMongoCollection(), session, filter,
-            parentKey, limits, _logger);
+            parentKey, limits, TenantId, _logger);
 
     public IMongoDbDataSourceCollection<CkModelId, CkModel> CkModels { get; }
     public IMongoDbDataSourceCollection<OctoObjectId, RtAssociation> RtMongoDbDataSourceAssociations { get; }
