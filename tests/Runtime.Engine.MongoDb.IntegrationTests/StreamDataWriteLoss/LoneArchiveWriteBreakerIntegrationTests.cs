@@ -14,6 +14,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 ///     write store every row. A trip that needs overlapping writers depends on timing; this one must not.
 /// </summary>
 [Trait("Category", "Stress")]
+[Trait("Category", "LoadSensitive")]
 [Collection(CrateMemoryPressureCollection.Name)]
 public class LoneArchiveWriteBreakerIntegrationTests(CrateMemoryPressureFixture fixture)
 {
