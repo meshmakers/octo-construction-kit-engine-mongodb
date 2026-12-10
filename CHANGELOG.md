@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
+  repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin. The
+  data source overrides the engine's new `GetRtAssociationParentPagesAsync` with one aggregate per CK type and direction
+  (`$match` → `$sort` → `$group` with `$firstN` → `$unwind`), hinted to the parent index so the records keep the store
+  order; before, every matching record of every origin was loaded and paged in memory. Same number of commands, items,
+  order and totals unchanged. Needs the engine package with `GetRtAssociationParentPagesAsync` and MongoDB 5.2 or later
+  (`$firstN`). `docs/runtime-query-paging.md` ("Association records of several origins").
+
+- AB#10662 Test: an integration test proves that the count-only form (`Take = 0`) counts on the server: every
+  association read is an aggregate whose `$group` only counts and returns one document per origin, with the totals of
+  the item form, for every direction and filter.
+
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
   `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once

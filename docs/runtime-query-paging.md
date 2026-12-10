@@ -347,6 +347,38 @@ sorted page),
 the static `ReverseNavigationOptions.EdgeThreshold` run in the collection `ReverseNavigationThreshold`
 (`DisableParallelization`), so no test of a parallel collection sees a lowered threshold.
 
+## Association records of several origins
+
+`IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, RtAssociationExtendedQueryOptions)` (the asset
+repository's `associations { definitions(…) }`) reads the association records themselves, not their targets. The engine
+decides the form (`octo-construction-kit-engine`, `docs/runtime-semantics.md`); this data source runs it with one command
+per CK type of the origins and direction:
+
+- **Count only (`Take = 0`)**: an aggregate with `$match` and `$group` by the parent field (`targetRtId` inbound,
+  `originRtId` outbound) and `count: { $sum: 1 }`; it returns one document per origin with records, no record.
+- **A page (`Take > 0`)**: `GetRtAssociationParentPagesAsync` (`AssociationParentPageReader`) runs
+  `$match` → `$sort` by the parent index keys → `$group` by parent with `count: { $sum: 1 }` and
+  `items: { $firstN: { input: "$$ROOT", n } }` → `$unwind` of the items. `n` is `Skip + Take`, for the outbound records of
+  `GraphDirections.Any` per origin what its inbound records left of it (a `$switch` on the group key; an origin with
+  nothing left gets `n: 1` and a `null` input, so it returns its count and no record). The server holds at most `n`
+  records per origin instead of every matching record, and the result has at most `n` records per origin, each its own
+  document (no 16 MB limit for a large window). `$firstN` needs MongoDB 5.2 or later.
+- **Order**: outside a transaction the aggregate is hinted to the parent index (`targetCkTypeId, targetRtId` or
+  `originCkTypeId, originRtId`, created with the other association indexes by the full index update of every tenant,
+  `CreateRtAssociationIndexesAsync`) and sorted by its keys, so the records of an origin enter `$group` in the order of
+  that index - the store order - without a blocking sort.
+- **Without the index**: the `$sort` is only added together with the hint, so no blocking sort can run over the records
+  of a large origin. When the server refuses the hint (the index is missing because the tenant's index update never
+  ran), the aggregate runs once more without hint and `$sort` and logs a warning; inside a transaction there is neither
+  (a refused command would abort the transaction). The records then keep the order in which the planner reads them, as
+  the find without sort of the form without `Take` does. Every aggregate sets `allowDiskUse`, so a large `$group` spills
+  to disk instead of failing.
+- **Every record (`Take` not set)**: one find per CK type and direction, as before.
+
+Tests: `AssociationPagingIntegrationTests` (profiler: the commands, their stages and `n`, the records returned per origin
+counted by running the recorded pipeline again; parity of items, order and totals with the form without `Take` for every
+direction and filter, archived records included; a page inside a transaction; a page without the parent index).
+
 ## Near filters on the targets of an association navigation
 
 A `NearGeospatialFilter` on a nested direct association (`GetRtAssociationTargetsAsync`, a GraphQL nested connection)

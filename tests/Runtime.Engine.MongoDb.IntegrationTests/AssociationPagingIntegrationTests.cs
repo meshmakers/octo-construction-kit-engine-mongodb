@@ -1,0 +1,383 @@
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+
+using Microsoft.Extensions.Options;
+
+using MongoDB.Bson;
+
+using TestCkModel.Generated.Test.v1;
+
+using Xunit;
+
+using Driver = MongoDB.Driver;
+
+namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
+
+/// <summary>
+///     The association records of several origins against MongoDB, read back from the database profiler.
+///     <list type="bullet">
+///         <item>
+///             Count only (take 0): the records are counted on the server - every association read is an aggregate
+///             with a <c>$group</c> that counts and collects nothing, and it returns one document per origin with records,
+///             not the records; the totals are those of the form without take.
+///         </item>
+///         <item>
+///             A page (take &gt; 0): one aggregate per CK type and direction (as many commands as the form without take
+///             runs finds) that returns at most skip + take records per origin, and items, order and totals of the form
+///             without take paged in memory - for every direction and every filter (role, related CK type, related
+///             entity, archived records).
+///         </item>
+///     </list>
+/// </summary>
+[Collection(ImportTestCkModelQueryCollection.Name)]
+public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
+{
+    // The first country has many states: far more records than any page below asks for.
+    private const int ManyStates = 30;
+
+    private static readonly RtCkId<CkAssociationRoleId> UnusedRoleId = new("Test/References");
+
+    private static readonly GraphDirections[] Directions =
+        [GraphDirections.Inbound, GraphDirections.Outbound, GraphDirections.Any];
+
+    private static readonly (int? Skip, int Take)[] Pages = [(null, 1), (0, 3), (2, 3), (28, 5), (0, 40)];
+
+    [Fact]
+    public async Task CountOnly_CountsOnTheServer_OneDocumentPerOrigin_AndTheTotalsOfTheItemForm()
+    {
+        var seed = await SeedAsync();
+
+        foreach (var direction in Directions)
+        {
+            foreach (var (name, filter) in Filters(seed))
+            {
+                var all = await GetAsync(seed, direction, filter, null, null);
+                var (countOnly, reads) = await ProfileAsync(seed, () => GetAsync(seed, direction, filter, null, 0));
+
+                var context = $"{direction}, {name}";
+                Assert.Equal(seed.CkTypeGroups * DirectionCount(direction), reads.Count);
+                var originsWithRecords = 0;
+                foreach (var singleDirection in SingleDirections(direction))
+                {
+                    var perDirection = await GetAsync(seed, singleDirection, filter, null, null);
+                    originsWithRecords += seed.Origins.Count(o => perDirection[o].TotalCount > 0);
+                }
+
+                Assert.Equal(originsWithRecords, reads.Sum(r => r["nreturned"].ToInt32()));
+                foreach (var read in reads)
+                {
+                    Assert.True(read["command"].AsBsonDocument.Contains("aggregate"), $"{context}: {read["command"]}");
+                    var group = Stage(read, "$group");
+                    Assert.NotNull(group);
+                    var accumulators = group.Elements.Where(e => e.Name != "_id").ToList();
+                    Assert.Single(accumulators);
+                    Assert.Equal(new BsonDocument("$sum", 1), accumulators[0].Value);
+                }
+
+                foreach (var origin in seed.Origins)
+                {
+                    Assert.Equal(all[origin].TotalCount, countOnly[origin].TotalCount);
+                    Assert.Empty(countOnly[origin].Items);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APage_LoadsAtMostSkipPlusTakeRecordsPerOrigin_AndKeepsTheResultOfTheUnpagedForm()
+    {
+        var seed = await SeedAsync();
+        var raw = await AssociationRawMongo.OpenRawAsync(fixture);
+
+        foreach (var direction in Directions)
+        {
+            foreach (var (name, filter) in Filters(seed))
+            {
+                var all = await GetAsync(seed, direction, filter, null, null);
+                foreach (var (skip, take) in Pages)
+                {
+                    var context = $"{direction}, {name}, skip {skip}, take {take}";
+                    var window = (skip ?? 0) + take;
+                    var (page, reads) = await ProfileAsync(seed, () => GetAsync(seed, direction, filter, skip, take));
+
+                    AssertSameResult(seed, all, page, skip, take, context);
+
+                    // One aggregate per CK type and direction, each with $firstN of at most skip + take.
+                    Assert.Equal(seed.CkTypeGroups * DirectionCount(direction), reads.Count);
+                    foreach (var read in reads)
+                    {
+                        Assert.True(read["command"].AsBsonDocument.Contains("aggregate"), $"{context}: {read["command"]}");
+                        // Hinted to the parent index and sorted by its keys: the records keep the store order.
+                        Assert.True(read["command"].AsBsonDocument.Contains("hint"), $"{context}: {read["command"]}");
+                        Assert.NotNull(Stage(read, "$sort"));
+                        var firstN = Stage(read, "$group")?["items"]["$firstN"].AsBsonDocument;
+                        Assert.NotNull(firstN);
+                        Assert.All(Limits(firstN["n"]), n => Assert.InRange(n, 1, window));
+
+                        // The records the aggregate returns per origin, counted by running the recorded pipeline again.
+                        var loaded = await LoadedRecordsPerOriginAsync(raw, read);
+                        Assert.All(loaded.Values, count => Assert.InRange(count, 0, window));
+                    }
+                }
+            }
+        }
+
+        // The country with many records loads exactly one window of them, not all of its records.
+        var (_, bigReads) = await ProfileAsync(seed,
+            () => GetAsync(seed, GraphDirections.Inbound, NoFilter, 2, 3));
+        var loadedBig = await LoadedRecordsPerOriginAsync(raw,
+            bigReads.Single(r => Stage(r, "$group")!["_id"] == "$targetRtId" && HasOrigin(r, seed.BigCountry)));
+        Assert.Equal(5, loadedBig[seed.BigCountry.RtId.ToString()]);
+    }
+
+    [Fact]
+    public async Task APage_InsideATransaction_HasTheSameResult()
+    {
+        var seed = await SeedAsync();
+        using var session = await seed.Repository.GetSessionAsync();
+        session.StartTransaction();
+        foreach (var direction in Directions)
+        {
+            var all = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                Options(direction));
+            var page = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                Options(direction, skip: 2, take: 3));
+            AssertSameResult(seed, all, page, 2, 3, $"{direction} in a transaction");
+        }
+
+        await session.CommitTransactionAsync();
+    }
+
+    /// <summary>
+    ///     A tenant without the parent index (its index update never ran): the server refuses the hint, the page is read
+    ///     once more without hint and without <c>$sort</c> - no blocking sort over the records of a large parent - and
+    ///     still has the result of the unpaged form with at most skip + take records per origin.
+    /// </summary>
+    [Fact]
+    public async Task APage_WithoutTheParentIndex_IsReadWithoutHintAndSort_AndKeepsTheResult()
+    {
+        var seed = await SeedAsync();
+        var raw = await AssociationRawMongo.OpenRawAsync(fixture);
+        var parentIndexKey = new BsonDocument { { "targetCkTypeId", 1 }, { "targetRtId", 1 } };
+        using var indexCursor = await raw.Indexes.ListAsync(TestContext.Current.CancellationToken);
+        var parentIndex = (await Driver.IAsyncCursorExtensions.ToListAsync(indexCursor,
+                TestContext.Current.CancellationToken))
+            .Single(i => i["key"].AsBsonDocument == parentIndexKey);
+        await raw.Indexes.DropOneAsync(parentIndex["name"].AsString, TestContext.Current.CancellationToken);
+        try
+        {
+            var all = await GetAsync(seed, GraphDirections.Inbound, NoFilter, null, null);
+            var (page, reads) = await ProfileAsync(seed,
+                () => GetAsync(seed, GraphDirections.Inbound, NoFilter, 2, 3));
+
+            AssertSameResult(seed, all, page, 2, 3, "without the parent index");
+            var unhinted = reads.Where(r => !r["command"].AsBsonDocument.Contains("hint")).ToList();
+            Assert.Equal(seed.CkTypeGroups, unhinted.Count);
+            Assert.All(unhinted, r => Assert.Null(Stage(r, "$sort")));
+            Assert.All(unhinted, r => Assert.True(r["command"]["allowDiskUse"].ToBoolean()));
+            foreach (var read in unhinted)
+            {
+                Assert.All((await LoadedRecordsPerOriginAsync(raw, read)).Values,
+                    count => Assert.InRange(count, 0, 5));
+            }
+        }
+        finally
+        {
+            await raw.Indexes.CreateOneAsync(new Driver.CreateIndexModel<BsonDocument>(parentIndexKey,
+                    new Driver.CreateIndexOptions { Name = parentIndex["name"].AsString }),
+                cancellationToken: TestContext.Current.CancellationToken);
+        }
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static void AssertSameResult(Seed seed, IMultipleOriginResultSet<RtAssociation> all,
+        IMultipleOriginResultSet<RtAssociation> page, int? skip, int take, string context)
+    {
+        foreach (var origin in seed.Origins)
+        {
+            var expected = all[origin].Items.Skip(skip ?? 0).Take(take).Select(a => a.AssociationId).ToList();
+            var actual = page[origin].Items.Select(a => a.AssociationId).ToList();
+            Assert.True(expected.SequenceEqual(actual),
+                $"{context}, {origin}: expected [{string.Join(", ", expected)}], got [{string.Join(", ", actual)}]");
+            Assert.Equal(all[origin].TotalCount, page[origin].TotalCount);
+            // pageInfo of a connection: a next page exists while skip + take is below the total.
+            Assert.Equal((skip ?? 0) + take < all[origin].TotalCount, (skip ?? 0) + take < page[origin].TotalCount);
+        }
+
+        // The store order: the records of the many-states country in the order they were written.
+        var bigInbound = all[seed.BigCountry].Items.Where(a => a.TargetRtId == seed.BigCountry.RtId)
+            .Select(a => a.AssociationId).ToList();
+        Assert.Equal(bigInbound.OrderBy(id => id.ToString(), StringComparer.Ordinal), bigInbound);
+    }
+
+    private static RtAssociationExtendedQueryOptions Options(GraphDirections direction,
+        RtCkId<CkAssociationRoleId>? roleId = null, RtCkId<CkTypeId>? relatedCkTypeId = null,
+        OctoObjectId? relatedRtId = null, int? skip = null, int? take = null) =>
+        RtAssociationExtendedQueryOptions.Create(direction, roleId, relatedRtCkTypeId: relatedCkTypeId,
+            relatedRtId: relatedRtId, skip: skip, take: take);
+
+    private static int DirectionCount(GraphDirections direction) => direction == GraphDirections.Any ? 2 : 1;
+
+    private static GraphDirections[] SingleDirections(GraphDirections direction) =>
+        direction == GraphDirections.Any ? [GraphDirections.Inbound, GraphDirections.Outbound] : [direction];
+
+    private static readonly Func<GraphDirections, int?, int?, RtAssociationExtendedQueryOptions> NoFilter =
+        (direction, skip, take) => Options(direction, skip: skip, take: take);
+
+    private static IEnumerable<(string Name, Func<GraphDirections, int?, int?, RtAssociationExtendedQueryOptions> Filter)>
+        Filters(Seed seed) =>
+    [
+        ("no filter", NoFilter),
+        ("role", (d, s, t) => Options(d, SystemCkIds.RtCkParentChildRoleId, skip: s, take: t)),
+        ("unused role", (d, s, t) => Options(d, UnusedRoleId, skip: s, take: t)),
+        ("related CK type", (d, s, t) => Options(d, relatedCkTypeId: TestCkIds.RtCkStateOrProvinceTypeId, skip: s,
+            take: t)),
+        ("related entity", (d, s, t) => Options(d, relatedRtId: seed.SomeState.RtId, skip: s, take: t)),
+        ("archived included", (d, s, t) => (RtAssociationExtendedQueryOptions)Options(d, skip: s, take: t)
+            .Global(true))
+    ];
+
+    private static async Task<IMultipleOriginResultSet<RtAssociation>> GetAsync(Seed seed, GraphDirections direction,
+        Func<GraphDirections, int?, int?, RtAssociationExtendedQueryOptions> filter, int? skip, int? take)
+    {
+        using var session = await seed.Repository.GetSessionAsync();
+        return await seed.Repository.GetRtAssociationsAsync(session, seed.Origins, filter(direction, skip, take));
+    }
+
+    // Runs the call with the profiler on and returns its reads of the association collection.
+    private async Task<(IMultipleOriginResultSet<RtAssociation> Result, List<BsonDocument> Reads)> ProfileAsync(
+        Seed seed, Func<Task<IMultipleOriginResultSet<RtAssociation>>> call)
+    {
+        var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
+        IMultipleOriginResultSet<RtAssociation>? result = null;
+        var reads = (await MongoProfiler.ProfileReadsAsync(config, seed.DatabaseName,
+                async () => result = await call()))
+            .Where(r => r["ns"].AsString == seed.AssociationNamespace)
+            .ToList();
+        Assert.NotNull(result);
+        return (result, reads);
+    }
+
+    private static BsonDocument? Stage(BsonDocument read, string stageName) =>
+        read["command"].AsBsonDocument.TryGetValue("pipeline", out var pipeline)
+            ? pipeline.AsBsonArray.Select(s => s.AsBsonDocument)
+                .Where(s => s.ElementCount == 1 && s.GetElement(0).Name == stageName)
+                .Select(s => s[0].AsBsonDocument)
+                .FirstOrDefault()
+            : null;
+
+    private static bool HasOrigin(BsonDocument read, RtEntityId origin) =>
+        read["command"]["pipeline"].ToJson().Contains(origin.RtId.ToString(), StringComparison.Ordinal);
+
+    // The n of $firstN: a constant, or a $switch over the origins with one value per branch and a default.
+    private static IEnumerable<int> Limits(BsonValue n)
+    {
+        if (n.IsNumeric)
+        {
+            return [n.ToInt32()];
+        }
+
+        var switchExpression = n["$switch"].AsBsonDocument;
+        return switchExpression["branches"].AsBsonArray.Select(b => b["then"].ToInt32())
+            .Append(switchExpression["default"].ToInt32());
+    }
+
+    // Runs the recorded pipeline again and counts the records (not the count-only markers) it returns per origin.
+    private static async Task<Dictionary<string, int>> LoadedRecordsPerOriginAsync(
+        Driver.IMongoCollection<BsonDocument> raw, BsonDocument read)
+    {
+        var stages = read["command"]["pipeline"].AsBsonArray.Select(s => s.AsBsonDocument).ToList();
+        using var cursor = await raw.AggregateAsync(Driver.PipelineDefinition<BsonDocument, BsonDocument>.Create(stages),
+            cancellationToken: TestContext.Current.CancellationToken);
+        var documents = await Driver.IAsyncCursorExtensions.ToListAsync(cursor, TestContext.Current.CancellationToken);
+        return documents.GroupBy(d => d["_id"].ToString()!)
+            .ToDictionary(g => g.Key, g => g.Count(d => d.TryGetValue("items", out var item) && item.IsBsonDocument));
+    }
+
+    private sealed record Seed(ITenantRepository Repository, List<RtEntityId> Origins, RtEntityId BigCountry,
+        RtEntityId SomeState, int CkTypeGroups, string DatabaseName, string AssociationNamespace);
+
+    /// <summary>
+    ///     A continent with three countries (30, 2 and 0 states). Origins: the countries (inbound states, outbound the
+    ///     continent) and the continent (inbound countries). One state record of the first country is archived.
+    /// </summary>
+    private async Task<Seed> SeedAsync()
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+
+        var continent = await InsertAsync(repository, TestCkIds.RtCkContinentTypeId, async () =>
+        {
+            var entity = await repository.CreateTransientRtEntityAsync<RtContinent>();
+            entity.Name = "Paging continent";
+            return entity;
+        }, null);
+
+        var countries = new List<RtEntityId>();
+        var states = new List<RtEntityId>();
+        foreach (var stateCount in new[] { ManyStates, 2, 0 })
+        {
+            var country = await InsertAsync(repository, TestCkIds.RtCkCountryTypeId, async () =>
+            {
+                var entity = await repository.CreateTransientRtEntityAsync<RtCountry>();
+                entity.Name = $"Paging country {countries.Count}";
+                entity.ISOCode = $"P{countries.Count}";
+                return entity;
+            }, continent);
+            countries.Add(country);
+
+            for (var i = 0; i < stateCount; i++)
+            {
+                states.Add(await InsertAsync(repository, TestCkIds.RtCkStateOrProvinceTypeId, async () =>
+                {
+                    var entity = await repository.CreateTransientRtEntityAsync<RtStateOrProvince>();
+                    entity.Name = $"Paging state {states.Count}";
+                    return entity;
+                }, country));
+            }
+        }
+
+        await AssociationRawMongo.SetStateAsync(fixture, states[3], countries[0], SystemCkIds.RtCkParentChildRoleId,
+            (int)RtState.Archived);
+
+        // The association indexes, as the full index update creates them on every tenant (the fixture's reset has none).
+        var systemContext = fixture.GetSystemContext();
+        using (var adminSession = await systemContext.GetAdminSessionAsync())
+        {
+            await systemContext.UpdateIndexesAsync(adminSession);
+        }
+
+        var raw = await AssociationRawMongo.OpenRawAsync(fixture);
+        return new Seed(repository, countries.Append(continent).ToList(), countries[0], states[5], 2,
+            raw.Database.DatabaseNamespace.DatabaseName, raw.CollectionNamespace.FullName);
+    }
+
+    private static async Task<RtEntityId> InsertAsync(ITenantRepository repository, RtCkId<CkTypeId> ckTypeId,
+        Func<Task<RtEntity>> create, RtEntityId? parent)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var entity = await create();
+        entity.RtId = OctoObjectId.GenerateNewId();
+        var id = new RtEntityId(ckTypeId, entity.RtId);
+        var operationResult = new OperationResult();
+        await repository.ApplyChangesAsync(session,
+            new List<IEntityUpdateInfo<RtEntity>> { EntityUpdateInfo<RtEntity>.CreateInsert(entity) },
+            parent == null
+                ? []
+                : [AssociationUpdateInfo.CreateInsert(id, parent.Value, SystemCkIds.RtCkParentChildRoleId)],
+            operationResult);
+        await session.CommitTransactionAsync();
+        Assert.False(operationResult.HasErrors, operationResult.GetMessages());
+        return id;
+    }
+}

@@ -159,6 +159,9 @@ internal static class AssociationRawMongo
         return collection.Database.GetCollection<RtAssociation>(collection.CollectionNamespace.CollectionName);
     }
 
+    /// <summary>The association collection as raw documents (for re-running a recorded pipeline).</summary>
+    internal static Task<IMongoCollection<BsonDocument>> OpenRawAsync(SystemFixture fixture) => OpenAsync(fixture);
+
     /// <summary>Inserts a raw copy of the stored association with the given raw <c>rtState</c>.</summary>
     internal static async Task<MongoWriteException?> TryInsertCopyWithStateAsync(SystemFixture fixture,
         RtEntityId origin, RtEntityId target, RtCkId<CkAssociationRoleId> roleId, int rtState)
