@@ -11,7 +11,6 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 using Meshmakers.Octo.Runtime.Engine.Repositories;
 
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using MongoDB.Bson;
@@ -47,6 +46,8 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     private const int ManyStates = 30;
 
     private static readonly RtCkId<CkAssociationRoleId> UnusedRoleId = new("Test/References");
+
+    private static readonly RtCkId<CkAssociationRoleId> RelatedRoleId = new("System/Related");
 
     private static readonly GraphDirections[] Directions =
         [GraphDirections.Inbound, GraphDirections.Outbound, GraphDirections.Any];
@@ -118,9 +119,11 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
                     foreach (var read in reads)
                     {
                         Assert.True(read["command"].AsBsonDocument.Contains("aggregate"), $"{context}: {read["command"]}");
-                        // Hinted to the parent index and sorted by its keys: the records keep the store order.
-                        Assert.True(read["command"].AsBsonDocument.Contains("hint"), $"{context}: {read["command"]}");
-                        Assert.NotNull(Stage(read, "$sort"));
+                        // No hint and no $sort: the planner reads the records as for the find of the unpaged form,
+                        // so they keep its order; allowDiskUse lets a large $group spill.
+                        Assert.False(read["command"].AsBsonDocument.Contains("hint"), $"{context}: {read["command"]}");
+                        Assert.Null(Stage(read, "$sort"));
+                        Assert.True(read["command"]["allowDiskUse"].ToBoolean(), $"{context}: {read["command"]}");
                         var firstN = Stage(read, "$group")?["items"]["$firstN"].AsBsonDocument;
                         Assert.NotNull(firstN);
                         Assert.All(Limits(firstN["n"]), n => Assert.InRange(n, 1, window));
@@ -141,42 +144,117 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         Assert.Equal(5, loadedBig[seed.BigCountry.RtId.ToString()]);
     }
 
+    /// <summary>
+    ///     Parents with different limits in one aggregate (the outbound read of GraphDirections.Any, where each origin
+    ///     keeps what its inbound records left): every parent gets exactly its own limit of records, and the server
+    ///     returns no parent more than the largest limit; outside and inside a transaction, and with a parent of limit 0
+    ///     (count only).
+    /// </summary>
     [Fact]
-    public async Task APage_InsideATransaction_HasTheSameResult_WithoutHintAndSort()
+    public async Task DifferentLimitsPerParent_EachParentGetsItsOwnLimit()
+    {
+        var seed = await SeedAsync();
+        var typed = await AssociationRawMongo.OpenTypedAsync(fixture);
+        var bigCountry = seed.BigCountry.RtId;
+        var smallCountry = seed.Origins[1].RtId;
+        var countryCkTypeId = seed.BigCountry.CkTypeId;
+        var activeBig = ManyStates - 1;
+
+        foreach (var (limits, expected) in new (Dictionary<OctoObjectId, int> Limits, (int Big, int Small) Expected)[]
+                 {
+                     (new() { [bigCountry] = 7, [smallCountry] = 1 }, (7, 1)),
+                     (new() { [bigCountry] = 4, [smallCountry] = 2 }, (4, 2)),
+                     (new() { [bigCountry] = 1, [smallCountry] = 5 }, (1, 3)),
+                     (new() { [bigCountry] = 0, [smallCountry] = 4 }, (0, 3)),
+                     (new() { [bigCountry] = 40, [smallCountry] = 0 }, (activeBig, 0))
+                 })
+        {
+            var context = string.Join(", ", limits.Select(kvp => $"{kvp.Key}={kvp.Value}"));
+            foreach (var inTransaction in new[] { false, true })
+            {
+                using var session = await seed.Repository.GetSessionAsync();
+                if (inTransaction)
+                {
+                    session.StartTransaction();
+                }
+
+                var pages = await AssociationParentPageReader.ReadAsync(typed, session,
+                    a => a.RtState != RtState.Archived && a.TargetCkTypeId == countryCkTypeId &&
+                         (a.TargetRtId == bigCountry || a.TargetRtId == smallCountry),
+                    RtAssociationParentKey.Target, limits);
+
+                var where = $"{context}, transaction {inTransaction}";
+                Assert.True(expected.Big == pages[bigCountry].Items.Count,
+                    $"{where}: big country returned {pages[bigCountry].Items.Count} records, expected {expected.Big}");
+                Assert.True(expected.Small == pages[smallCountry].Items.Count,
+                    $"{where}: small country returned {pages[smallCountry].Items.Count} records, expected {expected.Small}");
+                Assert.Equal(activeBig, pages[bigCountry].TotalCount);
+                // Two states and the Related record of the continent.
+                Assert.Equal(3, pages[smallCountry].TotalCount);
+                Assert.All(pages[bigCountry].Items, a => Assert.Equal(bigCountry, a.TargetRtId));
+                Assert.All(pages[smallCountry].Items, a => Assert.Equal(smallCountry, a.TargetRtId));
+
+                if (inTransaction)
+                {
+                    await session.AbortTransactionAsync();
+                }
+            }
+        }
+
+        // n is one constant, the largest limit; the smaller limits are cut when the result is read.
+        var stages = AssociationParentPageReader.BuildStages(AssociationParentPageReader.TargetRtIdField,
+            new Dictionary<OctoObjectId, int> { [bigCountry] = 7, [smallCountry] = 1 });
+        Assert.Equal(7, stages.Single(s => s.Contains("$group"))["$group"]["items"]["$firstN"]["n"].ToInt32());
+    }
+
+    /// <summary>
+    ///     Inside a transaction a page has the result of the unpaged form too, for every direction, filter and page; the
+    ///     commands are the same aggregates (no hint, no <c>$sort</c>), one per CK type and direction.
+    /// </summary>
+    [Fact]
+    public async Task APage_InsideATransaction_HasTheSameResult()
     {
         var seed = await SeedAsync();
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
+        var pageCalls = 0;
         var reads = await MongoProfiler.ProfileReadsAsync(config, seed.DatabaseName, async () =>
         {
             using var session = await seed.Repository.GetSessionAsync();
             session.StartTransaction();
             foreach (var direction in Directions)
             {
-                var all = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
-                    Options(direction));
-                var page = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
-                    Options(direction, skip: 2, take: 3));
-                AssertSameResult(seed, all, page, 2, 3, $"{direction} in a transaction");
+                foreach (var (name, filter) in Filters(seed))
+                {
+                    var all = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                        filter(direction, null, null));
+                    foreach (var (skip, take) in Pages)
+                    {
+                        var page = await seed.Repository.GetRtAssociationsAsync(session, seed.Origins,
+                            filter(direction, skip, take));
+                        pageCalls += DirectionCount(direction);
+                        AssertSameResult(seed, all, page, skip, take,
+                            $"{direction}, {name}, skip {skip}, take {take} in a transaction");
+                    }
+                }
             }
 
             await session.CommitTransactionAsync();
         });
 
-        // A refused hint would abort the transaction: the pages inside it carry neither hint nor $sort.
         var pages = reads.Where(r => r["ns"].AsString == seed.AssociationNamespace &&
                                      Stage(r, "$group")?.Contains("items") == true).ToList();
-        Assert.Equal(seed.CkTypeGroups * 4, pages.Count);
+        Assert.Equal(seed.CkTypeGroups * pageCalls, pages.Count);
         Assert.All(pages, r => Assert.False(r["command"].AsBsonDocument.Contains("hint"), r["command"].ToJson()));
         Assert.All(pages, r => Assert.Null(Stage(r, "$sort")));
     }
 
     /// <summary>
-    ///     A tenant without the parent index (its index update never ran): the server refuses the hint, the page is read
-    ///     once more without hint and without <c>$sort</c> - no blocking sort over the records of a large parent - and
-    ///     still has the result of the unpaged form with at most skip + take records per origin.
+    ///     A tenant without the parent index (its index update never ran): the page needs no particular index - it is the
+    ///     same aggregate, read in the planner's order like the unpaged find - and keeps the result of the unpaged form
+    ///     with at most skip + take records per origin.
     /// </summary>
     [Fact]
-    public async Task APage_WithoutTheParentIndex_IsReadWithoutHintAndSort_AndKeepsTheResult()
+    public async Task APage_WithoutTheParentIndex_KeepsTheResult()
     {
         var seed = await SeedAsync();
         var raw = await AssociationRawMongo.OpenRawAsync(fixture);
@@ -188,42 +266,18 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         await raw.Indexes.DropOneAsync(parentIndex["name"].AsString, TestContext.Current.CancellationToken);
         try
         {
-            // The missing index is reported once per process for the tenant collection, not once per request.
-            AssociationParentPageReader.ForgetReportedMissingIndexes();
-            var logs = new CapturingLoggerProvider();
-            var logger = logs.CreateLogger(nameof(AssociationParentPageReader));
-            var typed = await AssociationRawMongo.OpenTypedAsync(fixture);
-            var bigCountry = seed.BigCountry;
-            using (var session = await seed.Repository.GetSessionAsync())
+            foreach (var direction in Directions)
             {
-                for (var i = 0; i < 3; i++)
+                var all = await GetAsync(seed, direction, NoFilter, null, null);
+                var (page, reads) = await ProfileAsync(seed, () => GetAsync(seed, direction, NoFilter, 2, 3));
+
+                AssertSameResult(seed, all, page, 2, 3, $"{direction} without the parent index");
+                Assert.Equal(seed.CkTypeGroups * DirectionCount(direction), reads.Count);
+                foreach (var read in reads)
                 {
-                    var pages = await AssociationParentPageReader.ReadAsync(typed, session,
-                        a => a.TargetCkTypeId == bigCountry.CkTypeId && a.TargetRtId == bigCountry.RtId,
-                        RtAssociationParentKey.Target, new Dictionary<OctoObjectId, int> { [bigCountry.RtId] = 5 },
-                        "pagingtenant", logger);
-                    Assert.Equal(5, pages[bigCountry.RtId].Items.Count);
+                    Assert.All((await LoadedRecordsPerOriginAsync(raw, read)).Values,
+                        count => Assert.InRange(count, 0, 5));
                 }
-            }
-
-            var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
-            Assert.Contains("pagingtenant", warning.Message);
-            Assert.Contains(raw.CollectionNamespace.FullName, warning.Message);
-            Assert.Contains("targetCkTypeId, targetRtId", warning.Message);
-
-            var all = await GetAsync(seed, GraphDirections.Inbound, NoFilter, null, null);
-            var (page, reads) = await ProfileAsync(seed,
-                () => GetAsync(seed, GraphDirections.Inbound, NoFilter, 2, 3));
-
-            AssertSameResult(seed, all, page, 2, 3, "without the parent index");
-            var unhinted = reads.Where(r => !r["command"].AsBsonDocument.Contains("hint")).ToList();
-            Assert.Equal(seed.CkTypeGroups, unhinted.Count);
-            Assert.All(unhinted, r => Assert.Null(Stage(r, "$sort")));
-            Assert.All(unhinted, r => Assert.True(r["command"]["allowDiskUse"].ToBoolean()));
-            foreach (var read in unhinted)
-            {
-                Assert.All((await LoadedRecordsPerOriginAsync(raw, read)).Values,
-                    count => Assert.InRange(count, 0, 5));
             }
         }
         finally
@@ -275,6 +329,7 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     [
         ("no filter", NoFilter),
         ("role", (d, s, t) => Options(d, SystemCkIds.RtCkParentChildRoleId, skip: s, take: t)),
+        ("role related", (d, s, t) => Options(d, RelatedRoleId, skip: s, take: t)),
         ("unused role", (d, s, t) => Options(d, UnusedRoleId, skip: s, take: t)),
         ("related CK type", (d, s, t) => Options(d, relatedCkTypeId: TestCkIds.RtCkStateOrProvinceTypeId, skip: s,
             take: t)),
@@ -346,6 +401,9 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     /// <summary>
     ///     A continent with three countries (30, 2 and 0 states). Origins: the countries (inbound states, outbound the
     ///     continent) and the continent (inbound countries). One state record of the first country is archived.
+    ///     Related records give the origins several outbound records each (countries 6, 3 and 4 states; the continent the
+    ///     second and third country), so the outbound read of GraphDirections.Any meets origins with different limits:
+    ///     what their different numbers of inbound records leave of skip + take (none, some, all).
     /// </summary>
     private async Task<Seed> SeedAsync()
     {
@@ -386,6 +444,14 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         await AssociationRawMongo.SetStateAsync(fixture, states[3], countries[0], SystemCkIds.RtCkParentChildRoleId,
             (int)RtState.Archived);
 
+        var related = new List<(RtEntityId Origin, RtEntityId Target)>();
+        related.AddRange(states.Take(6).Select(s => (countries[0], s)));
+        related.AddRange(states.Skip(30).Take(2).Append(states[6]).Select(s => (countries[1], s)));
+        related.AddRange(states.Skip(7).Take(4).Select(s => (countries[2], s)));
+        related.Add((continent, countries[1]));
+        related.Add((continent, countries[2]));
+        await InsertRelatedAsync(repository, related);
+
         // The association indexes, as the full index update creates them on every tenant (the fixture's reset has none).
         var systemContext = fixture.GetSystemContext();
         using (var adminSession = await systemContext.GetAdminSessionAsync())
@@ -396,6 +462,19 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         var raw = await AssociationRawMongo.OpenRawAsync(fixture);
         return new Seed(repository, countries.Append(continent).ToList(), countries[0], states[5], 2,
             raw.Database.DatabaseNamespace.DatabaseName, raw.CollectionNamespace.FullName);
+    }
+
+    private static async Task InsertRelatedAsync(ITenantRepository repository,
+        IEnumerable<(RtEntityId Origin, RtEntityId Target)> records)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var operationResult = new OperationResult();
+        await repository.ApplyChangesAsync(session, new List<IEntityUpdateInfo<RtEntity>>(),
+            [.. records.Select(r => AssociationUpdateInfo.CreateInsert(r.Origin, r.Target, RelatedRoleId))],
+            operationResult);
+        await session.CommitTransactionAsync();
+        Assert.False(operationResult.HasErrors, operationResult.GetMessages());
     }
 
     private static async Task<RtEntityId> InsertAsync(ITenantRepository repository, RtCkId<CkTypeId> ckTypeId,

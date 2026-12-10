@@ -5,12 +5,10 @@
 - AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
   repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin. The
   data source overrides the engine's new `GetRtAssociationParentPagesAsync` with one aggregate per CK type and direction
-  (`$match` → `$sort` → `$group` with `$firstN` → `$unwind`), hinted to the parent index so the records keep the store
-  order; before, every matching record of every origin was loaded and paged in memory. Same number of commands, items,
+  (`$match` → `$group` with `$firstN` → `$unwind`, no hint and no sort, so the planner keeps the order of the previous
+  find); before, every matching record of every origin was loaded and paged in memory. Same number of commands, items,
   order and totals unchanged. The server still examines every matching record of the origins; only the records it
-  holds and returns are bounded. On a tenant without the parent index (its full index update never ran) the aggregate
-  runs once more without hint and sort; the warning is logged once per process for each tenant collection and index.
-  Needs the engine package with `GetRtAssociationParentPagesAsync` and MongoDB 5.2 or later
+  holds and returns are bounded. Needs the engine package with `GetRtAssociationParentPagesAsync` and MongoDB 5.2 or later
   (`$firstN`). `docs/runtime-query-paging.md` ("Association records of several origins").
 
 - AB#10662 Test: an integration test proves that the count-only form (`Take = 0`) counts on the server: every

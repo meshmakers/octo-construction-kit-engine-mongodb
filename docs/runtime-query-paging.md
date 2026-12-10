@@ -357,29 +357,27 @@ per CK type of the origins and direction:
 - **Count only (`Take = 0`)**: an aggregate with `$match` and `$group` by the parent field (`targetRtId` inbound,
   `originRtId` outbound) and `count: { $sum: 1 }`; it returns one document per origin with records, no record.
 - **A page (`Take > 0`)**: `GetRtAssociationParentPagesAsync` (`AssociationParentPageReader`) runs
-  `$match` → `$sort` by the parent index keys → `$group` by parent with `count: { $sum: 1 }` and
-  `items: { $firstN: { input: "$$ROOT", n } }` → `$unwind` of the items. `n` is `Skip + Take`, for the outbound records of
-  `GraphDirections.Any` per origin what its inbound records left of it (a `$switch` on the group key; an origin with
-  nothing left gets `n: 1` and a `null` input, so it returns its count and no record). The server still examines every
-  matching record of the origins (as the count does); only the records it holds and returns are bounded: at most `n`
-  per origin instead of every matching record, each returned record its own document. `$firstN` needs MongoDB 5.2 or later.
-- **Order**: outside a transaction the aggregate is hinted to the parent index (`targetCkTypeId, targetRtId` or
-  `originCkTypeId, originRtId`, created with the other association indexes by the full index update of every tenant,
-  `CreateRtAssociationIndexesAsync`) and sorted by its keys, so the records of an origin enter `$group` in the order of
-  that index - the store order - without a blocking sort.
-- **Without the index**: the `$sort` is only added together with the hint, so no blocking sort can run over the records
-  of a large origin. When the server refuses the hint (the index is missing because the tenant's index update never
-  ran), the aggregate runs once more without hint and `$sort` and logs a warning naming the tenant, the collection and
-  the index - once per process for each of them, so a busy tenant does not repeat it per request; inside a transaction
-  there is neither
-  (a refused command would abort the transaction). The records then keep the order in which the planner reads them, as
-  the find without sort of the form without `Take` does. Every aggregate sets `allowDiskUse`, so a large `$group` spills
-  to disk instead of failing.
+  `$match` → `$group` by parent with `count: { $sum: 1 }` and `items: { $firstN: { input: "$$ROOT", n } }` → `$unwind`
+  of the items. `n` is one constant, the largest limit of the origins: `Skip + Take`. For the outbound records of
+  `GraphDirections.Any` each origin keeps what its inbound records left of `Skip + Take`; the server returns at most `n`
+  of them and the reader cuts each origin to its own limit (a per-origin `n`, a `$switch` over the origins, did not take
+  effect per group against MongoDB 8.0). An origin with nothing left gets a `null` input, so it returns its count and no
+  record. The server still examines every matching record of the origins (as the count does); only the records it
+  holds and returns are bounded: at most `n` per origin instead of every matching record, each returned record its own
+  document. `$firstN` needs MongoDB 5.2 or later. Every aggregate sets `allowDiskUse`, so a large `$group` spills to disk
+  instead of failing.
+- **Order**: no hint and no `$sort`. The `$match` has the filter of the find of the form without `Take`, so the planner
+  reads the records in the same order as that find, and the records of an origin keep the order the in-memory paging had
+  before: the store order the planner gives, not a defined sort (a stable sort of association pages is not part of
+  this). A hint to the parent index would change it wherever the planner picks another index for the filter, for
+  example the unique index for a filter on the related type or entity. No blocking sort runs, and the page needs no
+  particular index (also on a tenant whose index update never ran).
 - **Every record (`Take` not set)**: one find per CK type and direction, as before.
 
 Tests: `AssociationPagingIntegrationTests` (profiler: the commands, their stages and `n`, the records returned per origin
 counted by running the recorded pipeline again; parity of items, order and totals with the form without `Take` for every
-direction and filter, archived records included; a page inside a transaction; a page without the parent index).
+direction, filter (role, related CK type, related entity, archived records) and page, also inside a transaction and
+without the parent index; origins with several outbound records and different limits per origin in one aggregate).
 
 ## Near filters on the targets of an association navigation
 
