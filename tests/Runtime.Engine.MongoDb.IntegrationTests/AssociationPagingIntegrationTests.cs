@@ -33,7 +33,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///         </item>
 ///         <item>
 ///             A page (take &gt; 0): one aggregate per CK type and direction (as many commands as the form without take
-///             runs finds) that returns at most skip + take records per origin, and items, order and totals of the form
+///             runs reads) that returns at most skip + take records per origin, and items, order and totals of the form
 ///             without take paged in memory - for every direction and every filter (role, related CK type, related
 ///             entity, archived records).
 ///         </item>
@@ -119,7 +119,7 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
                     foreach (var read in reads)
                     {
                         Assert.True(read["command"].AsBsonDocument.Contains("aggregate"), $"{context}: {read["command"]}");
-                        // No hint and no $sort: the planner reads the records as for the find of the unpaged form,
+                        // No hint and no $sort: the planner reads the records as for the read of the form without take,
                         // so they keep its order; allowDiskUse lets a large $group spill.
                         Assert.False(read["command"].AsBsonDocument.Contains("hint"), $"{context}: {read["command"]}");
                         Assert.Null(Stage(read, "$sort"));
@@ -208,10 +208,6 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     }
 
     /// <summary>
-    ///     Inside a transaction a page has the result of the unpaged form too, for every direction, filter and page; the
-    ///     commands are the same aggregates (no hint, no <c>$sort</c>), one per CK type and direction.
-    /// </summary>
-    /// <summary>
     ///     A page whose aggregate returns more documents than the default first batch of a cursor (101): the outbound read
     ///     of GraphDirections.Any for origins with different limits returns up to the largest limit per origin, and the
     ///     first batch takes them all - no getMore - while the read of the unpaged form (as on main) needs at least as
@@ -241,12 +237,21 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         var countryOutbound = reads.Single(r => Stage(r, "$group")?["_id"] == "$originRtId" &&
                                                 HasOrigin(r, seed.BigCountry));
         Assert.True(countryOutbound["nreturned"].ToInt32() > 101, countryOutbound.ToJson());
-        Assert.InRange(reads.Count, 1,
-            unpagedOperations.Count(r => r.GetValue("op", BsonNull.Value) is { } op &&
-                                         (op == "query" || op == "command" || op == "getmore")));
+        // Both sides counted the same way: every query, command and getMore on the association collection.
+        var pageOperations = (await MongoProfiler.ProfileAllAsync(config, seed.DatabaseName,
+                () => GetAsync(seed, GraphDirections.Any, NoFilter, 0, 40)))
+            .Where(r => r.GetValue("ns", BsonNull.Value) == seed.AssociationNamespace)
+            .ToList();
+        Assert.Equal(seed.CkTypeGroups * 2, Commands(pageOperations));
         Assert.Contains(unpagedOperations, r => r.GetValue("op", BsonNull.Value) == "getmore");
+        Assert.True(Commands(pageOperations) < Commands(unpagedOperations),
+            $"page {Commands(pageOperations)} commands, unpaged form {Commands(unpagedOperations)}");
     }
 
+    /// <summary>
+    ///     Inside a transaction a page has the result of the unpaged form too, for every direction, filter and page; the
+    ///     commands are the same aggregates (no hint, no <c>$sort</c>), one per CK type and direction.
+    /// </summary>
     [Fact]
     public async Task APage_InsideATransaction_HasTheSameResult()
     {
@@ -286,7 +291,7 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
 
     /// <summary>
     ///     A tenant without the parent index (its index update never ran): the page needs no particular index - it is the
-    ///     same aggregate, read in the planner's order like the unpaged find - and keeps the result of the unpaged form
+    ///     same aggregate, read in the planner's order like the read of the form without take - and keeps the result of the unpaged form
     ///     with at most skip + take records per origin.
     /// </summary>
     [Fact]
@@ -398,6 +403,11 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
                                           (command.Contains("find") || command.Contains("aggregate"))).ToList();
         return (result, reads);
     }
+
+    // The commands of profiled operations: queries, commands (aggregates) and getMores.
+    private static int Commands(IEnumerable<BsonDocument> operations) =>
+        operations.Count(r => r.GetValue("op", BsonNull.Value) is { } op &&
+                              (op == "query" || op == "command" || op == "getmore"));
 
     private static BsonDocument? Stage(BsonDocument read, string stageName) =>
         read["command"].AsBsonDocument.TryGetValue("pipeline", out var pipeline)

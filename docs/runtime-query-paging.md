@@ -364,7 +364,8 @@ per CK type of the origins and direction:
   effect per group against MongoDB 8.0). An origin with nothing left gets a `null` input, so it returns its count and no
   record (up to `n` documents without a record). The first batch of the cursor takes every document (number of origins
   × `n` + 1), so the aggregate needs no `getMore` below the 16 MB batch limit; the read of the form without `Take`
-  needs one for every 101 records after its first batch, so a page never runs more commands than it. The server still examines every matching record of the origins (as the count does); only the records it
+  needs a `getMore` as soon as it has more than 101 records (its first batch), so a page never runs more commands than
+  it. The server still examines every matching record of the origins (as the count does); only the records it
   holds and returns are bounded: at most `n` per origin instead of every matching record, each returned record its own
   document. `$firstN` needs MongoDB 5.2 or later. Every aggregate sets `allowDiskUse`, so a large `$group` spills to disk
   instead of failing.
