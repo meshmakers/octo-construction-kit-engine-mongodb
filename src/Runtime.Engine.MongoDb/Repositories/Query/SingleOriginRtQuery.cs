@@ -2,6 +2,7 @@ using Meshmakers.Common.Metrics.Context;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
@@ -16,6 +17,8 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.GeoJsonObjectModel;
 
+using Microsoft.Extensions.Logging;
+
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
 internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TEntity> where TEntity : RtEntity, new()
@@ -28,10 +31,12 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     private readonly List<IPipelineStageDefinition> _geospatialFilters;
     private readonly List<IPipelineStageDefinition> _associationStageDefinitions;
     private readonly List<IPipelineStageDefinition> _enrichmentStageDefinitions;
+    private readonly ILogger? _logger;
 
     internal SingleOriginRtQuery(IMetricsContext metricsContext, ICkCacheService ckCacheService, string tenantId,
         CkTypeGraph ckTypeGraph,
-        IMongoDbRepositoryDataSource mongoDbRepositoryDataSource, string language, bool includeDeletedEntities)
+        IMongoDbRepositoryDataSource mongoDbRepositoryDataSource, string language, bool includeDeletedEntities,
+        ILogger? logger = null)
         : base(metricsContext, mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(ckTypeGraph),
             new RtEntityFieldFilterResolver<TEntity>(ckCacheService, tenantId, ckTypeGraph), language)
     {
@@ -43,6 +48,7 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         _geospatialFilters = new List<IPipelineStageDefinition>();
         _associationStageDefinitions = new List<IPipelineStageDefinition>();
         _enrichmentStageDefinitions = new List<IPipelineStageDefinition>();
+        _logger = logger;
     }
 
     private RtDataSecurityQueryFilter? _securityFilter;
@@ -195,6 +201,95 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
                 _geospatialFilters.Add(OctoPipelineStageBuilder.GeoNear<TEntity, GeoJsonCoordinates>(
                     resolvedAttributeName, point, nearGeospatialFilter.MinDistance, nearGeospatialFilter.MaxDistance));
             }
+        }
+
+        RefuseTextSearchWithGeospatialFilter();
+    }
+
+    /// <summary>
+    ///     Runs the text search of the query unless the collection of its CK type is known to have no text index, the
+    ///     one case in which MongoDB refuses it. Without a text index the query keeps its unfiltered result and a warning
+    ///     names tenant and CK type once per process. Indexes that cannot be listed are unknown: the text search runs and
+    ///     the server decides, except in a transaction, where the query keeps its unfiltered result and the warning
+    ///     says that the indexes could not be read. A text search together with a geospatial filter is refused.
+    ///     A text search the server refuses for want of a text index - dropped by another process while this one
+    ///     still had it cached - is answered as without a text index: the cached indexes are forgotten and the read
+    ///     runs once more without the text search. Not in a transaction, which the refusal has already aborted.
+    /// </summary>
+    protected override async Task<TResult> RunWithFallbackAsync<TResult>(IOctoSession octoSession,
+        Func<Task<TResult>> run)
+    {
+        RefuseTextSearchWithGeospatialFilter();
+        await DropTextSearchThatCannotRunAsync(octoSession);
+        try
+        {
+            return await run();
+        }
+        catch (MongoCommandException exception) when (HasTextSearchFilter &&
+                                                       TextSearchIndexCheck.IsMissingTextIndex(exception) &&
+                                                       !IsInTransaction(octoSession))
+        {
+            CollectionIndexCache.Invalidate(GetMongoCollection());
+            DropTextSearchWithoutTextIndex();
+            return await run();
+        }
+    }
+
+    private static bool IsInTransaction(IOctoSession octoSession) =>
+        octoSession is IOctoSessionInternal { IsTransactionActive: true };
+
+    private async Task DropTextSearchThatCannotRunAsync(IOctoSession octoSession)
+    {
+        if (!HasTextSearchFilter)
+        {
+            return;
+        }
+
+        var indexes = await CollectionIndexCache.GetAsync(GetMongoCollection());
+        var textIndexState = TextSearchIndexCheck.GetTextIndexState(indexes);
+        if (textIndexState == TextIndexState.Missing)
+        {
+            DropTextSearchWithoutTextIndex();
+        }
+        else if (textIndexState == TextIndexState.Unknown && IsInTransaction(octoSession))
+        {
+            DropTextSearchWithUnreadableIndexes();
+        }
+    }
+
+    private void DropTextSearchWithUnreadableIndexes()
+    {
+        RemoveTextSearchFilter();
+        var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
+        if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId + UnreadableIndexesWarningSuffix))
+        {
+            _logger?.LogWarning(
+                "Text search ignored: the indexes of the collection of CK type '{CkTypeId}' in tenant '{TenantId}' " +
+                "could not be read inside a transaction, so the query returns its result unfiltered",
+                ckTypeId, _tenantId);
+        }
+    }
+
+    private const string UnreadableIndexesWarningSuffix = "|indexes-unreadable";
+
+    private void DropTextSearchWithoutTextIndex()
+    {
+        RemoveTextSearchFilter();
+        var ckTypeId = _ckTypeGraph.CkTypeId.ToString();
+        if (TextSearchIndexCheck.ShouldWarn(_tenantId, ckTypeId))
+        {
+            _logger?.LogWarning(
+                "Text search ignored: the collection of CK type '{CkTypeId}' in tenant '{TenantId}' has no text index, " +
+                "so the query returns its result unfiltered. Use an attribute search or add a Text index to the CK type",
+                ckTypeId, _tenantId);
+        }
+    }
+
+    private void RefuseTextSearchWithGeospatialFilter()
+    {
+        if (HasTextSearchFilter && _geospatialFilters.Count > 0)
+        {
+            throw TextSearchWithGeospatialFilterException.Create(_ckTypeGraph.CkTypeId.ToString());
         }
     }
 
@@ -793,38 +888,48 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    ///     A geospatial filter or a text search, never both (<see cref="RefuseTextSearchWithGeospatialFilter" />): each
+    ///     must be the first stage. The text search sorts by text score; the caller's sort follows in
+    ///     <see cref="AddPostStagesToPipeline" />.
+    /// </remarks>
     protected override void AddPreStagesToPipelines(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
 
-        base.AddPostStagesToPipeline(pipelineStageDefinitions);
+        base.AddPreStagesToPipelines(pipelineStageDefinitions);
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    ///     The geospatial stages only: they filter (and must come first). <see cref="AddPreStagesToPipelines" />
-    ///     adds the sort as well, which a count does not need; it adds no text-search stage, so neither does this.
-    /// </remarks>
+    /// <remarks>The geospatial stages or the text-search <c>$match</c>: they filter (and must come first).</remarks>
     protected override void AddCountPreStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
+
+        base.AddCountPreStagesToPipeline(pipelineStageDefinitions);
     }
 
     /// <inheritdoc />
     /// <remarks>
-    ///     The geospatial stages only (AB#8896): the sort of <see cref="AddPreStagesToPipelines" /> is repeated by
-    ///     <see cref="AddPostStagesToPipeline" /> after the association stages, and the last sort alone decides the
-    ///     order. Without the first one the page pipeline sorts once, right before <c>$skip</c>/<c>$limit</c>, and
-    ///     never sorts the whole matching set ahead of the association lookups.
+    ///     The geospatial stages or the text-search <c>$match</c>. The sort by text score only without a caller sort:
+    ///     with one, the page sorts once by the caller's keys, right before <c>$skip</c>/<c>$limit</c>.
     /// </remarks>
     protected override void AddPagePreStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {
         _geospatialFilters.ForEach(pipelineStageDefinitions.Add);
+
+        AddTextSearchStages(pipelineStageDefinitions, orderByScore: !HasSortDefinitions);
     }
 
     /// <inheritdoc />
-    /// <remarks>A <c>$geoNear</c> returns the entities nearest first (AB#8960: an unsorted page keeps that order).</remarks>
-    protected override bool PreStagesDefineOrder => _geospatialFilters.Count > 0;
+    /// <remarks>
+    ///     A <c>$geoNear</c> returns the entities nearest first, a text search best match first: an unsorted page keeps
+    ///     that order.
+    /// </remarks>
+    protected override bool PreStagesDefineOrder => _geospatialFilters.Count > 0 || base.PreStagesDefineOrder;
+
+    protected override OctoObjectId? GetRtIdOf(TEntity entity) => entity.RtId;
 
     protected override void AddPostStagesToPipeline(IList<IPipelineStageDefinition> pipelineStageDefinitions)
     {

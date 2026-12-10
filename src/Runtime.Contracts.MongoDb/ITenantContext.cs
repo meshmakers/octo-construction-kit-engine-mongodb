@@ -263,6 +263,26 @@ public interface ITenantContext
     Task DetachChildTenantAsync(IOctoAdminSession adminSession, string tenantId);
 
     /// <summary>
+    ///     Moves the registered tenant <paramref name="tenantId" /> under <paramref name="newParentTenantId" /> (AB#9631):
+    ///     its platform registry row names the new parent, the old parent's registry loses its child row and the new
+    ///     parent's registry gets one, all in one transaction this method owns. The tenant's database is not touched;
+    ///     its data, capabilities and services keep running.
+    /// </summary>
+    /// <remarks>
+    ///     This tenant must administer both parents: each is this tenant itself or one of its registered children (the
+    ///     system tenant administers every registered tenant). The tenant and the new parent are looked up in the
+    ///     platform registry; the rows of the new parent, of its ancestors and of the old parent are confirmed by RtId and
+    ///     version and the tenant's row is written by RtId and version, so a concurrent change of any of them (also a
+    ///     concurrent move that would close a cycle) aborts the move. Duplicate platform rows on either chain refuse it.
+    ///     A commit that does not report its outcome (the driver retries it once) is decided by reading the registry back.
+    /// </remarks>
+    /// <param name="tenantId">The tenant to move.</param>
+    /// <param name="newParentTenantId">The new parent (the system tenant id makes it top-level).</param>
+    /// <param name="dryRun">When true, checks everything and returns the plan without writing.</param>
+    /// <exception cref="TenantMoveException">The move is refused or failed; the code and step say why and where.</exception>
+    Task<TenantMovePlan> MoveChildTenantAsync(string tenantId, string newParentTenantId, bool dryRun);
+
+    /// <summary>
     ///     Empties a child tenant: drops it - including the stream data tables of its archives, the
     ///     entities are gone with the database - and re-creates it under the same database name.
     /// </summary>

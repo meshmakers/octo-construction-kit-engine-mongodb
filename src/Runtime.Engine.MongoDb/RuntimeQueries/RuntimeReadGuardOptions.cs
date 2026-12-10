@@ -11,8 +11,20 @@ public enum RuntimeReadGuardMode
     /// <summary>Nothing is logged or counted.</summary>
     Off,
 
-    /// <summary>One warning per execution and node and one count of the metric; the read is not changed.</summary>
-    Warn
+    /// <summary>
+    ///     One warning per execution and node and one count of the metric; the read is not changed, unless
+    ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
+    ///     caps it (AB#8911).
+    /// </summary>
+    Warn,
+
+    /// <summary>
+    ///     AB#8911: a capped node read (<see cref="RuntimeReadCapPolicy" />) without <c>take</c> and without
+    ///     <see cref="RuntimeReadGuardOptions.DefaultTake" />, or with a <c>take</c> above its limit, is refused with
+    ///     the coded error <c>RUNTIME_READ_UNBOUNDED</c> instead of being capped. Every other read the guard observes
+    ///     (internal reads of the host) is reported as in <see cref="Warn" />, never refused.
+    /// </summary>
+    Enforce
 }
 
 /// <summary>
@@ -25,7 +37,9 @@ public enum RuntimeReadGuardMode
 ///     A read is unbounded when it may return more than <see cref="MaxTake" /> entities: no <c>take</c>, or a
 ///     <c>take</c> above <see cref="MaxTake" /> (<c>int.MaxValue</c> included), unless a key list of at most
 ///     <see cref="MaxTake" /> ids bounds it. The guard never caps or refuses a read: results, paging and errors are the
-///     same in every mode.
+///     same in every mode. AB#8911 adds the cap of the node reads that ask
+///     <see cref="RuntimeReadCapPolicy" /> (<see cref="DefaultTake" />, <see cref="MaxResultTake" />, mode
+///     <see cref="RuntimeReadGuardMode.Enforce" />); both caps are unset by default, so the defaults keep every result.
 /// </remarks>
 public sealed class RuntimeReadGuardOptions
 {
@@ -36,7 +50,8 @@ public sealed class RuntimeReadGuardOptions
     public const int DefaultMaxTake = 1000;
 
     /// <summary>
-    ///     What the guard does: the name of a <see cref="RuntimeReadGuardMode" /> (<c>Off</c> or <c>Warn</c>, case
+    ///     What the guard does: the name of a <see cref="RuntimeReadGuardMode" /> (<c>Off</c>, <c>Warn</c> or
+    ///     <c>Enforce</c>, case
     ///     ignored). Default <c>Warn</c>. Text rather than the enum, so that a wrong value does not fail the binding
     ///     of the whole section: the guard logs it once as a warning and runs as <c>Warn</c>.
     /// </summary>
@@ -46,10 +61,16 @@ public sealed class RuntimeReadGuardOptions
     ///     <see cref="Mode" /> as a <see cref="RuntimeReadGuardMode" />, or false when it names none (empty, unknown, a
     ///     number or a list).
     /// </summary>
-    internal bool TryGetMode(out RuntimeReadGuardMode mode)
+    internal bool TryGetMode(out RuntimeReadGuardMode mode) => TryParseMode(Mode, out mode);
+
+    /// <summary>
+    ///     A mode text as a <see cref="RuntimeReadGuardMode" /> by the rules of <see cref="Mode" />, or false when it
+    ///     names none. Also used for the raw <c>Mode</c> value of a section that cannot be bound.
+    /// </summary>
+    internal static bool TryParseMode(string? value, out RuntimeReadGuardMode mode)
     {
         mode = RuntimeReadGuardMode.Warn;
-        var text = Mode?.Trim();
+        var text = value?.Trim();
         // Only a plain name: Enum.TryParse would also take numbers and comma lists ("Off,Warn").
         if (string.IsNullOrEmpty(text) || !text.All(char.IsLetter))
         {
@@ -67,4 +88,21 @@ public sealed class RuntimeReadGuardOptions
 
     /// <summary>The effective limit.</summary>
     internal int EffectiveMaxTake => MaxTake > 0 ? MaxTake : DefaultMaxTake;
+
+    /// <summary>
+    ///     AB#8911: the take a capped node read without <c>take</c> uses (<see cref="RuntimeReadCapPolicy" />). Unset
+    ///     (default) keeps the complete result; a value below 1 counts as unset and is logged once. Never above the
+    ///     effective maximum: <see cref="MaxResultTake" /> when that is set, else in
+    ///     <see cref="RuntimeReadGuardMode.Enforce" /> <see cref="MaxTake" />; a larger value is logged once as a
+    ///     warning (also at startup) and the reads use the maximum.
+    /// </summary>
+    public int? DefaultTake { get; set; }
+
+    /// <summary>
+    ///     AB#8911: the largest number of entities a capped node read returns. A node <c>take</c> above it is cut to it
+    ///     in <see cref="RuntimeReadGuardMode.Warn" /> and refused in <see cref="RuntimeReadGuardMode.Enforce" />.
+    ///     Unset (default) caps nothing; a value below 1 counts as unset and is logged once. Not
+    ///     <see cref="MaxTake" />: that is the guard's bound of one read and the page size of the paged node reads.
+    /// </summary>
+    public int? MaxResultTake { get; set; }
 }

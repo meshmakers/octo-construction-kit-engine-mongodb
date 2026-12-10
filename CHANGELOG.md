@@ -7,7 +7,47 @@
   `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
   (no effective-take series started within the hour) and nothing while only new series existed. The remark of
   `RuntimeReadGuardMetrics` says the same. Checked with promtool unit tests (only old, only new, both, no series).
-  No code changed.
+  No behaviour changed (only the XML remark of the class).
+- AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
+  (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
+  `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once
+  (warning 41002, also at startup). A section that cannot be bound (e.g. `DefaultTake` `250.5`) no longer degrades to
+  `Warn` when its raw `Mode` is `Enforce`: the guard reads `RuntimeReadGuard:Mode` and `:MaxTake` from the host's
+  `IConfiguration` (new optional constructor parameter) and refuses node reads without take or above the raw `MaxTake`
+  (at most 1000, else 1000), error 41002 once; `Off`/`Warn` are unchanged. Every cap decision reads the options once.
+  Capped reads outside an execution log 41003 and count `mode=capped` at most once per tenant, CK type and hour. New
+  overload `RuntimeReadCapPolicy.Create(options, logger, meterFactory, rawSetting)`. No CK model change.
+
+- AB#9631 New: `ITenantContext.MoveChildTenantAsync(tenantId, newParentTenantId, dryRun)` moves a registered tenant under
+  another parent, keeping its database untouched: the platform registry row names the new parent, the old parent's
+  child row goes and the new parent gets one, in one transaction the method owns. The calling tenant must administer
+  both parents (itself or a registered child; the system tenant administers all). Refusals and failures throw
+  `TenantMoveException` with a stable code (`TenantMoveErrorCodes`) and the step; nothing is written, except that
+  after `TenantMoveOutcomeUnknown` the commit may have applied (check the registry before retrying). The rows of the
+  new parent, its ancestors and the old parent are confirmed by RtId and version and the tenant's row is written by RtId
+  and version, so a parent detached or re-created during the move (race carried over from AB#9630) and a concurrent move
+  that would close a cycle abort it; duplicate platform rows on either chain refuse it; a tenant or parent whose database another instance owns
+  refuses it (AB#8672); a commit that throws is decided by reading the
+  registry back (moved / not moved / outcome unknown). The result lists the registry writes, the former ancestors and
+  the tenants that move with it. No CK model change.
+
+- AB#8911 New: read cap of pipeline node reads (Feature AB#8793, part 2 of AB#9824). The runtime read guard section
+  `RuntimeReadGuard` gets mode `Enforce` and the options `DefaultTake` and `MaxResultTake` (both unset by default, so
+  nothing changes); `AddRuntimeReadGuard` registers `RuntimeReadCapPolicy`, which a host asks before a node read with a
+  node-configured take: without take it uses `DefaultTake`, above `MaxResultTake` it cuts the take in `Warn` and refuses
+  in `Enforce` (also without take and without `DefaultTake`, and above `MaxTake` when `MaxResultTake` is unset). Capped
+  reads log event 41003 once per execution and node and count `octo.engine.runtime_read.unbounded` with
+  `mode=capped`; refusals log event 41004 and count with `mode=enforce`. A cap below 1 is unset and logged (41002). The
+  guard's own reads (internal reads of the host) stay warn-only in `Enforce`. Docs: `docs/runtime-read-guard.md`
+  ("Read cap of node reads"). Tests: `RuntimeReadCapPolicyTests`.
+
+- AB#9630 Fix: a restore over an existing child tenant keeps the tenant's parent. `RestoreTenantAsync` reads the
+  parent from the tenant's platform registry row before the drop and attaches the restored database under that parent
+  (platform row and the parent's own child row in one transaction) instead of under the system tenant. A platform row
+  naming a parent that is not registered refuses the restore before anything is dropped; a failure after the drop
+  (mongorestore, re-claim, attach) writes no registry row and its error names the parent (a new restore or an attach
+  would make the tenant a system child). Top-level tenants and restores into a new tenant id are
+  unchanged (system tenant). No CK model change.
 - AB#10703 Test: the engine-mongodb integration suite runs faster again, with the same reset isolation. After a
   snapshot restore `SystemTenantSnapshot` verifies only the collections it wrote (the collection set, and the
   type-exact checksum and the index specs of every collection it re-created, refilled or changed an index of); the
@@ -43,6 +83,33 @@
   engine's `DataPermissionAudit`, so their log form (`AuditEvent.LogMessage`) and the counter
   `octo.datapermissions.audit.violations` (tag `client_id`, formerly `subject`) name the client, never the `sub`. The
   audit trail keeps the subject. Needs the engine package of AB#10636.
+- AB#8914 Fix (behaviour change): a runtime-entity query by CK type (`GetRtEntitiesByTypeAsync`,
+  `CountRtEntitiesByTypeAsync`, the graph queries by type and by id, GraphQL `runtime` type queries) filters by its text
+  search when the collection of the type has a Text index. Before, `SingleOriginRtQuery` replaced the text-search stages
+  by a second caller sort, so the text search was silently ignored: every entity of the type came back and the total
+  count was the count of all of them. Now only matching entities are returned, best match first (sorted by text score)
+  unless the caller sorts, and the total count, the count-only form and every page agree; field filters, attribute
+  search and a caller sort apply on top. Results and counts of such queries change: today only `System.Ai/KnowledgePage`
+  (MCP `knowledge_search`) and the `Octo.Sdk.Demo` customer declare a Text index; the check is per collection, so
+  every CK type stored in the collection root of such a type filters too. A CK type without a Text index keeps
+  the unfiltered result it returned before (MongoDB refuses a text search without one), and the repository logs one
+  warning per tenant and CK type and process ("Text search ignored ... has no text index"). The same answer comes
+  outside a transaction when the server refuses the text search because another process dropped the text index while
+  this one still had it cached: the cached indexes are forgotten and the read runs once more without the text search.
+  Indexes that cannot be listed count as unknown, not as missing: the text search runs and the server decides (a refusal
+  for want of a text index is answered as above); only inside a transaction, where no read can be repeated, the query
+  keeps its unfiltered result with the warning "Text search ignored: the indexes ... could not be read". GraphQL treats a
+  `searchFilter` without `type` as a text search, so callers that mean an attribute search should send
+  `ATTRIBUTE_FILTER`. A text search together with a near (geospatial) filter is refused with
+  `TextSearchWithGeospatialFilterException` (code `RT_TEXT_SEARCH_WITH_GEOSPATIAL_FILTER`): MongoDB runs each only as the
+  first stage. A page read with navigation enrichment keeps the order of the page (text score, distance). Apart from
+  the blank term below, the multiple-origin association and deep-graph queries are unchanged. **Behaviour change for
+  every query with a text search:** a blank search term (empty or whitespace only, as a list view sends after its
+  search box was cleared) is no text search in the runtime queries by CK type, the multiple-origin association
+  queries, the deep-graph queries and the CK model queries: they return their unfiltered result, as without a term
+  (the queries by CK type also next to a near filter). Before, a blank term became a `$text` search for an empty
+  string wherever a query sent its text stage: no entity (or a total of 0) on a collection with a text index, a
+  server error on one without. Integration tests `RtTypeQueryTextSearchTests`, `TextSearchIndexCheckTests`.
 - AB#10648 Fix: a tenant restore no longer refuses every genuine dump of a tenant that platform-services set up.
   The restore check of service-managed models compared the compiler-stamped `minEngineVersion` exactly: the catalog
   publishes System.UI-2.12.0 and System.Files-1.1.0 with the 3.5.1 of their first publish, platform-services embeds

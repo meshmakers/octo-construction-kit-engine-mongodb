@@ -103,6 +103,53 @@ follows it) and find out whose database it is. If it does belong to a tenant of 
 is an operator task on the database (restore the platform row and the marker) that this API does not offer yet.
 Tests: `TenantChildRegistryCheckTests`.
 
+**A restore keeps the tenant's position in the tree (AB#9630).** A restore over an existing tenant
+(`TenantBackupService.RestoreTenantAsync` with `dropExistingTenant`, the path of octo-cli `Restore`, Refinery Studio's
+settings and child-tenant restore, MCP and the bot's `RestoreRepositoryJob`) reads the tenant's parent from its
+**platform** row before anything is dropped - never from the archive or the caller. After mongorestore the system
+tenant attaches the database under that parent (`TenantContext.AttachRestoredChildTenantAsync`): the platform row names
+the parent again and the parent's own registry gets the row `{tenant id, database}` back, both in one transaction. A
+platform row without a parent id or naming the system tenant stays top-level. A platform row naming a parent that is
+not registered refuses the restore before the drop (the error names the parent; nothing is changed). When the attach
+under the parent fails after mongorestore, the transaction is not committed: no registry row of the tenant is left,
+the error names the parent, and the restored database stays unattached. Every failure after the drop (mongorestore,
+the re-claim of the target, the attach) leaves no registry row of the tenant, so its error names the parent the tenant
+had (`TenantBackupService.NameTheLostParent`) and the log names it before the drop. Neither a new restore nor an
+attach puts the tenant back under that parent: both go by the registry, which no longer names it, so both make it a
+system child (only the system tenant attaches, AB#10583); move it back under the parent with
+`MoveChildTenantAsync` (octo-cli `MoveTenant`, AB#9631, below). A restore into a tenant
+id that does not exist yet is attached under the system tenant, the context every restore runs in. A restore without
+attach (`attachTenant: false`) drops the tenant and leaves the database unattached, so an attach afterwards makes it a
+system child (only the system tenant attaches, AB#10583). Tests: `RestoreKeepsParentTests`.
+
+**A tenant moves under another parent in one transaction (AB#9631).** `ITenantContext.MoveChildTenantAsync(tenantId,
+newParentTenantId, dryRun)` (REST `POST {tenantId}/v1/tenants/move`, octo-cli `MoveTenant`) re-parents a registered
+tenant and, with it, all its descendants. It owns its session and transaction: one read of the platform registry, the
+checks, then the writes - the platform rows of the new parent, of every ancestor of the new parent and of the old
+parent are confirmed by RtId and version (a version-checked replace with itself; MongoDB detects only write-write
+conflicts, so a row the move merely read would not be protected), the tenant's platform row is replaced by RtId and version with the new `ParentTenantId` (the system
+tenant id for a top-level tenant, as attach writes it), the old parent's row `{tenant id, database}` is deleted from
+the old parent's registry and the row is inserted into the new parent's registry (no `ParentTenantId`, as create writes
+it). The tenant's own database is not touched. The calling tenant must administer both parents: each is the calling
+tenant itself or one of its registered children (`IsChildTenantExistingAsync`); the system tenant administers every
+registered tenant. Outside the system tenant a tenant or parent that does not exist and one outside the caller's reach
+get the same refusal (`TenantManagementRequired`, AB#4763). Refusals and failures throw `TenantMoveException` with a
+code (`TenantMoveErrorCodes`) and the step (`TenantMoveSteps`); nothing is written. A parent detached, deleted or
+re-created under the same id between the read and the writes - the race of AB#9630 - makes the confirm fail with a
+version conflict, not-found or a write conflict of the transaction (`TenantMoveConcurrentChange`). Two concurrent
+moves that would together close a cycle (T under N while an ancestor of N moves under a descendant of T) always share a
+written row - the first confirms the ancestor the second re-parents - so one of them aborts. Duplicate platform rows of
+a tenant on either chain refuse the move (`TenantMoveFailed`, step `check`), before the already-child and cycle
+checks. A tenant, old parent or new parent whose database another instance owns refuses it too
+(`TenantMoveOwnedByAnotherInstance`, AB#8672): the move never writes a child row into such a database. A commit that throws is decided by reading
+the registry back: the platform row naming the new parent and the new parent holding the child row means moved, the old
+parent still named means not moved (`TenantMoveFailed`, step `commit`) unless the commit error says its result is
+unknown (the server may still apply it), anything else is `TenantMoveOutcomeUnknown`. The result names the registry writes, the former ancestors (ancestors before and not after
+the move, without the system tenant) and the moved tenants; the asset repository adds the identity providers and
+mirrored clients that name a former ancestor (report only). Scratch tenants are refused by the asset repository, which
+holds their records. Test seams: `BeforeMoveWriteForTests`, `CommitMoveForTests`. Tests: `MoveTenantTests`,
+`MoveTenantOwnershipGuardTests`.
+
 ## Resolving a tenant without the registry — the two runtime seams
 
 A process normally answers "where does tenant X live and how do I open it" from the installation:

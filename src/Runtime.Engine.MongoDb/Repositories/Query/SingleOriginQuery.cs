@@ -63,11 +63,38 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             "CreateIdInFilter must be overridden when enrichment stages are used with $facet optimization.");
     }
 
+    /// <summary>The rtId of <paramref name="entity" />, or null for a query whose entities have none.</summary>
+    protected virtual OctoObjectId? GetRtIdOf(TEntity entity) => null;
+
+    /// <summary>
+    ///     <paramref name="entities" /> in the order of <paramref name="orderedRtIds" />. A read by id cannot repeat an
+    ///     order the page got from its pre-stages (text score, distance), so the enrichment restores it. Unchanged when
+    ///     the entities have no rtId.
+    /// </summary>
+    private List<TEntity> InOrderOf(IReadOnlyList<OctoObjectId> orderedRtIds, List<TEntity> entities)
+    {
+        var positionByRtId = new Dictionary<OctoObjectId, int>();
+        for (var position = 0; position < orderedRtIds.Count; position++)
+        {
+            positionByRtId.TryAdd(orderedRtIds[position], position);
+        }
+
+        if (entities.Any(entity => GetRtIdOf(entity) is not { } rtId || !positionByRtId.ContainsKey(rtId)))
+        {
+            return entities;
+        }
+
+        return entities.OrderBy(entity => positionByRtId[GetRtIdOf(entity)!.Value]).ToList();
+    }
+
     /// <summary>
     /// Collects all matching entity IDs by running the base pipeline (match + existence check + sort)
     /// with a projection to _id only. Used to populate the query result cache.
     /// </summary>
-    internal async Task<List<OctoObjectId>> CollectMatchingEntityIds(IOctoSession octoSession)
+    internal Task<List<OctoObjectId>> CollectMatchingEntityIds(IOctoSession octoSession) =>
+        RunWithFallbackAsync(octoSession, () => CollectMatchingEntityIdsCoreAsync(octoSession));
+
+    private async Task<List<OctoObjectId>> CollectMatchingEntityIdsCoreAsync(IOctoSession octoSession)
     {
         using var meter = _metricsContext.CreateRuntimeMeter();
         var pipelineStageDefinitions = new List<IPipelineStageDefinition>();
@@ -132,7 +159,10 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
     ///     (AB#8895). The count equals <see cref="ResultSet{TEntity}.TotalCount" /> of <see cref="ExecuteQuery" />
     ///     for the same query; skip and take do not apply (the total count ignores paging).
     /// </summary>
-    internal async Task<long> ExecuteCount(IOctoSession octoSession)
+    internal Task<long> ExecuteCount(IOctoSession octoSession) =>
+        RunWithFallbackAsync(octoSession, () => ExecuteCountCoreAsync(octoSession));
+
+    private async Task<long> ExecuteCountCoreAsync(IOctoSession octoSession)
     {
         using var meter = _metricsContext.CreateRuntimeMeter();
         var stages = CreateCountPipelineStageDefinitions();
@@ -181,7 +211,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
         meter.SetCheckpoint("enrichment for ids pipeline created");
 
         var pipeline = PipelineDefinition<TEntity, TEntity>.Create(pipelineStages);
-        var result = await AggregateToListAsync(octoSession, "enrichment", pipeline);
+        var result = InOrderOf(entityIds, await AggregateToListAsync(octoSession, "enrichment", pipeline));
 
         meter.SetCheckpoint("enrichment for ids executed");
 
@@ -365,7 +395,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
 
         if (includeTotalCount)
         {
-            var total = await ExecuteCount(octoSession);
+            var total = await ExecuteCountCoreAsync(octoSession);
             return (total >= SortIndexHint.MinMatches ? hint : null, total);
         }
 
@@ -450,8 +480,19 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
     ///     Paged queries only: when false no count runs, and <see cref="ResultSet{TEntity}.TotalCount" /> is a lower
     ///     bound, not a count - <paramref name="skip" /> plus the number of returned entities, or 0 for an empty page.
     /// </param>
-    public async Task<ResultSet<TEntity>> ExecuteQuery(IOctoSession octoSession, int? skip = null, int? take = null,
-        bool includeTotalCount = true)
+    public Task<ResultSet<TEntity>> ExecuteQuery(IOctoSession octoSession, int? skip = null, int? take = null,
+        bool includeTotalCount = true) =>
+        RunWithFallbackAsync(octoSession,
+            () => ExecuteQueryCoreAsync(octoSession, skip, take, includeTotalCount));
+
+    /// <summary>
+    ///     Runs <paramref name="run" />; a query type that can answer a refused read in another way runs it once more.
+    /// </summary>
+    protected virtual Task<TResult> RunWithFallbackAsync<TResult>(IOctoSession octoSession,
+        Func<Task<TResult>> run) => run();
+
+    private async Task<ResultSet<TEntity>> ExecuteQueryCoreAsync(IOctoSession octoSession, int? skip, int? take,
+        bool includeTotalCount)
     {
         using var meter = _metricsContext.CreateRuntimeMeter();
         var enrichmentStages = GetEnrichmentStageDefinitions();
@@ -515,8 +556,9 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             enrichmentPipelineStages.AddRange(CreatePageSortStageDefinitions(idTiebreak));
             enrichmentPipelineStages.AddRange(enrichmentStages);
 
-            pageEntities = await AggregateToListAsync(octoSession, "enrichment",
-                PipelineDefinition<TEntity, TEntity>.Create(enrichmentPipelineStages));
+            var pageRtIds = pageEntities.Select(GetRtIdOf).OfType<OctoObjectId>().ToList();
+            pageEntities = InOrderOf(pageRtIds, await AggregateToListAsync(octoSession, "enrichment",
+                PipelineDefinition<TEntity, TEntity>.Create(enrichmentPipelineStages)));
             Observe<TEntity>("enrichment", enrichmentPipelineStages, pageEntities.Count);
 
             meter.SetCheckpoint("enrichment executed");
@@ -526,7 +568,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
         if (includeTotalCount)
         {
             // The hint decision may have counted already (AB#9138); the count is not repeated.
-            totalCount = exactTotal ?? await ExecuteCount(octoSession);
+            totalCount = exactTotal ?? await ExecuteCountCoreAsync(octoSession);
         }
         else
         {

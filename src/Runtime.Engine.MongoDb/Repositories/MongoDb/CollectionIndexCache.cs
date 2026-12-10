@@ -63,6 +63,16 @@ internal static class CollectionIndexCache
         return indexes;
     }
 
+    /// <summary>
+    ///     Remembers that the indexes of <paramref name="collection" /> could not be listed, as a failed
+    ///     <c>listIndexes</c> does, for <see cref="FailureTtl" /> (tests).
+    /// </summary>
+    internal static void RememberFailure<TDocument>(IMongoCollection<TDocument> collection)
+    {
+        var key = Key(collection);
+        Cache[key] = (null, Stopwatch.GetTimestamp(), Versions.GetValueOrDefault(key));
+    }
+
     /// <summary>Forgets the indexes of a collection whose indexes this process just changed.</summary>
     internal static void Invalidate<TDocument>(IMongoCollection<TDocument> collection)
     {
