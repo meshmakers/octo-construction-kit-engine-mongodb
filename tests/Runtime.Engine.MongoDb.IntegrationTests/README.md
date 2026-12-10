@@ -43,8 +43,9 @@ suite in about 6 minutes.
   run without a limit; the other three stress tests tripped the breaker and passed every time. A skip proves nothing and
   fails nothing; the nightly Linux run (`octo-construction-kit-engine-mongodb-Performance`) tripped the breaker in all four
   tests (runs 79174, 71153, 70255). Later both archive tests skipped locally on a cold JVM or a loaded machine and in the
-  Performance run 164461, because their writers did not overlap by chance any more. Since then they no longer rely on
-  chance: see *Stress tests* below.
+  Performance run 164461, because their writers did not overlap by chance any more, and again in the Performance run
+  166277 with every writer released together. Since then the breaker limit lies below one shard request, so every
+  request trips it: see *Stress tests* below.
 - **One container per CrateDB fixture.** Each CrateDB fixture belongs to exactly one xUnit collection, so it starts one
   container, and the tests that share it run one after the other. At most three CrateDB containers exist at once (two
   without the stress tests).
@@ -239,7 +240,7 @@ Tests that put a component under real load for minutes carry `[Trait("Category",
 
 | Test | Proves | Fast coverage in the CI |
 |---|---|---|
-| `ArchiveWriteUnderMemoryPressureIntegrationTests` | guarded and unguarded archive writes store what they report or throw `StreamDataWriteIncompleteException` | `MissingRowRetryTests`, `ConflictOutcomeTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (a `CHECK` constraint makes CrateDB drop rows without an error, < 1 s) |
+| `ArchiveWriteUnderMemoryPressureIntegrationTests`, `LoneArchiveWriteBreakerIntegrationTests` | guarded and unguarded archive writes store what they report or throw `StreamDataWriteIncompleteException` after one retry; one writer alone trips the breaker, and its write stores every row once the limit is reset | `MissingRowRetryTests`, `ConflictOutcomeTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (a `CHECK` constraint makes CrateDB drop rows without an error, < 1 s) |
 | `RollupUnderMemoryPressureIntegrationTests` | forward aggregation and recompute write every row or fail loudly; a failed recompute keeps the previous generation | `RollupSourceGenerationReadTests`, `CrateDbArchiveRecomputeExecutorTests` (unit), `StreamDataWriteLoss/RollupShortfallIntegrationTests` (a wrapped client deletes rows after the statement, < 1 s each) |
 
 Decision (Reimar, 2026-11-09): stress tests do not belong in the integration suite. They took a local full run from about
@@ -258,10 +259,19 @@ tripped the breaker, half the stress budget has passed or CrateDB's heap is abov
 only then does it skip. Every round checks every writer as before. `StressRoundsTests` (no container, in the CI) pins the
 release and the rounds.
 
-The query breaker limits sit below one request, measured in the CrateDB log (2026-12-08): a guarded upsert request is
-accounted at about 170 MB against 128 MB, an unguarded one at about 9 MB against 8 MiB. The unguarded limit used to be
-25.5 MB (5 % of the former 512 MiB heap); with the 1 GiB heap it never tripped, not even in 15 rounds with every writer
-released together, and the rounds filled CrateDB's heap until its JVM stopped with `OutOfMemoryError`. A CrateDB that runs
+Releasing the writers together was not enough: the Performance run 166277 on the CI agent pool tripped nothing in 8
+rounds at the former limits (128 MB guarded, 8 MiB unguarded), while the same rounds tripped on every local run. CrateDB
+6.4.6 accounts every shard request of an insert against the query breaker while the request runs (`TransportShardAction`,
+"upsert request"); one shard request of these writes (about 400 rows of about 2 KB) stays below those limits, so the
+breaker tripped only while several requests ran at once, which a fast agent avoids. Both archive tests therefore set
+256 KiB (`ArchiveStressData.BreakerLimitBelowOneShardRequest`), about a quarter of one shard request: every request trips
+on its own, whatever the timing (a round trips 192 times guarded and 96 times unguarded: every shard request of every
+statement, and of its retry). CrateDB answers such an insert without an error, so every write of a round must end in
+`StreamDataWriteIncompleteException` after the client's one retry; a write that reports success with rows missing, or
+any other error, fails the test. `LoneArchiveWriteBreakerIntegrationTests` pins the premise with the write of one
+writer and no other (it fails at 8 MiB), and that the same write stores every row once the limit is reset. With the
+former 25.5 MB unguarded limit the rounds once filled CrateDB's heap until its JVM stopped with `OutOfMemoryError`. A
+CrateDB that runs
 out of heap fails the test with that reason (`CrateMemoryPressureFixture.FailNamingHeapExhaustionAsync`) instead of a
 refused connection; it is not the loud failure the test looks for. The stress CrateDB sets its heap (1 GiB) and memory
 limit (3 GiB) itself (`CrateMemoryPressureFixture.HeapSize`, `MemoryLimitBytes`).

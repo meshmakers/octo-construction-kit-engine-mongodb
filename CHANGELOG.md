@@ -58,8 +58,14 @@
   13 to 21 s). Each test now runs an uncounted warm-up round at the default limits, builds every writer's data points
   before a round starts, releases all writers together, and repeats rounds (at least three) until the breaker tripped or
   half the stress budget has passed or CrateDB's heap is above 75 %; only then does it skip. What a round checks is
-  unchanged. The unguarded query breaker limit is now 8 MiB, below one unguarded request (about 9 MB in the CrateDB
-  log): at 25.5 MB it never tripped with the 1 GiB heap, and the extra rounds then ran CrateDB out of heap. A CrateDB
+  unchanged. That still left the trip to timing: Performance run 166277 on the CI agent pool tripped nothing in 8 rounds
+  at 128 MB guarded and 8 MiB unguarded. CrateDB accounts each shard request of an insert against the query breaker on
+  its own, and one request of these writes is below 1 MB, so a trip needed several requests at once. Both tests now set
+  256 KiB, below one shard request, so every request trips whatever the timing and every write of a round must fail
+  with `StreamDataWriteIncompleteException` after the client's one retry (a write that reports success with rows
+  missing, or any other error, fails the test). `LoneArchiveWriteBreakerIntegrationTests` pins this with one writer
+  alone and checks that the same write stores every row once the limit is reset. With the former 25.5 MB unguarded
+  limit the extra rounds once ran CrateDB out of heap. A CrateDB
   that runs out of heap now fails the test naming that reason instead of a refused connection. The rollup stress tests
   seed their source inside the guarded block, so a seed that runs out of the budget leaves no tables behind. Test and
   docs change only.

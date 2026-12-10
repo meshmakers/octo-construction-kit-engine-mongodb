@@ -3,7 +3,6 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Engine.CrateDb;
 using Meshmakers.Octo.Runtime.Engine.CrateDb.Client;
-using Meshmakers.Octo.Runtime.Engine.CrateDb.Dtos;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StagingCopy;
 using Xunit;
 
@@ -18,10 +17,12 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 /// </summary>
 /// <remarks>
 ///     Each round runs <see cref="Writers" /> parallel writers with <see cref="RowsPerWriter" /> rows each (three
-///     multi-row statements per writer), every writer into an archive of its own. A single statement stays far below the
-///     breaker limit; the breaker trips only when the writers' statements overlap. So every writer builds its data points
-///     before the round starts, all writers are released together (<see cref="StressRounds.ReleaseTogetherAsync" />),
-///     and an uncounted warm-up round at the default limits opens the connections and warms both JVM and client first.
+///     multi-row statements per writer), every writer into an archive of its own. The query breaker limit
+///     (<see cref="ArchiveStressData.BreakerLimitBelowOneShardRequest" />) lies below one shard request, so every
+///     request trips on its own and every write must end in <see cref="StreamDataWriteIncompleteException" /> after the
+///     client's one retry, whatever the timing. Every writer builds its data points before the round starts, all writers
+///     are released together (<see cref="StressRounds.ReleaseTogetherAsync" />), and an uncounted warm-up round at the
+///     default limits opens the connections and warms both JVM and client first.
 ///     A test runs at least <see cref="MinimumRounds" /> rounds and goes on until a round tripped the breaker,
 ///     <see cref="RoundWindow" /> has passed or CrateDB's heap is too full for another round
 ///     (<see cref="CrateMemoryPressureFixture.HeapShareForAnotherRound" />). The verdict per writer reads the table after
@@ -38,7 +39,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWrit
 public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixture fixture)
 {
     private const int Writers = 8;
-    private const int RowsPerWriter = 2500;
+    private const int RowsPerWriter = ArchiveStressData.RowsPerWriter;
     private const int MinimumRounds = 3;
 
     /// <summary>
@@ -47,52 +48,14 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
     /// </summary>
     private static readonly TimeSpan RoundWindow = StressTestBudget.Default / 2;
 
-    private static readonly RtCkId<CkTypeId> Type = new("Test", new CkTypeId("Meter"));
-    private static readonly DateTime Origin = new(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
-
-    private static readonly ArchiveConflictKey[] Precedence =
-    [
-        new(ArchiveConflictKey.OriginKey, ConflictKeyOrder.HigherWins),
-        new("dataquality", ConflictKeyOrder.LowerWins)
-    ];
-
-    private static readonly ArchiveColumnDdl[] Columns =
-    [
-        new("Value", new CrateColumnType.Primitive("DOUBLE PRECISION"), false, false),
-        new("DataQuality", new CrateColumnType.Primitive("INTEGER"), false, false),
-        new("Note", new CrateColumnType.Primitive("TEXT"), false, false)
-    ];
-
-    private static readonly string[] UserColumns = ["value", "dataquality", "note"];
-
-    // A long text per row makes each shard request large enough for the breaker.
-    private static readonly string Note = new('x', 2000);
-
     private sealed record Outcome(int Writer, Exception? Error, IReadOnlyList<SkippedArchiveRow> Skipped);
-
-    /// <summary>
-    ///     Absolute query breaker limit of the guarded write, equivalent to 25% of the original 512 MiB heap. One guarded
-    ///     upsert request (with RETURNING) is accounted at about 170 MB (CrateDB log 2026-12-08), so the writes trip it.
-    ///     Keeping the limit independent of the heap size preserves the pressure while giving normal queries headroom.
-    /// </summary>
-    private const string GuardedBreakerLimit = "128mb";
-
-    /// <summary>
-    ///     Absolute query breaker limit of the unguarded write: 8 MiB, below one request. One unguarded upsert request of
-    ///     this test is accounted at about 9 MB against the query breaker (CrateDB log 2026-12-08: 8.9 and 9.0 MB). At
-    ///     the former 25.5 MB (5% of the original 512 MiB heap) no request ever tripped once the stress heap was 1 GiB:
-    ///     15 rounds with all writers released together, 0 trips. Below one request the trip does not depend on how the
-    ///     writers overlap, so the loud-failure path is exercised on every machine: 3 rounds, 167 trips, 23 of 24 writes
-    ///     failed loudly.
-    /// </summary>
-    private const string UnguardedBreakerLimit = "8388608";
 
     [Fact]
     public Task GuardedWrites_StoreWhatTheyReport_OrFailLoudly()
         => StressTestBudget.RunAsync("Guarded archive write stress", ct => fixture.FailNamingHeapExhaustionAsync(async () =>
         {
             await WarmUpAsync(guarded: true, ct);
-            await fixture.SetQueryBreakerLimitAsync(GuardedBreakerLimit, ct);
+            await fixture.SetQueryBreakerLimitAsync(ArchiveStressData.BreakerLimitBelowOneShardRequest, ct);
             try
             {
                 await GuardedWritesAsync(ct);
@@ -108,7 +71,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         => StressTestBudget.RunAsync("Unguarded archive write stress", ct => fixture.FailNamingHeapExhaustionAsync(async () =>
         {
             await WarmUpAsync(guarded: false, ct);
-            await fixture.SetQueryBreakerLimitAsync(UnguardedBreakerLimit, ct);
+            await fixture.SetQueryBreakerLimitAsync(ArchiveStressData.BreakerLimitBelowOneShardRequest, ct);
             try
             {
                 await UnguardedWritesAsync(ct);
@@ -134,11 +97,11 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                     .Select(_ => TenantSchema.QualifiedArchiveTable(tenant, OctoObjectId.GenerateNewId().ToString())).ToArray();
                 foreach (var table in tables)
                 {
-                    await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateWindowedTable(table, Columns, 2, 0), roundToken);
+                    await fixture.SqlAsync(ArchiveStressData.CreateTableDdl(table, guarded: true), roundToken);
                 }
 
                 // First write: every key is new, so every row must be stored — the guard has nothing to decide.
-                var first = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: true, roundToken);
+                var first = await WriteInParallelAsync(tables, (w, i) => new ArchiveStressData.Row(i, i, 2), tenant, guarded: true, roundToken);
                 foreach (var outcome in first)
                 {
                     if (outcome.Error is not null)
@@ -162,7 +125,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
 
                 // Second write: even rows bring a better quality (1, they win), odd rows a worse one (3, they lose).
                 var second = await WriteInParallelAsync(tables,
-                    (w, i) => Window(i, value: -1 - i, quality: i % 2 == 0 ? 1 : 3), tenant, guarded: true, roundToken);
+                    (w, i) => new ArchiveStressData.Row(i, -1 - i, i % 2 == 0 ? 1 : 3), tenant, guarded: true, roundToken);
                 foreach (var outcome in second)
                 {
                     if (outcome.Error is not null)
@@ -179,7 +142,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                     var skipped = outcome.Skipped.Select(s => s.Index).ToHashSet();
                     var rows = await fixture.QueryAsync($"SELECT \"window_start\", \"value\" FROM {tables[outcome.Writer]}", roundToken);
                     var valueByRow = rows.ToDictionary(
-                        r => (int)(((DateTime)r["window_start"]!).ToUniversalTime() - Origin).TotalMinutes / 15,
+                        r => (int)(((DateTime)r["window_start"]!).ToUniversalTime() - ArchiveStressData.Origin).TotalMinutes / 15,
                         r => Convert.ToDouble(r["value"], CultureInfo.InvariantCulture));
                     var wrong = Enumerable.Range(0, RowsPerWriter).Count(i =>
                     {
@@ -225,10 +188,10 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                     .Select(_ => TenantSchema.QualifiedArchiveTable(tenant, OctoObjectId.GenerateNewId().ToString())).ToArray();
                 foreach (var table in tables)
                 {
-                    await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(table, Columns, 2, 0), roundToken);
+                    await fixture.SqlAsync(ArchiveStressData.CreateTableDdl(table, guarded: false), roundToken);
                 }
 
-                var outcomes = await WriteInParallelAsync(tables, (w, i) => Window(i, value: i, quality: 2), tenant, guarded: false, roundToken);
+                var outcomes = await WriteInParallelAsync(tables, (w, i) => new ArchiveStressData.Row(i, i, 2), tenant, guarded: false, roundToken);
                 foreach (var outcome in outcomes)
                 {
                     if (outcome.Error is not null)
@@ -291,6 +254,7 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         if (outcome.Error is StreamDataWriteIncompleteException incomplete)
         {
             Assert.Contains("archive table", incomplete.Message, StringComparison.Ordinal);
+            Assert.Contains("also after one retry", incomplete.Message, StringComparison.Ordinal);
             Assert.True(incomplete.RowsMissing > 0);
             return 1;
         }
@@ -325,13 +289,10 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
                 .Select(_ => TenantSchema.QualifiedArchiveTable(tenant, OctoObjectId.GenerateNewId().ToString())).ToArray();
             foreach (var table in tables)
             {
-                var ddl = guarded
-                    ? ArchiveDdlGenerator.GenerateCreateWindowedTable(table, Columns, 2, 0)
-                    : ArchiveDdlGenerator.GenerateCreateTable(table, Columns, 2, 0);
-                await fixture.SqlAsync(ddl, ct);
+                await fixture.SqlAsync(ArchiveStressData.CreateTableDdl(table, guarded), ct);
             }
 
-            var outcomes = await WriteInParallelAsync(tables, (_, i) => Window(i, value: i, quality: 2), tenant, guarded, ct);
+            var outcomes = await WriteInParallelAsync(tables, (_, i) => new ArchiveStressData.Row(i, i, 2), tenant, guarded, ct);
             foreach (var failed in outcomes.Where(outcome => outcome.Error is not null))
             {
                 TestContext.Current.SendDiagnosticMessage(
@@ -344,11 +305,11 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
         }
     }
 
-    private async Task<Outcome[]> WriteInParallelAsync(string[] tables, Func<int, int, Row> row, string tenant, bool guarded,
+    private async Task<Outcome[]> WriteInParallelAsync(string[] tables, Func<int, int, ArchiveStressData.Row> row, string tenant, bool guarded,
         CancellationToken ct)
     {
         var outcomes = await StressRounds.ReleaseTogetherAsync(tables.Length,
-            writer => PrepareWrite(tables[writer], Enumerable.Range(0, RowsPerWriter).Select(i => row(writer, i)), tenant, guarded),
+            writer => ArchiveStressData.PrepareWrite(fixture.Client, tables[writer], Enumerable.Range(0, RowsPerWriter).Select(i => row(writer, i)), tenant, guarded),
             async (writer, write) =>
             {
                 try
@@ -367,49 +328,4 @@ public class ArchiveWriteUnderMemoryPressureIntegrationTests(CrateMemoryPressure
 
         return outcomes;
     }
-
-    /// <summary>
-    ///     Builds a writer's data points now and returns the write that sends them, so that nothing but the write itself
-    ///     runs once the writers are released.
-    /// </summary>
-    private Func<Task<IReadOnlyList<SkippedArchiveRow>>> PrepareWrite(string table, IEnumerable<Row> rows, string tenant,
-        bool guarded)
-    {
-        if (guarded)
-        {
-            var timeRangePoints = rows.Select(row => row.ToTimeRange()).ToList();
-            return () => fixture.Client.InsertTimeRangeDataAsync(tenant, table, UserColumns, timeRangePoints,
-                conflictPrecedence: Precedence);
-        }
-
-        var rawPoints = rows.Select(row => row.ToRaw()).ToList();
-        return () => fixture.Client.InsertDataAsync(tenant, table, UserColumns, rawPoints);
-    }
-
-    private static readonly OctoObjectId Meter = new("65f000000000000000000001");
-
-    private sealed record Row(int Index, double Value, int Quality)
-    {
-        private Dictionary<string, object?> Attributes() => new()
-        {
-            ["value"] = Value, ["dataquality"] = Quality, ["note"] = Note
-        };
-
-        public TimeRangeDataPointDto ToTimeRange() => new(Attributes())
-        {
-            RtId = Meter,
-            CkTypeId = Type,
-            From = Origin.AddMinutes(15 * Index),
-            To = Origin.AddMinutes(15 * (Index + 1))
-        };
-
-        public DataPointDto ToRaw() => new(Attributes())
-        {
-            RtId = Meter,
-            CkTypeId = Type,
-            Timestamp = Origin.AddMinutes(15 * Index)
-        };
-    }
-
-    private static Row Window(int index, double value, int quality) => new(index, value, quality);
 }

@@ -324,8 +324,10 @@ missing rows once more (`MissingRowRetry`) (guarded: those rows, unguarded: the 
 `MissingRowRetryTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (CI, < 1 s: a `CHECK` constraint makes
 CrateDB drop rows of a multi-row INSERT without an error, the same signature), and the stress test (`Category=Stress`, not in the CI)
 `StreamDataWriteLoss/ArchiveWriteUnderMemoryPressureIntegrationTests` (dedicated CrateDB container with a 1 GiB heap, query
-breaker set to 128 MiB for guarded writes and 8 MiB for unguarded writes, each below one request of the test; all writers
-released together, rounds repeated until the breaker trips; skips only if it never trips).
+breaker set to 256 KiB, below one shard request of the test, so every request trips it whatever the timing and every
+write must fail loudly after the retry; all writers released together, rounds repeated until the breaker trips; skips
+only if it never trips), and `StreamDataWriteLoss/LoneArchiveWriteBreakerIntegrationTests` (one writer alone trips it
+and fails loudly after the retry; after the reset the same write stores every row).
 **The sub-batches of one write run four at a time.** `InsertGroupedAsync` hands the rows of each statement shape to
 `InsertStatementLanes`: `Plan` splits them into lanes by a stable hash of the row key (at most
 `StreamData:MaxConcurrentInsertStatements`, default 4, clamped to 1..the effective pool size (`StreamData:MaxPoolSize`,
