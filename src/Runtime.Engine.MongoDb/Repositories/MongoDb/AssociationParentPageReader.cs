@@ -20,8 +20,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 /// <remarks>
 ///     <para>
 ///         Pipeline: <c>$match</c> (the filter of the call) → <c>$group</c> by parent with <c>count: { $sum: 1 }</c> and
-///         <c>items: { $firstN }</c> → <c>$unwind</c> of the items. The result has one document per returned record, plus
-///         one without a record for a parent whose limit is 0. The server still examines every matching record of the
+///         <c>items: { $firstN }</c> → <c>$unwind</c> of the items. The result has one document per returned record (up
+///         to the largest limit per parent, each parent cut to its own limit when read; a parent with limit 0 returns
+///         documents without a record, which carry its count). The server still examines every matching record of the
 ///         parents (as the count does); only the records it holds and returns are bounded. <c>allowDiskUse</c> is set, so
 ///         a large <c>$group</c> spills instead of failing.
 ///     </para>
@@ -52,7 +53,10 @@ internal static class AssociationParentPageReader
         }
 
         var internalSession = (IOctoSessionInternal)session;
-        var batchSize = (int)Math.Min(int.MaxValue, limits.Values.Sum(limit => (long)Math.Max(1, limit)));
+        // The server returns up to n documents per parent (n is the largest limit, see BuildStages; a parent with a
+        // smaller limit or limit 0 returns them too and is cut here), so the first batch takes them all and the cursor
+        // closes with it: no getMore.
+        var batchSize = (int)Math.Min(int.MaxValue, limits.Count * (long)MaxLimit(limits) + 1);
         var options = new AggregateOptions { BatchSize = batchSize, AllowDiskUse = true };
         IAggregateFluent<BsonDocument> aggregate = collection.Aggregate(internalSession.SessionHandle, options)
             .Match(filter)
@@ -78,8 +82,8 @@ internal static class AssociationParentPageReader
         // the default of the $switch - so the parents with a smaller limit (the outbound records of GraphDirections.Any, where each origin keeps what its
         // inbound records left) are cut to their own limit when the result is read. No parent returns more than the
         // largest limit, which is at most skip + take. A parent with limit 0 gets a null input instead of its records, so
-        // it returns its count and no record.
-        var n = Math.Max(1, limits.Values.Max());
+        // it returns up to n documents with its count and without a record.
+        var n = MaxLimit(limits);
         var zeroLimitIds = new BsonArray(limits.Where(kvp => kvp.Value <= 0).Select(kvp => kvp.Key.ToObjectId()));
         BsonValue input = zeroLimitIds.Count == 0
             ? "$$ROOT"
@@ -101,6 +105,9 @@ internal static class AssociationParentPageReader
             new BsonDocument("$unwind", "$" + ItemsField)
         ];
     }
+
+    /// <summary>The n of <c>$firstN</c>: the largest limit of the parents, at least 1.</summary>
+    private static int MaxLimit(IReadOnlyDictionary<OctoObjectId, int> limits) => Math.Max(1, limits.Values.Max());
 
     /// <summary>The parent field of the direction: <c>targetRtId</c> inbound, <c>originRtId</c> outbound.</summary>
     internal static string ParentRtIdField(RtAssociationParentKey parentKey) =>

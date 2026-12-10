@@ -362,7 +362,8 @@ per CK type of the origins and direction:
   `GraphDirections.Any` each origin keeps what its inbound records left of `Skip + Take`; the server returns at most `n`
   of them and the reader cuts each origin to its own limit (a per-origin `n`, a `$switch` over the origins, did not take
   effect per group against MongoDB 8.0). An origin with nothing left gets a `null` input, so it returns its count and no
-  record. The server still examines every matching record of the origins (as the count does); only the records it
+  record (up to `n` documents without a record). The first batch of the cursor takes every document (number of origins
+  × `n` + 1), so the aggregate needs no `getMore`. The server still examines every matching record of the origins (as the count does); only the records it
   holds and returns are bounded: at most `n` per origin instead of every matching record, each returned record its own
   document. `$firstN` needs MongoDB 5.2 or later. Every aggregate sets `allowDiskUse`, so a large `$group` spills to disk
   instead of failing.

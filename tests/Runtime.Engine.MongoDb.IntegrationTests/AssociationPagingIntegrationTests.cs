@@ -351,11 +351,15 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     {
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
         IMultipleOriginResultSet<RtAssociation>? result = null;
-        var reads = (await MongoProfiler.ProfileReadsAsync(config, seed.DatabaseName,
+        var operations = (await MongoProfiler.ProfileAllAsync(config, seed.DatabaseName,
                 async () => result = await call()))
-            .Where(r => r["ns"].AsString == seed.AssociationNamespace)
+            .Where(r => r.GetValue("ns", BsonNull.Value) == seed.AssociationNamespace)
             .ToList();
         Assert.NotNull(result);
+        // Every document of a read comes in its first batch: no getMore, no extra command.
+        Assert.DoesNotContain(operations, r => r.GetValue("op", BsonNull.Value) == "getmore");
+        var reads = operations.Where(r => r.GetValue("command", BsonNull.Value) is BsonDocument command &&
+                                          (command.Contains("find") || command.Contains("aggregate"))).ToList();
         return (result, reads);
     }
 
@@ -373,14 +377,9 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     // The n of $firstN: a constant, or a $switch over the origins with one value per branch and a default.
     private static IEnumerable<int> Limits(BsonValue n)
     {
-        if (n.IsNumeric)
-        {
-            return [n.ToInt32()];
-        }
-
-        var switchExpression = n["$switch"].AsBsonDocument;
-        return switchExpression["branches"].AsBsonArray.Select(b => b["then"].ToInt32())
-            .Append(switchExpression["default"].ToInt32());
+        // n is one constant for the whole aggregate (a per-origin expression takes no effect per group).
+        Assert.True(n.IsNumeric, n.ToJson());
+        return [n.ToInt32()];
     }
 
     // Runs the recorded pipeline again and counts the records (not the count-only markers) it returns per origin.
