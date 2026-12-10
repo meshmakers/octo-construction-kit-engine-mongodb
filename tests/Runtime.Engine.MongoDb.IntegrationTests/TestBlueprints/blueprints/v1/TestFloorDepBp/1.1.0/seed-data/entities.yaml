@@ -8,6 +8,14 @@ entities:
     rtWellKnownName: FloorDepCustomer
     attributes:
       - id: Test/Contacts.Name
-        value: Floor Dep 1.1.0
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.CompanyName
+              value: Floor Dep 1.1.0
       - id: Test/Contacts.Address
-        value: Floor Street
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Floor Street

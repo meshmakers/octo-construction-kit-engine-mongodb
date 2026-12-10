@@ -8,6 +8,14 @@ entities:
     rtWellKnownName: TestFloorPinnedRootBpCustomer
     attributes:
       - id: Test/Contacts.Name
-        value: TestFloorPinnedRootBp
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.CompanyName
+              value: TestFloorPinnedRootBp
       - id: Test/Contacts.Address
-        value: Root Street
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Root Street

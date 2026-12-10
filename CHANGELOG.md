@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10764 Test: the test blueprints and the import-after-archive test seed give the record attributes
+  `Test/Contacts.Name` and `Test/Contacts.Address` of `Test/Customer` a readable record (`Test/ContactName` with
+  `CompanyName`, `Test/ContactAddress` with `Street`, same text as before) instead of plain text. Engine
+  0.1.2612.10011 refuses a non-record value for a Record attribute that earlier engines dropped silently, which failed
+  41 integration tests. Test data only; no product or CK model change.
+
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
   `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once

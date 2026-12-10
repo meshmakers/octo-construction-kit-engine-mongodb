@@ -8,6 +8,14 @@ entities:
     rtWellKnownName: CkRangeCustomer
     attributes:
       - id: Test/Contacts.Name
-        value: Ck Range Customer
+        value:
+          ckRecordId: Test/ContactName
+          attributes:
+            - id: Test/Contacts.CompanyName
+              value: Ck Range Customer
       - id: Test/Contacts.Address
-        value: Range Street
+        value:
+          ckRecordId: Test/ContactAddress
+          attributes:
+            - id: Test/Contacts.Street
+              value: Range Street
