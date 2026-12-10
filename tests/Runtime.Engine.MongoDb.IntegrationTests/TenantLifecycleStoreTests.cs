@@ -10,12 +10,23 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
 /// Integration tests for the durable tenant-lifecycle store (AB#4348). Exercises the state machine and
-/// the backfill / no-downgrade semantics against a real MongoDB system database.
+/// the backfill / no-downgrade semantics against a real MongoDB database. Every test gets an empty store of
+/// its own: a reconcile claim hands out any claimable record of its collection, so a record another test
+/// left in the shared system database would otherwise be claimed instead of the test's own.
 /// </summary>
 [Collection(SystemCollection.Name)]
-public class TenantLifecycleStoreTests(SystemFixture fixture)
+public class TenantLifecycleStoreTests(SystemFixture fixture) : IAsyncLifetime
 {
-    private ITenantLifecycleStore Store => fixture.GetService<ITenantLifecycleStore>();
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MinimumAge = TimeSpan.FromHours(1);
+
+    private readonly IsolatedTenantLifecycleStore _isolatedStore = new(fixture);
+
+    private ITenantLifecycleStore Store => _isolatedStore.Store;
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync() => _isolatedStore.DisposeAsync();
 
     [Fact]
     public async Task Transitions_persist_and_backfill_semantics_hold()
@@ -300,7 +311,8 @@ public class TenantLifecycleStoreTests(SystemFixture fixture)
 
         await store.EnsureCreatingAsync(tenantId, $"db-{tenantId}", Guid.NewGuid(), ct);
 
-        var claimed = await ClaimAsync(store, tenantId, "owner-a", ct);
+        var claimed = await store.TryClaimForReconcileAsync("owner-a", LeaseDuration, ct);
+        Assert.Equal(tenantId, claimed!.TenantId);
         Assert.Equal(1, claimed.AttemptCount);
         Assert.Equal("owner-a", claimed.LeaseOwner);
 
@@ -383,51 +395,59 @@ public class TenantLifecycleStoreTests(SystemFixture fixture)
 
     /// <summary>
     /// AB#8117. A brand-new tenant is still driven by the normal setup path; the reconciler must not claim it
-    /// before the minimum age has passed — and must claim it afterwards.
+    /// before the minimum age has passed — and must claim it afterwards. The age comes from the stored creation
+    /// time, never from a delay racing the threshold: the old tenant is an hour older than the minimum age, the
+    /// young one an hour younger, so no clock step between the writes and the claim can change the outcome.
     /// </summary>
     [Fact]
     public async Task Reconcile_claim_respects_minimum_age()
     {
         var ct = TestContext.Current.CancellationToken;
         var store = Store;
-        var tenantId = $"ma-{Guid.NewGuid():N}"[..20];
-        await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
+        var youngTenantId = $"ma-{Guid.NewGuid():N}"[..20];
+        var oldTenantId = $"mo-{Guid.NewGuid():N}"[..20];
+        await store.EnsureCreatingAsync(oldTenantId, null, Guid.NewGuid(), ct);
+        await store.EnsureCreatingAsync(youngTenantId, null, Guid.NewGuid(), ct);
+        await _isolatedStore.MakeOlderAsync(oldTenantId, MinimumAge * 2, ct);
 
-        // Too young: the (shared) collection may hold foreign Creating records, which are released again.
-        for (var i = 0; i < 20; i++)
-        {
-            var foreign = await store.TryClaimForReconcileAsync("owner-young", TimeSpan.FromMinutes(5),
-                TimeSpan.FromHours(1), ct);
-            if (foreign is null)
-            {
-                break;
-            }
+        var claimed = await store.TryClaimForReconcileAsync("owner-old", LeaseDuration, MinimumAge, ct);
+        Assert.NotNull(claimed);
+        Assert.Equal(oldTenantId, claimed!.TenantId);
+        Assert.Equal(1, claimed.AttemptCount);
 
-            Assert.NotEqual(tenantId, foreign.TenantId);
-            await store.ReleaseLeaseAsync(foreign.TenantId, "owner-young", ct);
-        }
-
-        var untouched = await store.GetAsync(tenantId, ct);
+        Assert.Null(await store.TryClaimForReconcileAsync("owner-young", LeaseDuration, MinimumAge, ct));
+        var untouched = await store.GetAsync(youngTenantId, ct);
         Assert.Null(untouched!.LeaseOwner);
         Assert.Equal(0, untouched.AttemptCount);
 
-        // Old enough: claimable.
-        await Task.Delay(TimeSpan.FromMilliseconds(400), ct);
-        for (var i = 0; i < 20; i++)
-        {
-            var claimed = await store.TryClaimForReconcileAsync("owner-old", TimeSpan.FromMinutes(5),
-                TimeSpan.FromMilliseconds(200), ct);
-            Assert.NotNull(claimed);
-            if (claimed!.TenantId == tenantId)
-            {
-                Assert.Equal(1, claimed.AttemptCount);
-                break;
-            }
+        var claimedWithoutMinimumAge = await store.TryClaimForReconcileAsync("owner-any", LeaseDuration, null, ct);
+        Assert.Equal(youngTenantId, claimedWithoutMinimumAge!.TenantId);
+    }
 
-            await store.ReleaseLeaseAsync(claimed.TenantId, "owner-old", ct);
-        }
+    /// <summary>
+    /// A reconciler that died keeps its lease only until it expires; afterwards another instance claims the
+    /// tenant, and the attempt count goes on from where the dead one left it.
+    /// </summary>
+    [Fact]
+    public async Task Reconcile_claim_takes_over_an_expired_lease()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store;
+        var tenantId = $"lx-{Guid.NewGuid():N}"[..20];
+        await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
 
-        await store.RemoveAsync(tenantId, ct);
+        var first = await store.TryClaimForReconcileAsync("owner-dead", LeaseDuration, ct);
+        Assert.Equal(tenantId, first!.TenantId);
+        Assert.Null(await store.TryClaimForReconcileAsync("owner-b", LeaseDuration, ct));
+
+        await _isolatedStore.ExpireLeaseAsync(tenantId, ct);
+
+        var takenOver = await store.TryClaimForReconcileAsync("owner-b", LeaseDuration, ct);
+        Assert.NotNull(takenOver);
+        Assert.Equal(tenantId, takenOver!.TenantId);
+        Assert.Equal("owner-b", takenOver.LeaseOwner);
+        Assert.Equal(2, takenOver.AttemptCount);
+        Assert.True(takenOver.LeaseUntil > DateTime.UtcNow);
     }
 
     /// <summary>
@@ -441,7 +461,8 @@ public class TenantLifecycleStoreTests(SystemFixture fixture)
         var store = Store;
         var tenantId = $"mh-{Guid.NewGuid():N}"[..20];
         await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
-        await ClaimAsync(store, tenantId, "owner-held", ct);
+        var claimed = await store.TryClaimForReconcileAsync("owner-held", LeaseDuration, ct);
+        Assert.Equal(tenantId, claimed!.TenantId);
 
         var leased = await store.GetAsync(tenantId, ct);
         Assert.Equal("owner-held", leased!.LeaseOwner);
@@ -469,41 +490,18 @@ public class TenantLifecycleStoreTests(SystemFixture fixture)
         var tenantId = $"mc-{Guid.NewGuid():N}"[..20];
 
         await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
+        await _isolatedStore.MakeOlderAsync(tenantId, MinimumAge, ct);
         var first = (await store.GetAsync(tenantId, ct))!.CreatedUtc;
 
-        await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
         await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
         Assert.Equal(first, (await store.GetAsync(tenantId, ct))!.CreatedUtc);
 
         await store.MarkFailedAsync(tenantId, "boom", ct);
-        await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
         await store.EnsureCreatingAsync(tenantId, null, Guid.NewGuid(), ct);
-        Assert.True((await store.GetAsync(tenantId, ct))!.CreatedUtc > first);
+        var restarted = (await store.GetAsync(tenantId, ct))!.CreatedUtc;
+        Assert.True(restarted - first > MinimumAge / 2, $"created time {restarted:O} was not restarted from {first:O}");
 
         await store.RemoveAsync(tenantId, ct);
-    }
-
-    /// <summary>
-    /// Claims until the expected tenant is the one handed out. The store deliberately claims the
-    /// longest-waiting Creating tenant of the whole system database, so a leftover record from an
-    /// earlier run must not make the test flaky. Foreign claims are released again immediately.
-    /// </summary>
-    private static async Task<TenantLifecycleRecord> ClaimAsync(ITenantLifecycleStore store, string tenantId,
-        string owner, CancellationToken ct)
-    {
-        for (var attempt = 0; attempt < 20; attempt++)
-        {
-            var claimed = await store.TryClaimForReconcileAsync(owner, TimeSpan.FromMinutes(5), ct);
-            Assert.NotNull(claimed);
-            if (claimed!.TenantId == tenantId)
-            {
-                return claimed;
-            }
-
-            await store.ReleaseLeaseAsync(claimed.TenantId, owner, ct);
-        }
-
-        throw new InvalidOperationException($"Tenant '{tenantId}' was never handed out for reconcile.");
     }
 
     [Fact]
