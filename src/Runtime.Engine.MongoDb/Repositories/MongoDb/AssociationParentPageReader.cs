@@ -27,8 +27,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 ///         a large <c>$group</c> spills instead of failing.
 ///     </para>
 ///     <para>
-///         Order: no hint and no <c>$sort</c>. The <c>$match</c> has the filter of the find of the form without take, so
-///         the planner reads the records in the same order as that find, and <c>$firstN</c> keeps the first ones of each
+///         Order: no hint and no <c>$sort</c>. The <c>$match</c> has the filter of the read of the form without take, so
+///         the planner reads the records in the same order as that read, and <c>$firstN</c> keeps the first ones of each
 ///         parent in that order: the store order the planner gives, as before, not a defined sort. A hint to the parent
 ///         index would change the order wherever the planner picks another index for the filter (for example the unique
 ///         index for a filter on the related type or entity). No blocking sort runs over the records of a large parent.

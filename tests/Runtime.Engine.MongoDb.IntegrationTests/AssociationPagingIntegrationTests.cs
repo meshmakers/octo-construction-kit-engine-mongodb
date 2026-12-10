@@ -211,6 +211,42 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     ///     Inside a transaction a page has the result of the unpaged form too, for every direction, filter and page; the
     ///     commands are the same aggregates (no hint, no <c>$sort</c>), one per CK type and direction.
     /// </summary>
+    /// <summary>
+    ///     A page whose aggregate returns more documents than the default first batch of a cursor (101): the outbound read
+    ///     of GraphDirections.Any for origins with different limits returns up to the largest limit per origin, and the
+    ///     first batch takes them all - no getMore - while the read of the unpaged form (as on main) needs at least as
+    ///     many commands for the same request.
+    /// </summary>
+    [Fact]
+    public async Task APageAboveTheDefaultFirstBatch_NeedsNoGetMore_AndNoMoreCommandsThanTheUnpagedForm()
+    {
+        var seed = await SeedAsync();
+        // 40 more Related states for every country: each country has more outbound records than any limit below.
+        await InsertRelatedStatesAsync(seed.Repository, seed.Origins.Take(3).ToList(), 40);
+        var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
+
+        // The unpaged form (unchanged from main), with every operation on the association collection.
+        var unpagedOperations = (await MongoProfiler.ProfileAllAsync(config, seed.DatabaseName,
+                () => GetAsync(seed, GraphDirections.Any, NoFilter, null, null)))
+            .Where(r => r.GetValue("ns", BsonNull.Value) == seed.AssociationNamespace)
+            .ToList();
+        var all = await GetAsync(seed, GraphDirections.Any, NoFilter, null, null);
+
+        // Skip 0, take 40: the countries keep 40 minus their inbound records (11, 37 and 39) for the outbound read.
+        var (page, reads) = await ProfileAsync(seed, () => GetAsync(seed, GraphDirections.Any, NoFilter, 0, 40));
+
+        AssertSameResult(seed, all, page, 0, 40, "Any, skip 0, take 40, above the default first batch");
+        Assert.Equal(seed.CkTypeGroups * 2, reads.Count);
+        // The outbound read of the countries returns more than 101 documents in its first batch.
+        var countryOutbound = reads.Single(r => Stage(r, "$group")?["_id"] == "$originRtId" &&
+                                                HasOrigin(r, seed.BigCountry));
+        Assert.True(countryOutbound["nreturned"].ToInt32() > 101, countryOutbound.ToJson());
+        Assert.InRange(reads.Count, 1,
+            unpagedOperations.Count(r => r.GetValue("op", BsonNull.Value) is { } op &&
+                                         (op == "query" || op == "command" || op == "getmore")));
+        Assert.Contains(unpagedOperations, r => r.GetValue("op", BsonNull.Value) == "getmore");
+    }
+
     [Fact]
     public async Task APage_InsideATransaction_HasTheSameResult()
     {
@@ -461,6 +497,30 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         var raw = await AssociationRawMongo.OpenRawAsync(fixture);
         return new Seed(repository, countries.Append(continent).ToList(), countries[0], states[5], 2,
             raw.Database.DatabaseNamespace.DatabaseName, raw.CollectionNamespace.FullName);
+    }
+
+    // Creates count states without parent and a Related record from every origin to each of them, in one transaction.
+    private static async Task InsertRelatedStatesAsync(ITenantRepository repository, IReadOnlyList<RtEntityId> origins,
+        int count)
+    {
+        using var session = await repository.GetSessionAsync();
+        session.StartTransaction();
+        var entities = new List<IEntityUpdateInfo<RtEntity>>();
+        var associations = new List<AssociationUpdateInfo>();
+        for (var i = 0; i < count; i++)
+        {
+            var entity = await repository.CreateTransientRtEntityAsync<RtStateOrProvince>();
+            entity.Name = $"Related state {i}";
+            entity.RtId = OctoObjectId.GenerateNewId();
+            entities.Add(EntityUpdateInfo<RtEntity>.CreateInsert(entity));
+            var state = new RtEntityId(TestCkIds.RtCkStateOrProvinceTypeId, entity.RtId);
+            associations.AddRange(origins.Select(o => AssociationUpdateInfo.CreateInsert(o, state, RelatedRoleId)));
+        }
+
+        var operationResult = new OperationResult();
+        await repository.ApplyChangesAsync(session, entities, [.. associations], operationResult);
+        await session.CommitTransactionAsync();
+        Assert.False(operationResult.HasErrors, operationResult.GetMessages());
     }
 
     private static async Task InsertRelatedAsync(ITenantRepository repository,
