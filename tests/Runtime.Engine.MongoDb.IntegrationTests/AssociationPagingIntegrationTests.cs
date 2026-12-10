@@ -374,7 +374,7 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     private static bool HasOrigin(BsonDocument read, RtEntityId origin) =>
         read["command"]["pipeline"].ToJson().Contains(origin.RtId.ToString(), StringComparison.Ordinal);
 
-    // The n of $firstN: a constant, or a $switch over the origins with one value per branch and a default.
+    // The n of $firstN: one numeric constant.
     private static IEnumerable<int> Limits(BsonValue n)
     {
         // n is one constant for the whole aggregate (a per-origin expression takes no effect per group).
