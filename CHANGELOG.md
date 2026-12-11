@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#10764 Test: `RecordValueImportRejectionTests` run the import's refusal of a bad Record value against MongoDB: a
+  seed with plain text for `Test/Contacts.Name` is refused with the record-rejection error, a record with a member that
+  does not belong to it is refused with the unknown-attribute error, and neither import writes any entity of the seed;
+  a control imports the same seed with a readable record. The test seeds themselves were fixed by AB#10652 (#326).
 - AB#10458 Fix (docs only): the large-batch query of `docs/runtime-read-guard.md` adds each `sum(...)` term
   with `or vector(0)`.
   `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
