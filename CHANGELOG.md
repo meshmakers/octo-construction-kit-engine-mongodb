@@ -2,11 +2,10 @@
 
 ## Unreleased
 
-- AB#10764 Test: the test blueprints and the import-after-archive test seed give the record attributes
-  `Test/Contacts.Name` and `Test/Contacts.Address` of `Test/Customer` a readable record (`Test/ContactName` with
-  `CompanyName`, `Test/ContactAddress` with `Street`, same text as before) instead of plain text. Engine
-  0.1.2612.10011 refuses a non-record value for a Record attribute that earlier engines dropped silently, which failed
-  41 integration tests. Test data only; no product or CK model change.
+- AB#10764 Test: `RecordValueImportRejectionTests` run the import's refusal of a bad Record value against MongoDB: a
+  seed with plain text for `Test/Contacts.Name` is refused with the record-rejection error, a record with a member that
+  does not belong to it is refused with the unknown-attribute error, and neither import writes any entity of the seed;
+  a control imports the same seed with a readable record. The test seeds themselves were fixed by AB#10652 (#326).
 
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
