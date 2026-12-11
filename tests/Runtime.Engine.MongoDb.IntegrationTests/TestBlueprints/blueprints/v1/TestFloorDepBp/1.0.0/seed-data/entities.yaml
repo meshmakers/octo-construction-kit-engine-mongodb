@@ -11,7 +11,7 @@ entities:
         value:
           ckRecordId: Test/ContactName
           attributes:
-            - id: Test/Contacts.CompanyName
+            - id: Test/Contacts.LastName
               value: Floor Dep 1.0.0
       - id: Test/Contacts.Address
         value:
