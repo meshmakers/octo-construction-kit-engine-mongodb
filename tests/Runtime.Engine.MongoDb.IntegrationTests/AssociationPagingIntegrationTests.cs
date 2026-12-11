@@ -350,9 +350,9 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
             var actual = page[origin].Items.Select(a => a.AssociationId).ToList();
             Assert.True(expected.SequenceEqual(actual),
                 $"{context}, {origin}: expected [{string.Join(", ", expected)}], got [{string.Join(", ", actual)}]");
+            // The repository returns no pageInfo of its own: the connection derives hasNextPage from this total
+            // (skip + take below it), so equal totals are equal pageInfo.
             Assert.Equal(all[origin].TotalCount, page[origin].TotalCount);
-            // pageInfo of a connection: a next page exists while skip + take is below the total.
-            Assert.Equal((skip ?? 0) + take < all[origin].TotalCount, (skip ?? 0) + take < page[origin].TotalCount);
         }
 
         // The store order: the records of the many-states country in the order they were written.
