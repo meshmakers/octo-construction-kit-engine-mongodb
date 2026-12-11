@@ -37,6 +37,16 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
         return await DatabaseNameOfAsync(tenantId);
     }
 
+    internal async Task CreateChildTenantAsync(string parentTenantId, string childTenantId)
+    {
+        var parent = await SystemContext.GetChildTenantContextAsync(parentTenantId);
+        using var session = await parent.GetAdminSessionAsync();
+        session.StartTransaction();
+        await parent.CreateChildTenantAsync(session, childTenantId, childTenantId);
+        await session.CommitTransactionAsync();
+        _tenantIds.Insert(0, childTenantId);
+    }
+
     internal void Track(string tenantId) => _tenantIds.Add(tenantId);
 
     internal async Task<string> DatabaseNameOfAsync(string tenantId)

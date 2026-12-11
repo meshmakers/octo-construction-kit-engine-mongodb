@@ -28,6 +28,8 @@ internal class RestoredTenantSanitizer(
 
     private const string UserCollectionName = "RtEntity_SystemIdentityUser";
     private const string ClientCollectionName = "RtEntity_SystemIdentityClient";
+    private const string ClientMirrorCollectionName = "RtEntity_SystemIdentityClientMirror";
+    private const string MirrorChildTenantIdPath = "attributes.childTenantId";
     private const string PipelineExecutionCollectionName = "RtEntity_SystemCommunicationPipelineExecution";
 
     private static readonly string[] AlwaysClearedCollectionNames =
@@ -59,12 +61,14 @@ internal class RestoredTenantSanitizer(
     /// <summary>
     ///     Strips <paramref name="databaseName" />: shadow users and clients (<c>xt_</c>) with their associations, client
     ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
-    ///     tokens, authorizations, grants and sessions, secret defaults, and the sealed caller of executions. For
+    ///     tokens, authorizations, grants and sessions, secret defaults, the sealed caller of executions, and every
+    ///     client mirror row whose child tenant is not in <paramref name="mirrorChildTenantIds" />. For
     ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
     ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
     /// </summary>
-    public async Task SanitizeAsync(string databaseName, RestoredIdentityHandling identityHandling,
-        string? targetIdentityDatabaseName, CancellationToken cancellationToken)
+    public virtual async Task SanitizeAsync(string databaseName, RestoredIdentityHandling identityHandling,
+        string? targetIdentityDatabaseName, IReadOnlySet<string> mirrorChildTenantIds,
+        CancellationToken cancellationToken)
     {
         var database = OpenDatabase(databaseName);
         if (identityHandling == RestoredIdentityHandling.DroppedForeignArchive)
@@ -82,6 +86,8 @@ internal class RestoredTenantSanitizer(
             ShadowNameFilter("attributes.clientId"), cancellationToken);
         var mirrorCopies = await RemoveEntitiesAsync(database, ClientCollectionName, MirrorCopyFilter(),
             cancellationToken);
+        var foreignMirrorRows = await RemoveMirrorRowsOutsideAsync(database, mirrorChildTenantIds,
+            cancellationToken);
         foreach (var collectionName in AlwaysClearedCollectionNames)
         {
             await database.GetCollection<BsonDocument>(collectionName)
@@ -91,9 +97,10 @@ internal class RestoredTenantSanitizer(
         await RemoveSealedCallersAsync(database, cancellationToken);
         logger.LogInformation(
             "Restored database '{DatabaseName}': identity data {IdentityHandling}; removed {ShadowUsers} shadow users, " +
-            "{ShadowClients} shadow clients and {MirrorCopies} client mirror copies; cleared tokens, authorizations, " +
-            "grants, sessions, secret defaults and sealed callers", databaseName, identityHandling, shadowUsers,
-            shadowClients, mirrorCopies);
+            "{ShadowClients} shadow clients, {MirrorCopies} client mirror copies and {ForeignMirrorRows} mirror rows naming " +
+            "a tenant outside its subtree; cleared tokens, authorizations, grants, sessions, secret defaults and " +
+            "sealed callers", databaseName, identityHandling, shadowUsers, shadowClients, mirrorCopies,
+            foreignMirrorRows);
     }
 
     private async Task RemoveIdentityDataAsync(IMongoDatabase database, CancellationToken cancellationToken)
@@ -142,6 +149,30 @@ internal class RestoredTenantSanitizer(
             Builders<BsonDocument>.Filter.In("originRtId", allIdForms),
             Builders<BsonDocument>.Filter.In("targetRtId", allIdForms)), cancellationToken);
         return idValues.Count;
+    }
+
+    private static async Task<long> RemoveMirrorRowsOutsideAsync(IMongoDatabase database,
+        IReadOnlySet<string> mirrorChildTenantIds, CancellationToken cancellationToken)
+    {
+        var mirrorRows = await database.GetCollection<BsonDocument>(ClientMirrorCollectionName)
+            .Find(FilterDefinition<BsonDocument>.Empty)
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include(MirrorChildTenantIdPath))
+            .ToListAsync(cancellationToken);
+        var rowIdsOutside = mirrorRows
+            .Where(row => !mirrorChildTenantIds.Contains(ChildTenantIdOf(row)))
+            .Select(row => row["_id"])
+            .ToList();
+        return await RemoveEntitiesAsync(database, ClientMirrorCollectionName,
+            Builders<BsonDocument>.Filter.In("_id", rowIdsOutside), cancellationToken);
+    }
+
+    private static string ChildTenantIdOf(BsonDocument mirrorRow)
+    {
+        var attributes = mirrorRow.GetValue("attributes", BsonNull.Value);
+        var childTenantId = attributes.IsBsonDocument
+            ? attributes.AsBsonDocument.GetValue("childTenantId", BsonNull.Value)
+            : BsonNull.Value;
+        return childTenantId.IsString ? childTenantId.AsString.Trim() : string.Empty;
     }
 
     private static async Task RemoveSealedCallersAsync(IMongoDatabase database, CancellationToken cancellationToken)

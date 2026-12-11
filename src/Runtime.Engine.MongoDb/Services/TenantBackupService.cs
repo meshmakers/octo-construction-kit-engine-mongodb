@@ -642,8 +642,12 @@ internal class TenantBackupService(
         // A staged restore copied a staging database that was already stripped before the drop.
         if (staged == null)
         {
-            await restoredTenantSanitizer.SanitizeAsync(databaseName, identityPlan.Handling,
-                targetIdentityDatabaseName: null, cancellationToken ?? CancellationToken.None);
+            var sanitizeFailure = await SanitizeRestoredTargetAsync(tenantId, databaseName, identityPlan, claim,
+                cancellationToken ?? CancellationToken.None);
+            if (sanitizeFailure != null)
+            {
+                return CommandResult.Failure(sanitizeFailure);
+            }
         }
 
         result.IdentityHandling = identityPlan.Handling;
@@ -749,9 +753,42 @@ internal class TenantBackupService(
         return result;
     }
 
-    /// <summary>What the restore does with the archive's identity data, and the text the result carries for it.</summary>
+    /// <summary>
+    ///     Strips the restored, still unattached target. When that fails the restore fails closed: the database is
+    ///     never attached and is dropped again when this restore created it, and the returned error names it.
+    /// </summary>
+    private async Task<string?> SanitizeRestoredTargetAsync(string tenantId, string databaseName,
+        RestoreIdentityPlan identityPlan, RestoreClaim claim, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await restoredTenantSanitizer.SanitizeAsync(databaseName, identityPlan.Handling,
+                targetIdentityDatabaseName: null, identityPlan.MirrorChildTenantIds, cancellationToken);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            claim.DropRestoredDatabase();
+            if (exception is OperationCanceledException)
+            {
+                throw;
+            }
+
+            logger.LogError(exception,
+                "Restore of tenant '{TenantId}' refused: the restored database '{DatabaseName}' could not be stripped",
+                tenantId, databaseName);
+            return $"The restored database '{databaseName}' could not be stripped of the values a restore never " +
+                   $"takes over ({exception.Message}). The tenant '{tenantId}' was not attached; the database is " +
+                   "dropped again when this restore created it.";
+        }
+    }
+
+    /// <summary>
+    ///     What the restore does with the archive's identity data, the text the result carries for it, and the tenants
+    ///     the restored client mirror rows may name.
+    /// </summary>
     private sealed record RestoreIdentityPlan(RestoredIdentityHandling Handling, string? TargetIdentityDatabaseName,
-        string Summary);
+        string Summary, IReadOnlySet<string> MirrorChildTenantIds);
 
     /// <summary>
     ///     Reads the archive's recorded source and decides what happens to its identity data. A foreign archive restored
@@ -781,7 +818,28 @@ internal class TenantBackupService(
         }
 
         return new RestoreIdentityPlan(handling, keepsTargetIdentity ? existingTenantContext!.DatabaseName : null,
-            summary);
+            summary, await ReadRegisteredDescendantsAsync(tenantId));
+    }
+
+    /// <summary>
+    ///     The registered descendants of <paramref name="tenantId" />, the only tenants a restored client mirror row may
+    ///     name. None when the registry cannot be read: every mirror row is then removed.
+    /// </summary>
+    private async Task<IReadOnlySet<string>> ReadRegisteredDescendantsAsync(string tenantId)
+    {
+        try
+        {
+            using var session = await systemContext.GetAdminSessionAsync();
+            var registry = await systemContext.GetAllTenantsAsync(session);
+            return RegisteredDescendants.Of(registry.Items, tenantId, systemContext.TenantId);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception,
+                "Restore of tenant '{TenantId}': the tenant registry could not be read, every client mirror row of the " +
+                "archive is removed", tenantId);
+            return new HashSet<string>();
+        }
     }
 
     /// <summary>
@@ -952,7 +1010,7 @@ internal class TenantBackupService(
             }
 
             await restoredTenantSanitizer.SanitizeAsync(stagingDatabaseName, identityPlan.Handling,
-                identityPlan.TargetIdentityDatabaseName, cancellationToken);
+                identityPlan.TargetIdentityDatabaseName, identityPlan.MirrorChildTenantIds, cancellationToken);
 
             // The CK cache is keyed by tenant id: the live tenant's cache must not serve the raise's migrations, and the
             // staging models the raise loads must not serve the live tenant longer than the raise.
