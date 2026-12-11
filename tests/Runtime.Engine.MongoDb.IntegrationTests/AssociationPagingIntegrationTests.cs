@@ -217,8 +217,18 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
     public async Task APageAboveTheDefaultFirstBatch_NeedsNoGetMore_AndNoMoreCommandsThanTheUnpagedForm()
     {
         var seed = await SeedAsync();
-        // 40 more Related states for every country: each country has more outbound records than any limit below.
-        await InsertRelatedStatesAsync(seed.Repository, seed.Origins.Take(3).ToList(), 40);
+        // 40 more Related states for every country: each country has more outbound records than any limit below. The
+        // states belong to a holder country outside the origins (a state needs its ParentChild parent); the holder adds
+        // one inbound record to the continent.
+        var continent = seed.Origins[^1];
+        var holder = await InsertAsync(seed.Repository, TestCkIds.RtCkCountryTypeId, async () =>
+        {
+            var entity = await seed.Repository.CreateTransientRtEntityAsync<RtCountry>();
+            entity.Name = "Paging holder country";
+            entity.ISOCode = "PH";
+            return entity;
+        }, continent);
+        await InsertRelatedStatesAsync(seed.Repository, seed.Origins.Take(3).ToList(), holder, 40);
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
 
         // The unpaged form (unchanged from main), with every operation on the association collection.
@@ -509,9 +519,10 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
             raw.Database.DatabaseNamespace.DatabaseName, raw.CollectionNamespace.FullName);
     }
 
-    // Creates count states without parent and a Related record from every origin to each of them, in one transaction.
+    // Creates count states below the given parent country and a Related record from every origin to each of them, in
+    // one transaction.
     private static async Task InsertRelatedStatesAsync(ITenantRepository repository, IReadOnlyList<RtEntityId> origins,
-        int count)
+        RtEntityId parent, int count)
     {
         using var session = await repository.GetSessionAsync();
         session.StartTransaction();
@@ -524,6 +535,7 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
             entity.RtId = OctoObjectId.GenerateNewId();
             entities.Add(EntityUpdateInfo<RtEntity>.CreateInsert(entity));
             var state = new RtEntityId(TestCkIds.RtCkStateOrProvinceTypeId, entity.RtId);
+            associations.Add(AssociationUpdateInfo.CreateInsert(state, parent, SystemCkIds.RtCkParentChildRoleId));
             associations.AddRange(origins.Select(o => AssociationUpdateInfo.CreateInsert(o, state, RelatedRoleId)));
         }
 
