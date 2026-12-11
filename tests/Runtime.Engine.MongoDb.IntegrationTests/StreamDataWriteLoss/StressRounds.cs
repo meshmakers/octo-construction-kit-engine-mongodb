@@ -1,10 +1,10 @@
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.StreamDataWriteLoss;
 
 /// <summary>
-///     How the memory-pressure stress tests put load on CrateDB. A breaker trips only when the statements of several
-///     writers overlap; on a cold JVM or a busy machine writers that start one after the other serialise and nothing
-///     trips. So every writer prepares its data first and all of them are released together, and rounds go on until a
-///     round tripped the breaker or the round window is used up.
+///     How the memory-pressure stress tests put load on CrateDB. The archive tests set the breaker limit below one
+///     shard request, so every request trips it on its own. Releasing the writers together is the secondary measure:
+///     every writer prepares its data first, all of them start at once, and rounds go on until a round tripped the
+///     breaker or the round window is used up, for limits above one request and for the warm-up.
 /// </summary>
 internal static class StressRounds
 {

@@ -256,8 +256,7 @@ one uncounted warm-up round at the default limits (it opens a connection per wri
 every writer builds its data points before a round starts, and all writers are released together
 (`StreamDataWriteLoss/StressRounds.ReleaseTogetherAsync`). A test runs at least three rounds and then more until a round
 tripped the breaker, half the stress budget has passed or CrateDB's heap is above 75 % (`StressRounds.RunUntilTrippedAsync`);
-only then does it skip. Every round checks every writer as before. `StressRoundsTests` (no container, in the CI) pins the
-release and the rounds.
+only then does it skip. `StressRoundsTests` (no container, in the CI) pins the release and the rounds.
 
 Releasing the writers together was not enough: the Performance run 166277 on the CI agent pool tripped nothing in 8
 rounds at the former limits (128 MB guarded, 8 MiB unguarded), while the same rounds tripped on every local run. CrateDB
@@ -275,6 +274,20 @@ CrateDB that runs
 out of heap fails the test with that reason (`CrateMemoryPressureFixture.FailNamingHeapExhaustionAsync`) instead of a
 refused connection; it is not the loud failure the test looks for. The stress CrateDB sets its heap (1 GiB) and memory
 limit (3 GiB) itself (`CrateMemoryPressureFixture.HeapSize`, `MemoryLimitBytes`).
+
+Known limitations of the archive stress tests:
+
+- At 256 KiB every first write fails, so the rounds no longer exercise a partial trip (some shard requests stored, the
+  retry recovers or loses a subset) or the guarded test's precedence check of a second write. A partial trip is covered
+  only by `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` and the unit tests (`MissingRowRetryTests`,
+  `ConflictOutcomeTests`).
+- The rounds do not assert that every write failed loudly; `LoneArchiveWriteBreakerIntegrationTests` covers the premise
+  that one request trips the breaker.
+- The recovery after the reset is checked by the row count, not by the stored values.
+- The search for `OutOfMemoryError` reads the whole container log since the collection started, and a failed log read
+  can replace the original error.
+- `SkipUnlessTheBreakerTripped` runs before the assertion on the failures, so a round without a trip skips even when a
+  write failed in another way (as before this change).
 
 Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
 test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).
