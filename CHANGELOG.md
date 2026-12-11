@@ -15,7 +15,7 @@
 - AB#9381 Fix: a tenant restore no longer takes over another tenant's identities or platform-owned values
   (`docs/tenant-restore-takeover.md`). `RestoredTenantSanitizer` strips the restored, still unattached database (the
   staging database of a replace, else the target): shadow users and clients (`xt_`, any case) with their associations,
-  client mirror copies (`provisionedByParentTenantId`, re-created by identity's mirror reconciliation), persisted OAuth
+  client mirror copies (`provisionedByParentTenantId`, re-created by identity's mirror reconciliation), client mirror rows naming a tenant outside the restored tenant's registered subtree, persisted OAuth
   tokens, authorizations, grants and sessions, the secret defaults (the restore side of AB#9228) and
   `SealedCaller`/`CallerAccessToken` of pipeline executions. The archive's source is read from the ownership marker every
   dump already carries (no format change): an archive that does not record the restoring tenant of this installation,

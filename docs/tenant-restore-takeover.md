@@ -12,6 +12,9 @@ so it must not become a way to set values that only the platform may write. `Res
 database of a restore that replaces an existing tenant (before the system-model check and before the drop), otherwise
 the target database right after `mongorestore` (before the system-model check and the attach).
 
+When the stripping fails, the restore fails closed: the tenant is not attached, a database this restore created is
+dropped again, and the error names the database (`RestoreSanitizeFailureTests`).
+
 ## Never taken over
 
 Whatever the archive is, these are removed or cleared:
@@ -21,6 +24,7 @@ Whatever the archive is, these are removed or cleared:
 | Shadow users (`xt_` user name, any case) and their associations | `RtEntity_SystemIdentityUser` | Only identity creates them on a cross-tenant sign-in; a planted one would claim a user of another tenant. |
 | Shadow clients (`xt_` client id, any case) and their associations | `RtEntity_SystemIdentityClient` | Same, for service accounts of another tenant. |
 | Client mirror copies (a client with `provisionedByParentTenantId`) and their associations | `RtEntity_SystemIdentityClient` | The parent tenant owns them. Identity's mirror reconciliation re-creates every tracked mirror from the parent's rows at its next pass (`ClientMirrorReconciliationInterval`, every 5 minutes by default), so the client is missing in the child for up to one interval after a restore. |
+| Client mirror rows naming a tenant outside the restored tenant's subtree, and their associations | `RtEntity_SystemIdentityClientMirror` (`attributes.childTenantId`) | A row tells identity's mirror reconciliation to copy a client with its secrets into the tenant it names, and that pass does not check the subtree. A row is kept only when the platform registry (system database) records its tenant as a child or grandchild of the restored tenant, compared without case; when the registry cannot be read, every row is removed. A row removed this way leaves its child's mirror untracked: it no longer follows the parent client. |
 | Persisted OAuth tokens, authorizations, grants and server-side sessions | `RtEntity_SystemIdentityOAuthToken`, `…OAuthAuthorization`, `…PersistedGrant`, `…ServerSideSession` | Runtime state; a restored session or refresh token would revive a sign-in. Everybody signs in again. |
 | Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
 | The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
@@ -49,8 +53,11 @@ the archive counts as foreign, which only takes its identity data away, and the 
 The result carries the handling in `CommandResult.IdentityHandling` and a sentence in `CommandResult.Output`.
 References from data to identities of a dropped archive (`createdBy`, recipients) stay as they are and point nowhere.
 
-The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive gains nothing an
-administrator of the tenant could not do anyway: the values above are stripped in every case.
+The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive, or restoring
+with `keepIdentity`, brings identity data an administrator of the tenant could also create through the API (users,
+roles, clients). Everything only the platform writes is stripped in every case, client mirror rows included: those
+are written by the identity service alone, so a restore keeps only the rows that name the tenant's own registered
+descendants.
 
 ## Inventory: what the platform trusts in a restored tenant
 
@@ -65,6 +72,7 @@ Every value a restored tenant database carries that the platform reads without r
 | Users, roles, groups, clients, identity providers, mappings, data policies and permissions | Enforced by provenance: kept from an own archive, dropped from a foreign one unless `keepIdentity`. | `RestoredTenantSanitizer`, `RestoreIdentityDecision` |
 | Shadow users and clients (`xt_`) | Enforced: always removed, identity creates them on sign-in. | `RestoredTenantSanitizer` |
 | Client mirror copies | Enforced: always removed, re-derived from the parent by identity's reconciliation. | `RestoredTenantSanitizer` |
+| Client mirror rows (which client identity copies into which child tenant) | Enforced: kept only for registered descendants of the restored tenant. | `RestoredTenantSanitizer`, `RegisteredDescendants` |
 | OAuth tokens, authorizations, persisted grants, server-side sessions | Enforced: always cleared. | `RestoredTenantSanitizer` |
 | Secret defaults | Enforced: left out of a dump and cleared on restore. | `MongoDumpOptions`, `RestoredTenantSanitizer` |
 | Sealed caller and caller access token of pipeline executions | Enforced: always removed. | `RestoredTenantSanitizer` |
@@ -76,4 +84,6 @@ The stream-data archives in CrateDB are a separate restore and not part of this 
 
 `RestoreStripsPlatformOwnedValuesTests` (one test per stripped value, own archive restored over the tenant),
 `RestoreForeignIdentityTests` (foreign archive into a new tenant, over an existing tenant, without a recorded source,
-with `keepIdentity`), `RestoreIdentityDecisionTests` (the own/foreign rule).
+with `keepIdentity`), `RestoreClientMirrorRowTests` (mirror rows of the own archive and with `keepIdentity`),
+`RestoreIdentityDecisionTests` (the own/foreign rule), `RegisteredDescendantsTests` (which tenants a mirror row may
+name).
