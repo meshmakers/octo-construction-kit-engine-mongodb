@@ -3,7 +3,8 @@
 ## Unreleased
 
 - AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
-  repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin. The
+  repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin and
+  direction (`n`, the largest limit of the call's origins; an origin with a smaller limit is cut to it when read). The
   data source overrides the engine's new `GetRtAssociationParentPagesAsync` with one aggregate per CK type and direction
   (`$match` → `$group` with `$firstN` → `$unwind`, no hint and no sort, so the planner keeps the order of the previous
   find); before, every matching record of every origin was loaded and paged in memory. Same number of commands, items,

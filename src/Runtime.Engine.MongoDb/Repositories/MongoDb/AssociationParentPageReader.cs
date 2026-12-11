@@ -14,8 +14,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
 /// <summary>
 ///     Reads the association records of several parents for one CK type and one direction in one aggregate: per parent
-///     the total and at most its limit of records. The server holds no more than the limit of records per parent
-///     (<c>$firstN</c>, MongoDB 5.2 or later) instead of every matching record.
+///     the total and at most its limit of records. The server holds no more than n records per parent, n being the
+///     largest limit of the parents (<c>$firstN</c>, MongoDB 5.2 or later), instead of every matching record; each parent
+///     is cut to its own limit when the result is read.
 /// </summary>
 /// <remarks>
 ///     <para>
