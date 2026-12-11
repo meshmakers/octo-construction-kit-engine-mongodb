@@ -367,7 +367,7 @@ per CK type of the origins and direction:
   needs a `getMore` as soon as it has more than 101 records (its first batch), so a page never runs more commands than
   it. The server still examines every matching record of the origins (as the count does); only the records it
   holds and returns are bounded: at most `n` per origin instead of every matching record, each returned record its own
-  document. `$firstN` needs MongoDB 5.2 or later. Every aggregate sets `allowDiskUse`, so a large `$group` spills to disk
+  document. `$firstN` needs MongoDB 5.2 or later. The page aggregate sets `allowDiskUse`, so a large `$group` spills to disk
   instead of failing.
 - **Order**: no hint and no `$sort`. The `$match` has the filter of the read of the form without `Take` (also an aggregate
   with that `$match`), so the planner reads the records in the same order as that read, and the records of an origin keep the order the in-memory paging had
