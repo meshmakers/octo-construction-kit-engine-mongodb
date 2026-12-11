@@ -78,6 +78,7 @@ public static class RuntimeEngineBuilderExtensions
         builder.Services.AddTransient<IMongoTenantBackupService, TenantBackupService>();
         // The restore check of service-managed models (System, System.*) between mongorestore and attach.
         builder.Services.AddTransient<RestoreSystemModelGuard>();
+        builder.Services.AddTransient<Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing.RestoredTenantSanitizer>();
 
         builder.Services.AddSingleton<IUserRepositoryAccess, UserRepositoryAccess>();
         builder.Services.AddSingleton<IAdminRepositoryAccess, AdminRepositoryAccess>();

@@ -55,6 +55,7 @@ Where to start reading, not a full list; every class sits in a folder of the rou
 | `src/Runtime.Contracts.MongoDb/TenantLifecycle/**`, `src/Runtime.Engine.MongoDb/Repositories/TenantLifecycle/**` | `docs/tenant-lifecycle-reconciler.md` |
 | `src/Runtime.Contracts.MongoDb/TenantLifecycle/**`, `src/Runtime.Engine.MongoDb/Repositories/TenantLifecycle/**` | `docs/tenant-lifecycle-stores.md` |
 | `src/Runtime.Engine.MongoDb/Repositories/MongoDb/**`, `src/Runtime.Engine.MongoDb/Services/**`, `src/Runtime.Contracts.MongoDb/Services/**` | `docs/tenant-registry-and-clients.md` |
+| `src/Runtime.Engine.MongoDb/Services/RestoreSanitizing/**`, `src/Runtime.Engine.MongoDb/Services/TenantBackupService.cs`, `tests/Runtime.Engine.MongoDb.IntegrationTests/RestoreSanitizing/**`, `tests/StreamData.UnitTests/RestoreSanitizing/**` | `docs/tenant-restore-takeover.md` |
 | `src/Runtime.Contracts.MongoDb/UpgradeGuard/**`, `src/Runtime.Engine.MongoDb/UpgradeGuard/**` | `docs/tenant-upgrade-guard.md` |
 | `tests/**`, `azure-pipelines.yml`, `azure-pipelines-performance.yml` | `docs/test-configuration.md` |
 <!-- <<< end generated: routing -->
@@ -170,6 +171,11 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   the catalog may run after that drop. New restore or attach paths keep that order
   ([docs/ck-model-import.md](docs/ck-model-import.md), "Restore check of service-managed models";
   `RestoreSystemModelCheckTests`, `RestoreSystemModelDeciderTests`).
+- **A restore takes over no platform-owned value and no foreign identity.** A new restore or attach path runs
+  `RestoredTenantSanitizer` on the restored database before the system-model check and the attach, and a new
+  platform-owned collection or field is added to it with a test
+  ([docs/tenant-restore-takeover.md](docs/tenant-restore-takeover.md); `RestoreStripsPlatformOwnedValuesTests`,
+  `RestoreForeignIdentityTests`, `RestoreIdentityDecisionTests`).
 - **A new CK meta-model field survives the Mongo round trip:** entity, `ProcessCk*` write and `TryLookupCkModelAsync`
   read-back, or an entry with a reason in `CkModelReflectionComparer.AllowList`
   ([docs/ck-meta-model-persistence.md](docs/ck-meta-model-persistence.md); `CkMetaModelReflectionGateTests`).

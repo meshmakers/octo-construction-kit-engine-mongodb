@@ -12,6 +12,19 @@
   further read. `$sortArray` needs MongoDB 5.2 or later (FCV 5.2+), which the query already required. No CK model
   change.
 
+- AB#9381 Fix: a tenant restore no longer takes over another tenant's identities or platform-owned values
+  (`docs/tenant-restore-takeover.md`). `RestoredTenantSanitizer` strips the restored, still unattached database (the
+  staging database of a replace, else the target): shadow users and clients (`xt_`, any case) with their associations,
+  client mirror copies (`provisionedByParentTenantId`, re-created by identity's mirror reconciliation), persisted OAuth
+  tokens, authorizations, grants and sessions, the secret defaults (the restore side of AB#9228) and
+  `SealedCaller`/`CallerAccessToken` of pipeline executions. The archive's source is read from the ownership marker every
+  dump already carries (no format change): an archive that does not record the restoring tenant of this installation,
+  or records nothing, is foreign and its `System.Identity` data is dropped; a restore over an existing tenant keeps that
+  tenant's identity data. New optional parameter `keepIdentity` of `ITenantBackupService.RestoreTenantAsync` and
+  `ISystemContext.RestoreTenantAsync` takes a foreign archive's identity data over (logged as a warning). New
+  `CommandResult.IdentityHandling` (`RestoredIdentityHandling`) and a sentence in `Output` say what happened. Also
+  delivers the restore side of AB#10773 (restore strips `xt_` users and clients). No CK model change.
+
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2
   or higher. `MultipleOriginIndirectAssociationsRtQuery` compared the stored association type id (`RtCkId`, no model
@@ -51,6 +64,7 @@
 - AB#10662 Test: an integration test proves that the count-only form (`Take = 0`) counts on the server: every
   association read is an aggregate whose `$group` only counts and returns one document per origin, with the totals of
   the item form, for every direction and filter.
+
 - AB#10609 Test: the `TenantLifecycleStore` tests no longer depend on the tenants other tests leave in the shared
   system database. Each test runs against a store on an empty database of its own, dropped after the test also when it
   fails, so a reconcile claim can only hand out the test's own records and one failure no longer cascades into the next

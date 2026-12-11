@@ -1,0 +1,112 @@
+using MongoDB.Bson;
+using MongoDB.Driver;
+
+using Xunit;
+
+namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
+
+/// <summary>
+///     Raw documents planted into a tenant database before it is dumped, as an edited archive could carry them: an ordinary
+///     user and role with their assignment, shadow (<c>xt_</c>) users and clients, a client mirror copy, persisted OAuth
+///     tokens, authorizations, grants and sessions, a secret default, a queued execution with a sealed caller and one data
+///     entity. Written without the repository, which would refuse most of them.
+/// </summary>
+internal sealed class PlantedTenantData
+{
+    internal const string UserCollection = "RtEntity_SystemIdentityUser";
+    internal const string RoleCollection = "RtEntity_SystemIdentityRole";
+    internal const string ClientCollection = "RtEntity_SystemIdentityClient";
+    internal const string AssociationCollection = "RtAssociation";
+    internal const string SecretDefaultCollection = "RtEntity_SystemCommunicationSecretDefault";
+    internal const string PipelineExecutionCollection = "RtEntity_SystemCommunicationPipelineExecution";
+    internal const string DataCollection = "RtEntity_RestoreSampleData";
+
+    internal static readonly string[] SessionCollections =
+    [
+        "RtEntity_SystemIdentityOAuthToken",
+        "RtEntity_SystemIdentityOAuthAuthorization",
+        "RtEntity_SystemIdentityPersistedGrant",
+        "RtEntity_SystemIdentityServerSideSession"
+    ];
+
+    private PlantedTenantData(string userName, string dataMarker)
+    {
+        UserName = userName;
+        DataMarker = dataMarker;
+    }
+
+    internal string UserName { get; }
+    internal string DataMarker { get; }
+    internal ObjectId UserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId RoleId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId ShadowUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId ShadowClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId MirrorClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId OwnClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId ExecutionId { get; } = ObjectId.GenerateNewId();
+
+    internal static async Task<PlantedTenantData> PlantAsync(IMongoDatabase database, string userName,
+        string dataMarker)
+    {
+        var planted = new PlantedTenantData(userName, dataMarker);
+        await planted.WriteAsync(database);
+        return planted;
+    }
+
+    private async Task WriteAsync(IMongoDatabase database)
+    {
+        await Insert(database, UserCollection,
+            Entity(UserId, "System.Identity/User", ("userName", UserName), ("normalizedUserName", UserName.ToUpperInvariant())),
+            Entity(ShadowUserId, "System.Identity/User", ("userName", "xt_parenttenant_victim"),
+                ("normalizedUserName", "XT_PARENTTENANT_VICTIM")));
+        await Insert(database, RoleCollection, Entity(RoleId, "System.Identity/Role", ("name", "Admins")));
+        await Insert(database, ClientCollection,
+            Entity(OwnClientId, "System.Identity/Client", ("clientId", "tenant-app")),
+            Entity(ShadowClientId, "System.Identity/Client", ("clientId", "XT_parenttenant_service")),
+            Entity(MirrorClientId, "System.Identity/Client", ("clientId", "parent-app"),
+                ("provisionedByParentTenantId", "parenttenant")));
+        await Insert(database, AssociationCollection,
+            RoleAssignment(UserId, "System.Identity/User"),
+            RoleAssignment(ShadowUserId, "System.Identity/User"),
+            RoleAssignment(ShadowClientId, "System.Identity/Client"),
+            RoleAssignment(MirrorClientId, "System.Identity/Client"));
+        foreach (var sessionCollection in SessionCollections)
+        {
+            await Insert(database, sessionCollection,
+                Entity(ObjectId.GenerateNewId(), "System.Identity/Session", ("subjectId", UserId.ToString())));
+        }
+
+        await Insert(database, SecretDefaultCollection,
+            Entity(ObjectId.GenerateNewId(), "System.Communication/SecretDefault", ("name", "planted-default")));
+        await Insert(database, PipelineExecutionCollection,
+            Entity(ExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
+                ("sealedCaller", "enc:v2:planted"), ("callerAccessToken", "enc:v1:planted")));
+        await Insert(database, DataCollection,
+            Entity(ObjectId.GenerateNewId(), "Restore.Sample/Data", ("name", DataMarker)));
+    }
+
+    private BsonDocument RoleAssignment(ObjectId originId, string originCkTypeId) => new()
+    {
+        { "_id", ObjectId.GenerateNewId() },
+        { "originRtId", originId },
+        { "originCkTypeId", originCkTypeId },
+        { "targetRtId", RoleId },
+        { "targetCkTypeId", "System.Identity/Role" },
+        { "associationRoleId", "System.Identity/AssignedRole" }
+    };
+
+    private static BsonDocument Entity(ObjectId id, string ckTypeId, params (string Name, string Value)[] attributes)
+    {
+        var attributeDocument = new BsonDocument();
+        foreach (var (name, value) in attributes)
+        {
+            attributeDocument[name] = value;
+        }
+
+        return new BsonDocument { { "_id", id }, { "ckTypeId", ckTypeId }, { "attributes", attributeDocument } };
+    }
+
+    private static Task Insert(IMongoDatabase database, string collectionName, params BsonDocument[] documents) =>
+        database.GetCollection<BsonDocument>(collectionName)
+            .InsertManyAsync(documents, cancellationToken: TestContext.Current.CancellationToken);
+}

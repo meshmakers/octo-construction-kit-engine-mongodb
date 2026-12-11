@@ -1,0 +1,79 @@
+---
+description: What a tenant restore takes over from an archive and what it strips, the identity data of own and foreign archives
+applies_to: ["src/Runtime.Engine.MongoDb/Services/RestoreSanitizing/**", "src/Runtime.Engine.MongoDb/Services/TenantBackupService.cs", "tests/Runtime.Engine.MongoDb.IntegrationTests/RestoreSanitizing/**", "tests/StreamData.UnitTests/RestoreSanitizing/**"]
+---
+
+# What a tenant restore takes over
+
+`mongorestore` writes the archive's documents straight into the tenant database, past every write rule of the engine
+(read-only and hidden attributes, write channels, ownership). A restore is allowed to anyone who administers the tenant,
+so it must not become a way to set values that only the platform may write. `RestoredTenantSanitizer`
+(`Services/RestoreSanitizing/`) therefore strips the restored database while it is still unattached: the staging
+database of a restore that replaces an existing tenant (before the system-model check and before the drop), otherwise
+the target database right after `mongorestore` (before the system-model check and the attach).
+
+## Never taken over
+
+Whatever the archive is, these are removed or cleared:
+
+| What | Collection / field | Why |
+|---|---|---|
+| Shadow users (`xt_` user name, any case) and their associations | `RtEntity_SystemIdentityUser` | Only identity creates them on a cross-tenant sign-in; a planted one would claim a user of another tenant. |
+| Shadow clients (`xt_` client id, any case) and their associations | `RtEntity_SystemIdentityClient` | Same, for service accounts of another tenant. |
+| Client mirror copies (a client with `provisionedByParentTenantId`) and their associations | `RtEntity_SystemIdentityClient` | The parent tenant owns them. Identity's mirror reconciliation re-creates every tracked mirror from the parent's rows at its next pass (`ClientMirrorReconciliationInterval`, every 5 minutes by default), so the client is missing in the child for up to one interval after a restore. |
+| Persisted OAuth tokens, authorizations, grants and server-side sessions | `RtEntity_SystemIdentityOAuthToken`, `…OAuthAuthorization`, `…PersistedGrant`, `…ServerSideSession` | Runtime state; a restored session or refresh token would revive a sign-in. Everybody signs in again. |
+| Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
+| The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
+
+## Identity data: own or foreign archive
+
+The identity data are every `RtEntity_SystemIdentity*` collection (users, roles, groups, permission roles, clients,
+identity providers, external tenant user mappings, data policies and permissions, resources) and the associations with
+a `System.Identity` type at either end.
+
+The source of an archive is the ownership marker (`tenant_ownership`, see `tenant-database-safety.md`) that every
+tenant database carries into its dump: tenant id and system database of the installation. The restore restores only
+that marker into a scratch database (`<prefix>restoresource_<id>`, dropped again) and reads it there. The dump format
+does not change. That restore is limited to the one collection (`--nsInclude <source>.tenant_ownership`) and writes one
+document, but mongorestore still reads and decompresses the whole archive file once to find it: a restore reads the
+archive one more time than before. A marker read that fails (mongorestore error or exception) does not abort the restore:
+the archive counts as foreign, which only takes its identity data away, and the failure is logged as a warning
+(`RestoreMarkerReadFailureTests`).
+
+| Archive | `RestoredIdentityHandling` | Identity data after the restore |
+|---|---|---|
+| Records the restoring tenant id and this installation | `KeptFromOwnArchive` | The archive's, minus what is never taken over. |
+| Records another tenant or installation, or **no source at all** | `DroppedForeignArchive` | None of the archive's. A restore over an existing tenant keeps that tenant's identity data: it is copied from the tenant's database into the staging database before the drop (identity collections and the associations between identity entities). A new tenant has no users afterwards. |
+| Foreign, restored with `keepIdentity: true` | `TakenOverByKeepIdentity` | The archive's, minus what is never taken over. Logged as a warning. |
+
+The result carries the handling in `CommandResult.IdentityHandling` and a sentence in `CommandResult.Output`.
+References from data to identities of a dropped archive (`createdBy`, recipients) stay as they are and point nowhere.
+
+The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive gains nothing an
+administrator of the tenant could not do anyway: the values above are stripped in every case.
+
+## Inventory: what the platform trusts in a restored tenant
+
+Every value a restored tenant database carries that the platform reads without re-checking, with the decision for it.
+
+| Value | Decision | Where |
+|---|---|---|
+| Runtime entities and associations of the tenant's own models and configuration entities | Owned by the tenant: taken over as-is. Attribute write rules (read-only, method-only) are not re-applied; the values act only inside the tenant. | - |
+| Construction kit models other than the service-managed ones | Owned by the tenant: taken over as-is. | - |
+| Service-managed CK models (`System`, `System.*`) | Enforced: must be genuine published models, older ones are raised. | `RestoreSystemModelGuard` |
+| Ownership marker and system-database marker | Enforced: never restored, the restore writes its own claim. | `TenantBackupService` |
+| Users, roles, groups, clients, identity providers, mappings, data policies and permissions | Enforced by provenance: kept from an own archive, dropped from a foreign one unless `keepIdentity`. | `RestoredTenantSanitizer`, `RestoreIdentityDecision` |
+| Shadow users and clients (`xt_`) | Enforced: always removed, identity creates them on sign-in. | `RestoredTenantSanitizer` |
+| Client mirror copies | Enforced: always removed, re-derived from the parent by identity's reconciliation. | `RestoredTenantSanitizer` |
+| OAuth tokens, authorizations, persisted grants, server-side sessions | Enforced: always cleared. | `RestoredTenantSanitizer` |
+| Secret defaults | Enforced: left out of a dump and cleared on restore. | `MongoDumpOptions`, `RestoredTenantSanitizer` |
+| Sealed caller and caller access token of pipeline executions | Enforced: always removed. | `RestoredTenantSanitizer` |
+| Blueprint installations and blueprint backups, AutoIncrement counters, the sync origin of a copy, `System.AI` registries | Not decided yet: taken over as-is until a later step decides them. | - |
+
+The stream-data archives in CrateDB are a separate restore and not part of this inventory.
+
+## Tests
+
+`RestoreStripsPlatformOwnedValuesTests` (one test per stripped value, own archive restored over the tenant),
+`RestoreForeignIdentityTests` (foreign archive into a new tenant, over an existing tenant, without a recorded source,
+with `keepIdentity`), `RestoreIdentityDecisionTests` (the own/foreign rule).

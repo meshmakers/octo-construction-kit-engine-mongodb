@@ -262,10 +262,17 @@ public interface ISystemContext : ITenantContext
     /// is restored with the override only when <paramref name="attachTenant"/> is false: attaching it would
     /// register one database in two instances, so detach it in that instance first.
     /// </param>
+    /// <param name="keepIdentity">
+    /// Takes the identity data of a foreign archive over (a migration between tenants). By default the identity data of
+    /// an archive that does not record this tenant of this installation as its source is dropped, and a restore over an
+    /// existing tenant keeps that tenant's identity data. The opt-in is logged and named in the result. Shadow users and
+    /// clients, client mirror copies and persisted tokens, authorizations, grants and sessions are never taken over.
+    /// </param>
     /// <returns>Command result indicating success or failure of the restore operation</returns>
     Task<CommandResult> RestoreTenantAsync(string tenantId, string databaseName, string archiveFilePath,
         string? sourceDatabaseName = null, bool dropExistingTenant = true, bool attachTenant = true,
-        TimeSpan? timeout = null, CancellationToken? cancellationToken = null, bool overrideForeignOwnership = false);
+        TimeSpan? timeout = null, CancellationToken? cancellationToken = null, bool overrideForeignOwnership = false,
+        bool keepIdentity = false);
 
     /// <summary>
     /// Clones an existing tenant into a new temporary tenant via dump+restore. The caller
