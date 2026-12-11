@@ -1,0 +1,206 @@
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.TenantOwnership;
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+using MongoDB.Bson;
+using MongoDB.Driver;
+
+namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
+
+/// <summary>
+///     Removes from a restored, not yet attached tenant database what a restore never takes over from an archive, and
+///     replaces the identity data of a foreign archive with the target tenant's own. Works on the raw collections: the
+///     archive's documents were never written through the repository, so none of its write rules applies to them.
+/// </summary>
+internal class RestoredTenantSanitizer(
+    IAdminRepositoryAccess adminRepositoryAccess,
+    IOptions<OctoSystemConfiguration> systemConfiguration,
+    ILogger<RestoredTenantSanitizer> logger)
+{
+    private const string AssociationCollectionName = "RtAssociation";
+    private const string IdentityCollectionPrefix = "RtEntity_SystemIdentity";
+    private const string ShadowPrincipalPattern = "^xt_";
+    private const string IdentityCkTypePattern = @"^System\.Identity(-[0-9][^/]*)?/";
+
+    private const string UserCollectionName = "RtEntity_SystemIdentityUser";
+    private const string ClientCollectionName = "RtEntity_SystemIdentityClient";
+    private const string PipelineExecutionCollectionName = "RtEntity_SystemCommunicationPipelineExecution";
+
+    private static readonly string[] AlwaysClearedCollectionNames =
+    [
+        "RtEntity_SystemIdentityOAuthToken",
+        "RtEntity_SystemIdentityOAuthAuthorization",
+        "RtEntity_SystemIdentityPersistedGrant",
+        "RtEntity_SystemIdentityServerSideSession",
+        "RtEntity_SystemCommunicationSecretDefault"
+    ];
+
+    private static readonly string[] SealedCallerAttributePaths =
+        ["attributes.sealedCaller", "attributes.callerAccessToken"];
+
+    /// <summary>
+    ///     The source the archive's ownership marker records, read from <paramref name="scratchDatabaseName" /> into which
+    ///     only that marker was restored; <c>null</c> when the archive carries none.
+    /// </summary>
+    public async Task<ArchiveSourceTenant?> ReadArchiveSourceAsync(string scratchDatabaseName,
+        CancellationToken cancellationToken)
+    {
+        var marker = await OpenDatabase(scratchDatabaseName)
+            .GetCollection<TenantOwnershipRecord>(TenantOwnershipStore.CollectionName)
+            .Find(record => record.Id == TenantOwnershipRecord.DocumentId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return marker == null ? null : new ArchiveSourceTenant(marker.TenantId, marker.OwnerSystemDatabaseName);
+    }
+
+    /// <summary>
+    ///     Strips <paramref name="databaseName" />: shadow users and clients (<c>xt_</c>) with their associations, client
+    ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
+    ///     tokens, authorizations, grants and sessions, secret defaults, and the sealed caller of executions. For
+    ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
+    ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
+    /// </summary>
+    public async Task SanitizeAsync(string databaseName, RestoredIdentityHandling identityHandling,
+        string? targetIdentityDatabaseName, CancellationToken cancellationToken)
+    {
+        var database = OpenDatabase(databaseName);
+        if (identityHandling == RestoredIdentityHandling.DroppedForeignArchive)
+        {
+            await RemoveIdentityDataAsync(database, cancellationToken);
+            if (targetIdentityDatabaseName != null)
+            {
+                await CopyIdentityDataAsync(OpenDatabase(targetIdentityDatabaseName), database, cancellationToken);
+            }
+        }
+
+        var shadowUsers = await RemoveEntitiesAsync(database, UserCollectionName,
+            ShadowNameFilter("attributes.userName", "attributes.normalizedUserName"), cancellationToken);
+        var shadowClients = await RemoveEntitiesAsync(database, ClientCollectionName,
+            ShadowNameFilter("attributes.clientId"), cancellationToken);
+        var mirrorCopies = await RemoveEntitiesAsync(database, ClientCollectionName, MirrorCopyFilter(),
+            cancellationToken);
+        foreach (var collectionName in AlwaysClearedCollectionNames)
+        {
+            await database.GetCollection<BsonDocument>(collectionName)
+                .DeleteManyAsync(FilterDefinition<BsonDocument>.Empty, cancellationToken);
+        }
+
+        await RemoveSealedCallersAsync(database, cancellationToken);
+        logger.LogInformation(
+            "Restored database '{DatabaseName}': identity data {IdentityHandling}; removed {ShadowUsers} shadow users, " +
+            "{ShadowClients} shadow clients and {MirrorCopies} client mirror copies; cleared tokens, authorizations, " +
+            "grants, sessions, secret defaults and sealed callers", databaseName, identityHandling, shadowUsers,
+            shadowClients, mirrorCopies);
+    }
+
+    private async Task RemoveIdentityDataAsync(IMongoDatabase database, CancellationToken cancellationToken)
+    {
+        foreach (var collectionName in await IdentityCollectionNamesAsync(database, cancellationToken))
+        {
+            await database.GetCollection<BsonDocument>(collectionName)
+                .DeleteManyAsync(FilterDefinition<BsonDocument>.Empty, cancellationToken);
+        }
+
+        await Associations(database).DeleteManyAsync(TouchesIdentityFilter(), cancellationToken);
+    }
+
+    private static async Task CopyIdentityDataAsync(IMongoDatabase targetIdentityDatabase,
+        IMongoDatabase restoredDatabase, CancellationToken cancellationToken)
+    {
+        foreach (var collectionName in await IdentityCollectionNamesAsync(targetIdentityDatabase, cancellationToken))
+        {
+            var documents = await targetIdentityDatabase.GetCollection<BsonDocument>(collectionName)
+                .Find(FilterDefinition<BsonDocument>.Empty).ToListAsync(cancellationToken);
+            await UpsertAsync(restoredDatabase.GetCollection<BsonDocument>(collectionName), documents,
+                cancellationToken);
+        }
+
+        var identityAssociations = await Associations(targetIdentityDatabase)
+            .Find(BetweenIdentitiesFilter()).ToListAsync(cancellationToken);
+        await UpsertAsync(Associations(restoredDatabase), identityAssociations, cancellationToken);
+    }
+
+    private static async Task<long> RemoveEntitiesAsync(IMongoDatabase database, string collectionName,
+        FilterDefinition<BsonDocument> filter, CancellationToken cancellationToken)
+    {
+        var collection = database.GetCollection<BsonDocument>(collectionName);
+        var removedIds = await collection.Find(filter).Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync(cancellationToken);
+        if (removedIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var idValues = removedIds.Select(document => document["_id"]).ToList();
+        var idsAsText = idValues.Select(id => (BsonValue)id.ToString()!);
+        var allIdForms = idValues.Concat(idsAsText).ToList();
+        await collection.DeleteManyAsync(Builders<BsonDocument>.Filter.In("_id", idValues), cancellationToken);
+        await Associations(database).DeleteManyAsync(Builders<BsonDocument>.Filter.Or(
+            Builders<BsonDocument>.Filter.In("originRtId", allIdForms),
+            Builders<BsonDocument>.Filter.In("targetRtId", allIdForms)), cancellationToken);
+        return idValues.Count;
+    }
+
+    private static async Task RemoveSealedCallersAsync(IMongoDatabase database, CancellationToken cancellationToken)
+    {
+        var update = Builders<BsonDocument>.Update.Combine(
+            SealedCallerAttributePaths.Select(path => Builders<BsonDocument>.Update.Unset(path)));
+        var anySealedCaller = Builders<BsonDocument>.Filter.Or(
+            SealedCallerAttributePaths.Select(path => Builders<BsonDocument>.Filter.Exists(path)));
+        await database.GetCollection<BsonDocument>(PipelineExecutionCollectionName)
+            .UpdateManyAsync(anySealedCaller, update, cancellationToken: cancellationToken);
+    }
+
+    private static async Task UpsertAsync(IMongoCollection<BsonDocument> collection,
+        IReadOnlyCollection<BsonDocument> documents, CancellationToken cancellationToken)
+    {
+        if (documents.Count == 0)
+        {
+            return;
+        }
+
+        var replacements = documents.Select(document => new ReplaceOneModel<BsonDocument>(
+            Builders<BsonDocument>.Filter.Eq("_id", document["_id"]), document) { IsUpsert = true });
+        await collection.BulkWriteAsync(replacements, cancellationToken: cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<string>> IdentityCollectionNamesAsync(IMongoDatabase database,
+        CancellationToken cancellationToken)
+    {
+        var collectionNames = await (await database.ListCollectionNamesAsync(cancellationToken: cancellationToken))
+            .ToListAsync(cancellationToken);
+        return collectionNames.Where(name => name.StartsWith(IdentityCollectionPrefix, StringComparison.Ordinal))
+            .ToList();
+    }
+
+    private static FilterDefinition<BsonDocument> ShadowNameFilter(params string[] namePaths) =>
+        Builders<BsonDocument>.Filter.Or(namePaths.Select(path =>
+            Builders<BsonDocument>.Filter.Regex(path, new BsonRegularExpression(ShadowPrincipalPattern, "i"))));
+
+    private static FilterDefinition<BsonDocument> MirrorCopyFilter() =>
+        Builders<BsonDocument>.Filter.And(
+            Builders<BsonDocument>.Filter.Exists("attributes.provisionedByParentTenantId"),
+            Builders<BsonDocument>.Filter.Ne("attributes.provisionedByParentTenantId", BsonNull.Value),
+            Builders<BsonDocument>.Filter.Ne("attributes.provisionedByParentTenantId", string.Empty));
+
+    private static FilterDefinition<BsonDocument> TouchesIdentityFilter() =>
+        Builders<BsonDocument>.Filter.Or(IsIdentityType("originCkTypeId"), IsIdentityType("targetCkTypeId"));
+
+    private static FilterDefinition<BsonDocument> BetweenIdentitiesFilter() =>
+        Builders<BsonDocument>.Filter.And(IsIdentityType("originCkTypeId"), IsIdentityType("targetCkTypeId"));
+
+    private static FilterDefinition<BsonDocument> IsIdentityType(string ckTypeIdPath) =>
+        Builders<BsonDocument>.Filter.Regex(ckTypeIdPath, new BsonRegularExpression(IdentityCkTypePattern));
+
+    private static IMongoCollection<BsonDocument> Associations(IMongoDatabase database) =>
+        database.GetCollection<BsonDocument>(AssociationCollectionName);
+
+    private IMongoDatabase OpenDatabase(string databaseName)
+    {
+        var adminClient = adminRepositoryAccess.GetRepositoryClient(systemConfiguration.Value.SystemDatabaseName);
+        return ((MongoRepository)adminClient.GetRepository(databaseName)).Database;
+    }
+}
