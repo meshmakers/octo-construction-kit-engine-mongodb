@@ -156,23 +156,25 @@ public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
                 else if (e.Stage == IndexUpgradeSectionStage.Acquired && e.Section > waitedInSection &&
                          waiterGoneAtSection == null)
                 {
-                    // The lock is ours again. The yield gives the import no guaranteed turn, so it may take the lock only
-                    // after a later section: check at every later section until its waiter marker is gone (a waiter
-                    // deletes its marker right after it acquired; one that timed out would delete it too, but the import
-                    // is asserted to succeed below).
+                    // The lock is ours again: check at every later section until the import's waiter marker is gone (a
+                    // waiter deletes its marker right after it acquired; one that timed out would delete it too, but the
+                    // import is asserted to succeed below). With the barrier below it is gone at the next section.
                     var now = await WaiterIdsAsync(tenant);
                     if (!waiterIds.Intersect(now).Any())
                     {
                         waiterGoneAtSection = e.Section;
                     }
                 }
-                else if (e.Stage == IndexUpgradeSectionStage.Released && !importAwaited && e.Section > waitedInSection &&
+                else if (e.Stage == IndexUpgradeSectionStage.Yielded && !importAwaited && e.Section == waitedInSection &&
                          import != null)
                 {
-                    // Barrier outside the lock, at the first release after the section the import waited for (that
-                    // section still yields to it first): both imports - also the second one, a new collection - are done
-                    // before the next section reads the metadata, so the run must pick the new collection up. It does
-                    // not depend on how fast the first import's tail (model Available, re-validation) is.
+                    // Explicit hand-over: the yield itself gives the import no guaranteed turn, and the
+                    // import makes its model Available only in a separate step after it released the lock. A model
+                    // still Importing when the next section reads the metadata leaves its collections for the next run
+                    // (the documented contract). So the barrier sits here, after the yield of the section the import
+                    // waited for, outside the lock and before the next section acquires and reads the metadata: both
+                    // imports - also the second one, a new collection - finish completely first, and the run must pick
+                    // the remaining collections and the new one up in every interleaving.
                     importAwaited = true;
                     await import;
                 }

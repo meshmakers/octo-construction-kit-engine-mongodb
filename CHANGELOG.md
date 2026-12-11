@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AB#10588 Test: `ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest` is
+  deterministic. It awaited the imports only at the release of a later section, so the section before it could read
+  the metadata while the import's model was still Importing (the import sets it Available after it released the lock);
+  then the remaining collections of that model were left for the next run and the same-run assertion failed under load.
+  The barrier now sits at the yield of the section the import waited for, outside the lock and before the next section
+  reads the metadata; every assertion is unchanged. `docs/runtime-query-paging.md` no longer says that a collection an
+  import created meanwhile is always upgraded in the same run. No engine change.
 - AB#10764 Test: `RecordValueImportRejectionTests` run the import's refusal of a bad Record value against MongoDB: a
   seed with plain text for `Test/Contacts.Name` is refused with the record-rejection error, a record with a member that
   does not belong to it is refused with the unknown-attribute error, and neither import writes any entity of the seed;
