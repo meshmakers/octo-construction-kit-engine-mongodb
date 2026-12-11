@@ -240,7 +240,11 @@ public class ImportAfterArchiveTests(ImportTestCkModelFixture fixture)
             ckTypeId: Test/Customer
             attributes:
               - id: Test/Contacts.Name
-                value: Customer 1
+                value:
+                  ckRecordId: Test/ContactName
+                  attributes:
+                    - id: Test/Contacts.LastName
+                      value: Customer 1
             associations:
               - roleId: Test/CustomerMeasuringPoint
                 targetRtId: {{MeasuringPointId}}
