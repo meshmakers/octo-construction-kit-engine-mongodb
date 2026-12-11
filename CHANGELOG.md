@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10458 Fix (docs only): the large-batch query of `docs/runtime-read-guard.md` adds each `sum(...)` term
+  with `or vector(0)`.
+  `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
+  (no effective-take series started within the hour) and nothing while only new series existed. The remark of
+  `RuntimeReadGuardMetrics` says the same. Checked with promtool unit tests (only old, only new, both, no series).
+  No behaviour changed (only the XML remark of the class).
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
   `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once
