@@ -205,6 +205,22 @@ public class AssociationPagingIntegrationTests(ImportTestCkModelFixture fixture)
         var stages = AssociationParentPageReader.BuildStages(AssociationParentPageReader.TargetRtIdField,
             new Dictionary<OctoObjectId, int> { [bigCountry] = 7, [smallCountry] = 1 });
         Assert.Equal(7, stages.Single(s => s.Contains("$group"))["$group"]["items"]["$firstN"]["n"].ToInt32());
+
+        // An origin with limit 0 gets a null input: the server returns its count and no record, also when the other
+        // origins of the aggregate have records left. Any, skip 0, take 7: the big country's 29 inbound records fill the
+        // window (outbound limit 0), the others keep 4, 6 and 4 for the outbound read (n = 6). Counted by running the
+        // recorded pipeline again, before the reader's cut.
+        var raw = await AssociationRawMongo.OpenRawAsync(fixture);
+        var (anyPage, anyReads) = await ProfileAsync(seed, () => GetAsync(seed, GraphDirections.Any, NoFilter, 0, 7));
+        var outbound = anyReads.Single(r => Stage(r, "$group")?["_id"] == "$originRtId" &&
+                                            HasOrigin(r, seed.BigCountry));
+        Assert.Equal(6, Stage(outbound, "$group")!["items"]["$firstN"]["n"].ToInt32());
+        var loaded = await LoadedRecordsPerOriginAsync(raw, outbound);
+        Assert.True(loaded.ContainsKey(bigCountry.ToString()), "the limit-0 origin keeps its count document");
+        Assert.Equal(0, loaded[bigCountry.ToString()]);
+        Assert.Contains(loaded, kvp => kvp.Key != bigCountry.ToString() && kvp.Value > 0);
+        AssertSameResult(seed, await GetAsync(seed, GraphDirections.Any, NoFilter, null, null), anyPage, 0, 7,
+            "Any, skip 0, take 7, limit-0 origin");
     }
 
     /// <summary>
