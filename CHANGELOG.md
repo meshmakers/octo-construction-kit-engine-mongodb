@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
+  repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin and
+  direction (`n`, the largest limit of the call's origins; an origin with a smaller limit is cut to it when read). The
+  data source overrides the engine's new `GetRtAssociationParentPagesAsync` with one aggregate per CK type and direction
+  (`$match` → `$group` with `$firstN` → `$unwind`, no hint and no sort, so the planner keeps the order of the previous
+  read, an aggregate with the same `$match`); before, every matching record of every origin was loaded and paged in
+  memory. No more commands than before; items, order and totals unchanged. The server still examines every matching
+  record of the origins; only the records it holds and returns are bounded. Needs the engine package with `GetRtAssociationParentPagesAsync` and MongoDB 5.2 or later
+  (`$firstN`). `docs/runtime-query-paging.md` ("Association records of several origins").
+
+- AB#10662 Test: an integration test proves that the count-only form (`Take = 0`) counts on the server: every
+  association read is an aggregate whose `$group` only counts and returns one document per origin, with the totals of
+  the item form, for every direction and filter.
 - AB#10609 Test: the `TenantLifecycleStore` tests no longer depend on the tenants other tests leave in the shared
   system database. Each test runs against a store on an empty database of its own, dropped after the test also when it
   fails, so a reconcile claim can only hand out the test's own records and one failure no longer cascades into the next
