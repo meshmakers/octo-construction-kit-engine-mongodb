@@ -66,9 +66,10 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         for (var round = 0; round < Rounds; round++)
         {
-            var rig = await Rig.CreateAsync(fixture, ct);
+            var rig = new Rig(fixture, ct);
             try
             {
+                await rig.SeedAsync();
                 var outcomes = new Exception?[Rollups, Buckets];
                 var tripsBefore = await fixture.BreakerTripsAsync(ct);
                 await fixture.SetQueryBreakerLimitAsync(BreakerLimit, ct);
@@ -133,9 +134,10 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
 
         for (var round = 0; round < Rounds; round++)
         {
-            var rig = await Rig.CreateAsync(fixture, ct);
+            var rig = new Rig(fixture, ct);
             try
             {
+                await rig.SeedAsync();
                 // Generation 1 of every rollup without memory pressure: the complete, live generation. It must succeed:
                 // at the default limits nothing may be lost.
                 for (var r = 0; r < Rollups; r++)
@@ -228,7 +230,7 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
         private readonly CrateDbArchiveRecomputeExecutor[] _executors;
         private readonly CancellationToken _ct;
 
-        private Rig(CrateMemoryPressureFixture fixture, CancellationToken ct)
+        public Rig(CrateMemoryPressureFixture fixture, CancellationToken ct)
         {
             _fixture = fixture;
             _ct = ct;
@@ -264,30 +266,28 @@ public class RollupUnderMemoryPressureIntegrationTests(CrateMemoryPressureFixtur
         public ArchiveSnapshot Source { get; }
 
         /// <summary>
-        ///     Every statement of the rig runs with <paramref name="ct" />, the token of the test's
-        ///     <see cref="StressTestBudget" />.
+        ///     Creates and fills the source and creates the rollups. Every statement of the rig runs with the token of the
+        ///     test's <see cref="StressTestBudget" />. The test calls it inside the <c>try</c> whose <c>finally</c> runs
+        ///     <see cref="DropAsync" />, so a seed that runs out of the budget leaves no tables behind.
         /// </summary>
-        public static async Task<Rig> CreateAsync(CrateMemoryPressureFixture fixture, CancellationToken ct)
+        public async Task SeedAsync()
         {
-            var rig = new Rig(fixture, ct);
-            await fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(rig._sourceTable,
+            await _fixture.SqlAsync(ArchiveDdlGenerator.GenerateCreateTable(_sourceTable,
                 [new ArchiveColumnDdl("Value", new CrateColumnType.Primitive("DOUBLE PRECISION"), false, false)],
-                numberOfShards: 4, numberOfReplicas: 0), ct);
+                numberOfShards: 4, numberOfReplicas: 0), _ct);
             // Four rows an hour per entity; the value repeats every 97 rows so that a lost row changes the sum.
             var originMs = new DateTimeOffset(Origin).ToUnixTimeMilliseconds();
-            await fixture.SqlAsync(
-                $"INSERT INTO {rig._sourceTable} (\"rtid\", \"timestamp\", \"cktypeid\", \"value\") " +
+            await _fixture.SqlAsync(
+                $"INSERT INTO {_sourceTable} (\"rtid\", \"timestamp\", \"cktypeid\", \"value\") " +
                 $"SELECT 'rt' || CAST(CAST(generate_series AS BIGINT) % {Entities} AS TEXT), " +
                 $"CAST({originMs} + (CAST(generate_series AS BIGINT) / {Entities}) * 900000 AS TIMESTAMP WITH TIME ZONE), " +
                 $"'Test/Sensor-1', (CAST(generate_series AS BIGINT) % 97) * 1.5 " +
-                $"FROM generate_series(0, {Entities * 4 * Buckets - 1})", ct);
-            await fixture.SqlAsync($"REFRESH TABLE {rig._sourceTable}", ct);
-            for (var r = 0; r < Rollups; r++)
+                $"FROM generate_series(0, {Entities * 4 * Buckets - 1})", _ct);
+            await _fixture.SqlAsync($"REFRESH TABLE {_sourceTable}", _ct);
+            for (var rollup = 0; rollup < Rollups; rollup++)
             {
-                await rig._repositories[r].EnsureArchiveCreatedAsync(rig._rollupArchives[r]);
+                await _repositories[rollup].EnsureArchiveCreatedAsync(_rollupArchives[rollup]);
             }
-
-            return rig;
         }
 
         public CrateDbStreamDataRepository Repository(int rollup) => _repositories[rollup];

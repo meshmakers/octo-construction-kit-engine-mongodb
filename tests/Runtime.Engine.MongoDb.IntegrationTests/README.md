@@ -42,7 +42,10 @@ suite in about 6 minutes.
   skipped with "The CrateDB memory breaker never tripped" in most runs, with 2, 4 and 8 CPUs alike, and passed in the one
   run without a limit; the other three stress tests tripped the breaker and passed every time. A skip proves nothing and
   fails nothing; the nightly Linux run (`octo-construction-kit-engine-mongodb-Performance`) tripped the breaker in all four
-  tests (runs 79174, 71153, 70255).
+  tests (runs 79174, 71153, 70255). Later both archive tests skipped locally on a cold JVM or a loaded machine and in the
+  Performance run 164461, because their writers did not overlap by chance any more, and again in the Performance run
+  166277 with every writer released together. Since then the breaker limit lies below one shard request, so every
+  request trips it: see *Stress tests* below.
 - **One container per CrateDB fixture.** Each CrateDB fixture belongs to exactly one xUnit collection, so it starts one
   container, and the tests that share it run one after the other. At most three CrateDB containers exist at once (two
   without the stress tests).
@@ -237,7 +240,7 @@ Tests that put a component under real load for minutes carry `[Trait("Category",
 
 | Test | Proves | Fast coverage in the CI |
 |---|---|---|
-| `ArchiveWriteUnderMemoryPressureIntegrationTests` | guarded and unguarded archive writes store what they report or throw `StreamDataWriteIncompleteException` | `MissingRowRetryTests`, `ConflictOutcomeTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (a `CHECK` constraint makes CrateDB drop rows without an error, < 1 s) |
+| `ArchiveWriteUnderMemoryPressureIntegrationTests`, `LoneArchiveWriteBreakerIntegrationTests` | guarded and unguarded archive writes store what they report or throw `StreamDataWriteIncompleteException` after one retry; one writer alone trips the breaker, and its write stores every row once the limit is reset | `MissingRowRetryTests`, `ConflictOutcomeTests` (unit), `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` (a `CHECK` constraint makes CrateDB drop rows without an error, < 1 s) |
 | `RollupUnderMemoryPressureIntegrationTests` | forward aggregation and recompute write every row or fail loudly; a failed recompute keeps the previous generation | `RollupSourceGenerationReadTests`, `CrateDbArchiveRecomputeExecutorTests` (unit), `StreamDataWriteLoss/RollupShortfallIntegrationTests` (a wrapped client deletes rows after the statement, < 1 s each) |
 
 Decision (Reimar, 2026-11-09): stress tests do not belong in the integration suite. They took a local full run from about
@@ -247,6 +250,45 @@ the stress tests run in the pipeline `octo-construction-kit-engine-mongodb-Perfo
 test is a correctness finding: the write lost rows silently or the recompute flipped to an incomplete generation. A
 stress test that saw no breaker trip is skipped with that reason, it never passes without proving anything.
 
+The archive tests make the trip likely instead of leaving it to chance. Their writers used to start one after the
+other, so on a cold JVM or a loaded machine their statements did not overlap and nothing tripped. Each test now first runs
+one uncounted warm-up round at the default limits (it opens a connection per writer and warms CrateDB and the client),
+every writer builds its data points before a round starts, and all writers are released together
+(`StreamDataWriteLoss/StressRounds.ReleaseTogetherAsync`). A test runs at least three rounds and then more until a round
+tripped the breaker, half the stress budget has passed or CrateDB's heap is above 75 % (`StressRounds.RunUntilTrippedAsync`);
+only then does it skip. `StressRoundsTests` (no container, in the CI) pins the release and the rounds.
+
+Releasing the writers together was not enough: the Performance run 166277 on the CI agent pool tripped nothing in 8
+rounds at the former limits (128 MB guarded, 8 MiB unguarded), while the same rounds tripped on every local run. CrateDB
+6.4.6 accounts every shard request of an insert against the query breaker while the request runs (`TransportShardAction`,
+"upsert request"); one shard request of these writes (about 400 rows of about 2 KB) stays below those limits, so the
+breaker tripped only while several requests ran at once, which a fast agent avoids. Both archive tests therefore set
+256 KiB (`ArchiveStressData.BreakerLimitBelowOneShardRequest`), about a quarter of one shard request: every request trips
+on its own, whatever the timing (a round trips 192 times guarded and 96 times unguarded: every shard request of every
+statement, and of its retry). CrateDB answers such an insert without an error, so every write of a round must end in
+`StreamDataWriteIncompleteException` after the client's one retry; a write that reports success with rows missing, or
+any other error, fails the test. `LoneArchiveWriteBreakerIntegrationTests` pins the premise with the write of one
+writer and no other (it fails at 8 MiB), and that the same write stores every row once the limit is reset. With the
+former 25.5 MB unguarded limit the rounds once filled CrateDB's heap until its JVM stopped with `OutOfMemoryError`. A
+CrateDB that runs
+out of heap fails the test with that reason (`CrateMemoryPressureFixture.FailNamingHeapExhaustionAsync`) instead of a
+refused connection; it is not the loud failure the test looks for. The stress CrateDB sets its heap (1 GiB) and memory
+limit (3 GiB) itself (`CrateMemoryPressureFixture.HeapSize`, `MemoryLimitBytes`).
+
+Known limitations of the archive stress tests:
+
+- At 256 KiB every first write fails, so the rounds no longer exercise a partial trip (some shard requests stored, the
+  retry recovers or loses a subset) or the guarded test's precedence check of a second write. A partial trip is covered
+  only by `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests` and the unit tests (`MissingRowRetryTests`,
+  `ConflictOutcomeTests`).
+- The rounds do not assert that every write failed loudly; `LoneArchiveWriteBreakerIntegrationTests` covers the premise
+  that one request trips the breaker.
+- The recovery after the reset is checked by the row count, not by the stored values.
+- The search for `OutOfMemoryError` reads the whole container log since the collection started, and a failed log read
+  can replace the original error.
+- `SkipUnlessTheBreakerTripped` runs before the assertion on the failures, so a round without a trip skips even when a
+  write failed in another way (as before this change).
+
 Every memory-pressure test runs within a wall-clock budget (`StreamDataWriteLoss/StressTestBudget`, 15 minutes per
 test, `OCTO_TEST_CRATE_STRESS_BUDGET` overrides it with a `TimeSpan` such as `00:30:00`; a test takes about 3 minutes).
 Under a tight breaker a CrateDB statement can stay in `sys.jobs` without ever returning; without the budget the test, and
@@ -255,8 +297,10 @@ take it, and the calls of the code under test that accept a token), the wait end
 statements still running are listed, killed (`KILL ALL`) and the breaker is reset, and the test fails with a
 `TimeoutException` naming them. `KILL ALL` only reaches the collection's own container: the connection is built from the
 container the fixture started (its host name and mapped port), never from a configured connection string, and nothing is
-sent unless that container reports itself running. The tests drop their tables in `finally` with a clean-up token of
-their own (`StressTestBudget.RunCleanupAsync`, 2 minutes), so a timeout leaves no tables to the next test.
+sent unless that container reports itself running. Every round creates its tables inside a `try` (the rollup tests seed
+their source there too, `Rig.SeedAsync`) whose `finally` drops the tenant's tables with a clean-up token of its own
+(`StressTestBudget.RunCleanupAsync`, 2 minutes), so a round that fails, also while seeding, leaves no tables to the next
+round or test. After a timeout the clean-up runs once the abandoned round ends, which the killed statements let it do.
 `StressTestBudgetTests` and `CrateMemoryPressureKillTargetTests` (no container, in the CI) pin these paths.
 
 Run them locally (Docker running, solution built in DebugL):

@@ -37,7 +37,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 ///         from the next collection on, so every hit appears as an increase. The value lags one export interval behind
 ///         the log line. The effective-take histogram is not observable: a new series starts with its first
 ///         recording, so <c>increase()</c> over its <c>_count</c> misses the first batch of a series. Query new
-///         series separately (<c>..._count unless ..._count offset 1h</c>, see docs/runtime-read-guard.md).
+///         series separately (<c>..._count unless ..._count offset 1h</c>, see docs/runtime-read-guard.md) and add
+///         each <c>sum(...)</c> term with <c>or vector(0)</c>: <c>sum()</c> over no series is empty, and an empty term
+///         empties the whole sum, in the steady state as well as while only new series exist.
 ///     </para>
 ///     <para>
 ///         <b>Known limitation:</b> the "exported as 0 first" mark is kept per series, not per metric reader. A host

@@ -79,7 +79,8 @@ internal static class TestContainerLimits
 
     /// <summary>
     ///     CrateDB JVM heap (<c>CRATE_HEAP_SIZE</c>) of the CrateDB containers of the CI suite
-    ///     (<c>BlueprintArchiveActivationFixture</c>, <c>CrateStagingCopyFixture</c>, <c>CrateMemoryPressureFixture</c>).
+    ///     (<c>BlueprintArchiveActivationFixture</c>, <c>CrateStagingCopyFixture</c>). The stress CrateDB
+    ///     (<c>CrateMemoryPressureFixture</c>) sets its own heap.
     /// </summary>
     public const string CrateHeapSize = "1g";
 
