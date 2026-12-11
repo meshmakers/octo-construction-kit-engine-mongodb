@@ -26,6 +26,26 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         ? image
         : "crate:6.4.6";
 
+    /// <summary>
+    ///     JVM heap (<c>CRATE_HEAP_SIZE</c>) of this CrateDB, set here and not taken from the other CrateDB fixtures. The
+    ///     tests set absolute query breaker limits, so the heap does not change the pressure under the breaker; it is the
+    ///     room CrateDB has for what the breaker does not account. With 1 GiB the baseline writes keep their headroom under
+    ///     the default parent breaker. The heap is no bound on rounds: 15 rounds of unguarded writes without a single
+    ///     breaker trip filled it until CrateDB stopped with <c>OutOfMemoryError</c> (2026-12-08), which is why the tests
+    ///     stop adding rounds once the heap is above <see cref="HeapShareForAnotherRound" />.
+    /// </summary>
+    internal const string HeapSize = "1g";
+
+    /// <summary>
+    ///     Container memory limit: the heap plus off-heap memory and Lucene's file cache. The container peaked at 1.36 GiB
+    ///     with a full heap (2026-12-08). The value equals the other CrateDB fixtures' limit, which the memory sums of
+    ///     <see cref="TestContainerLimits" /> count for every CrateDB container.
+    /// </summary>
+    internal const long MemoryLimitBytes = TestContainerLimits.CrateMemoryLimitBytes;
+
+    /// <summary>The share of the heap above which a stress test starts no round beyond its minimum.</summary>
+    internal const double HeapShareForAnotherRound = 0.75;
+
     private IContainer? _container;
 
     internal CrateDatabaseClient Client { get; private set; } = null!;
@@ -41,9 +61,8 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
             .WithName($"cratedb-breaker-test-{Guid.NewGuid():N}")
             .WithPortBinding(5432, true)
             // Give baseline writes headroom under the default parent breaker. The tests set absolute query budgets.
-            .WithEnvironment("CRATE_HEAP_SIZE", TestContainerLimits.CrateHeapSize)
-            .WithCreateParameterModifier(TestContainerLimits.Resources(
-                TestContainerLimits.CrateMemoryLimitBytes, TestContainerLimits.CrateCpuLimit))
+            .WithEnvironment("CRATE_HEAP_SIZE", HeapSize)
+            .WithCreateParameterModifier(TestContainerLimits.Resources(MemoryLimitBytes, TestContainerLimits.CrateCpuLimit))
             .WithCommand("-Cdiscovery.type=single-node")
             .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("started"))
             .Build();
@@ -159,6 +178,54 @@ public sealed class CrateMemoryPressureFixture : IAsyncLifetime
         }
 
         return $"Host={hostname};Port={mappedPort};Username=crate;SSL Mode=Prefer;Pooling=false";
+    }
+
+    /// <summary>The used and the maximum JVM heap of this CrateDB, in bytes (<c>sys.nodes</c>).</summary>
+    public async Task<(long UsedBytes, long MaxBytes)> HeapAsync(CancellationToken cancellationToken = default)
+    {
+        var heap = (await QueryAsync("SELECT heap['used'] AS used, heap['max'] AS max FROM sys.nodes", cancellationToken)).Single();
+        return (Convert.ToInt64(heap["used"], CultureInfo.InvariantCulture),
+            Convert.ToInt64(heap["max"], CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    ///     Whether this CrateDB ran out of JVM heap, read from its log. Its JVM then stops (exit code 127), and every
+    ///     later statement fails with a refused connection that does not say why.
+    /// </summary>
+    public async Task<bool> RanOutOfHeapAsync(CancellationToken cancellationToken = default)
+    {
+        var (stdout, stderr) = await _container!.GetLogsAsync(ct: cancellationToken);
+        const string outOfHeap = "java.lang.OutOfMemoryError";
+        return stdout.Contains(outOfHeap, StringComparison.Ordinal) || stderr.Contains(outOfHeap, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    ///     Runs a stress test's body and, when it fails while this CrateDB ran out of heap, fails it with that reason
+    ///     instead of the refused connection that follows. Such a failure is the rig's, not the write path's.
+    /// </summary>
+    public async Task FailNamingHeapExhaustionAsync(Func<Task> body)
+    {
+        try
+        {
+            await body();
+        }
+        catch (Exception error)
+        {
+            bool outOfHeap;
+            using (var logRead = new CancellationTokenSource(StressTestBudget.CleanupBudget))
+            {
+                outOfHeap = await RanOutOfHeapAsync(logRead.Token);
+            }
+
+            if (outOfHeap)
+            {
+                throw new InvalidOperationException(
+                    $"CrateDB ran out of Java heap ({HeapSize}) during the stress test and stopped; this is not the failure " +
+                    "the test is about, the run proves nothing.", error);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>How often the CrateDB log says a breaker broke a request so far.</summary>

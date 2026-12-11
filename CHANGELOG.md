@@ -6,7 +6,12 @@
   seed with plain text for `Test/Contacts.Name` is refused with the record-rejection error, a record with a member that
   does not belong to it is refused with the unknown-attribute error, and neither import writes any entity of the seed;
   a control imports the same seed with a readable record. The test seeds themselves were fixed by AB#10652 (#326).
-
+- AB#10458 Fix (docs only): the large-batch query of `docs/runtime-read-guard.md` adds each `sum(...)` term
+  with `or vector(0)`.
+  `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
+  (no effective-take series started within the hour) and nothing while only new series existed. The remark of
+  `RuntimeReadGuardMetrics` says the same. Checked with promtool unit tests (only old, only new, both, no series).
+  No behaviour changed (only the XML remark of the class).
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
   `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once
@@ -58,6 +63,24 @@
   new measurement and also lists the collections of about a minute or more, which otherwise started last and stretched
   the end of the run. `SystemTenantSnapshotRestoreTests` covers the restore of non-CK documents and indexes. No
   production code changed.
+- AB#10595 Test: the archive memory-pressure stress tests no longer skip because their writers happened not to overlap
+  (both skipped in Performance run 164461 and in local runs on a cold JVM or a loaded machine: 0 breaker trips in runs
+  of 13 to 21 s). Each test now runs an uncounted warm-up round at the default limits, builds every writer's data points
+  before a round starts, releases all writers together, and repeats rounds (at least three) until the breaker tripped or
+  half the stress budget has passed or CrateDB's heap is above 75 %; only then does it skip. That still left the trip to
+  timing: Performance run 166277 on the CI agent pool tripped nothing in 8 rounds at 128 MB guarded and 8 MiB unguarded.
+  CrateDB accounts each shard request of an insert against the query breaker on its own, and one request of these writes
+  is below 1 MB, so a trip needed several requests at once. Both tests now set 256 KiB, below one shard request, so
+  every request trips whatever the timing and every write of a round must fail with `StreamDataWriteIncompleteException`
+  after the client's one retry (a write that reports success with rows missing, or any other error, fails the test). The
+  rounds therefore no longer exercise a partial trip (some shard requests stored, the retry recovering or losing a
+  subset) or the precedence check of a second write; a partial trip is covered only by
+  `ArchiveWriteShortfallIntegrationTests` and the unit tests (test README, *Known limitations*).
+  `LoneArchiveWriteBreakerIntegrationTests` pins this with one writer alone and checks that the same write stores every
+  row once the limit is reset. With the former 25.5 MB unguarded limit the extra rounds once ran CrateDB out of heap. A
+  CrateDB that runs out of heap now fails the test naming that reason instead of a refused connection. The rollup stress
+  tests seed their source inside the guarded block, so a seed that runs out of the budget leaves no tables behind. Test
+  and docs change only.
 - AB#10622 Test: the engine-mongodb integration suite runs in less time. A fixture that resets its
   system tenant before every test (`ImportTestCkModelFixture.ClearCollectionAsync` and the fixtures derived from it)
   now restores a snapshot taken right after its bootstrap (`Fixtures/SystemTenantSnapshot.cs`: collections, documents
