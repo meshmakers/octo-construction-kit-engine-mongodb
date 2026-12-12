@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10868 Fix (breaking for implementers of `IRepositoryOpsService`): `IRepositoryOpsService.ExecuteMongoShellCommandAsync`
+  and its implementation are removed. It ran an arbitrary `mongosh --eval` string with the service's MongoDB admin
+  account and had no caller in any OctoMesh repository; keeping it only left an unused path to admin rights. An
+  implementation of the interface outside this repository drops the method; nothing else changes.
+
 - AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
   repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin and
   direction (`n`, the largest limit of the call's origins; an origin with a smaller limit is cut to it when read). The
