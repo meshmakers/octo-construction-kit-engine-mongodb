@@ -60,37 +60,6 @@ public class RepositoryOpsServiceTests(SystemFixture systemFixture)
         result.Error.Should().Contain(nonExistentScript);
     }
 
-    [Fact]
-    public async Task ExecuteMongoShellCommandAsync_WithSimpleCommand_ShouldBuildCorrectCommand()
-    {
-        // Arrange
-        var command = "db.stats()";
-
-        // Act
-        var result = await _service.ExecuteMongoShellCommandAsync("testdb", command);
-
-        // Assert
-        result.Should().NotBeNull();
-        result.Command.Should().Contain("mongosh");
-        result.Command.Should().Contain("--eval");
-        result.Command.Should().Contain("db.stats()");
-    }
-
-    [Fact]
-    public async Task ExecuteMongoShellCommandAsync_WithQuotesInCommand_ShouldPassCommandVerbatim()
-    {
-        // Arrange — ArgumentList passes the eval body verbatim, no manual quote escaping (AB#4367)
-        var command = "print(\"Hello World\")";
-
-        // Act
-        var result = await _service.ExecuteMongoShellCommandAsync("testdb", command);
-
-        // Assert
-        result.Should().NotBeNull();
-        result.Command.Should().Contain("mongosh");
-        result.Command.Should().Contain("print(\"Hello World\")");
-    }
-
     #endregion
 
     #region Core Command Execution Tests

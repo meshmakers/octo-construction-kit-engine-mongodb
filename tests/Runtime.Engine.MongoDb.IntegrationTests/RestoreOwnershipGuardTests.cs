@@ -658,10 +658,6 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
             CancellationToken? cancellationToken = null) =>
             inner.ExecuteMongoShellScriptAsync(databaseName, scriptPath, cancellationToken);
 
-        public Task<CommandResult> ExecuteMongoShellCommandAsync(string databaseName, string command,
-            CancellationToken? cancellationToken = null) =>
-            inner.ExecuteMongoShellCommandAsync(databaseName, command, cancellationToken);
-
         public Task<CommandResult> ExecuteMongoDumpAsync(MongoDumpOptions options, TimeSpan? timeout = null,
             CancellationToken? cancellationToken = null) =>
             inner.ExecuteMongoDumpAsync(options, timeout, cancellationToken);

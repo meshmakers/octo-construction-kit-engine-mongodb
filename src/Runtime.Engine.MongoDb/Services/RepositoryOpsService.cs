@@ -37,21 +37,6 @@ public class RepositoryOpsService(
         return await ExecuteCommandAsync("mongosh", args, null, null, cancellationToken);
     }
 
-    public async Task<CommandResult> ExecuteMongoShellCommandAsync(string databaseName, string command,
-        CancellationToken? cancellationToken = null)
-    {
-        var args = new List<string> { GetConnectionString(databaseName).ToString() };
-        args.AddRange(MongoToolArguments.BuildMongoShellArguments(
-            systemConfigurationOptions.Value.AdminUser, systemConfigurationOptions.Value.AdminUserPassword));
-        // ArgumentList passes the eval body verbatim — no manual quote escaping
-        args.Add("--eval");
-        args.Add(command);
-
-        logger.LogInformation("Executing MongoDB shell command: {Command}", command);
-
-        return await ExecuteCommandAsync("mongosh", args, null, null, cancellationToken);
-    }
-
     #endregion
 
     #region MongoDB Dump/Restore Operations
