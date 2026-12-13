@@ -224,6 +224,45 @@ public class CkMetaModelLegacyDocumentTests
     }
 
     [Fact]
+    public void MethodAuthorizationCallerKeys_RoundTrip_AndUnsetKeysAreOmitted()
+    {
+        var methods = new List<CkMethodDto>
+        {
+            new() { MethodId = "Dump-1", Authorization = new CkMethodAuthorizationDto { Roles = ["TenantManagement"], AllowParentTenantAdministration = true } },
+            new() { MethodId = "Export-1", Authorization = new CkMethodAuthorizationDto { AnyTenantCaller = true } },
+            new() { MethodId = "Lock-1", Authorization = new CkMethodAuthorizationDto { Roles = ["Admin"] } }
+        };
+        var document = NewType(methods).ToBsonDocument();
+        Assert.True(document["methods"][0]["authorization"]["allowParentTenantAdministration"].AsBoolean);
+        Assert.True(document["methods"][1]["authorization"]["anyTenantCaller"].AsBoolean);
+        var plain = document["methods"][2]["authorization"].AsBsonDocument.Names.ToList();
+        Assert.DoesNotContain("allowParentTenantAdministration", plain);
+        Assert.DoesNotContain("anyTenantCaller", plain);
+
+        var readBack = BsonSerializer.Deserialize<CkType>(document);
+        Assert.True(readBack.Methods![0].Authorization!.AllowParentTenantAdministration);
+        Assert.False(readBack.Methods[0].Authorization!.AnyTenantCaller);
+        Assert.True(readBack.Methods[1].Authorization!.AnyTenantCaller);
+        Assert.False(readBack.Methods[2].Authorization!.AllowParentTenantAdministration);
+        Assert.False(readBack.Methods[2].Authorization!.AnyTenantCaller);
+    }
+
+    [Fact]
+    public void MethodAuthorization_WrittenBeforeTheCallerKeys_ReadsAsFalse()
+    {
+        var legacy = new BsonDocument
+        {
+            ["methodId"] = "Dump-1",
+            ["authorization"] = new BsonDocument { ["roles"] = new BsonArray { "TenantManagement" } }
+        };
+
+        var method = BsonSerializer.Deserialize<CkMethodDto>(legacy);
+
+        Assert.False(method.Authorization!.AllowParentTenantAdministration);
+        Assert.False(method.Authorization.AnyTenantCaller);
+    }
+
+    [Fact]
     public void MethodAuthorization_WrittenBeforeTheDataAccessField_ReadsAsWrite()
     {
         var legacy = new BsonDocument
