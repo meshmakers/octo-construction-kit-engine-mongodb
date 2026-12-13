@@ -342,6 +342,15 @@ the catalog side.
   `CkMetaModelLegacyDocumentTests` (`MethodReplacesGenericCreate_*`, `MethodDocument_WrittenBefore*`) cover it.
   Do not publish a model with `replacesGenericCreate` before this persistence is released: an older service drops the flag on import
   (the engine's `minEngineVersion` makes a service with an older engine refuse the model, message 126).
+**Touch-point row 10 of the method caller keys `authorization.allowParentTenantAdministration` / `authorization.anyTenantCaller`:**
+- both `bool` on the embedded `CkMethodAuthorizationDto` (class map in `MongoRepositoryClient`, `SetIgnoreIfDefault`): a method that
+  does not set a key has no such element in the authorization document, so models without the keys stay byte-identical, and documents
+  written before the fields read back as `false` — no caller is admitted that the model did not declare (fail closed). No separate
+  write or read-back site. The model's raised `minEngineVersion` (engine `CkEngineVersion.MethodCallerKeysMinEngineVersion`) is the
+  existing `CkModel.MinEngineVersion` field. Gates: the C# kitchen sink (`CkV2KitchenSinkModel`, `ChangePassword` sets
+  `allowParentTenantAdministration`) in `CkMetaModelReflectionGateTests`, and `CkMetaModelLegacyDocumentTests`
+  (`MethodAuthorizationCallerKeys_*`, `MethodAuthorization_WrittenBeforeTheCallerKeys_ReadsAsFalse`).
+
 **Phase 3 addition (touch-point row 10 of `authorization.dataAccess`):**
 - `dataAccess` (`CkMethodAuthorizationDto.DataAccess`, nullable enum `CkMethodDataAccessDto` `Read` | `Write`, stored as its integer
   like `kind`) is persisted on the embedded `CkMethodAuthorizationDto` (class map in `MongoRepositoryClient`,

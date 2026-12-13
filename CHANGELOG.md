@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10955 New: the CK method caller keys `authorization.allowParentTenantAdministration` and
+  `authorization.anyTenantCaller` (engine) are persisted in the method's embedded authorization document only when set
+  (`SetIgnoreIfDefault`), so documents of models without them stay byte-identical, and a document written before the
+  fields reads back as `false` (no caller is admitted that the model did not declare). Covered by the reflection
+  round-trip gate (kitchen sink) and `CkMetaModelLegacyDocumentTests`.
+
 - AB#10868 Fix (breaking for implementers of `IRepositoryOpsService`): `IRepositoryOpsService.ExecuteMongoShellCommandAsync`
   and its implementation are removed. It ran an arbitrary `mongosh --eval` string with the service's MongoDB admin
   account and had no caller in any OctoMesh repository; keeping it only left an unused path to admin rights. An
