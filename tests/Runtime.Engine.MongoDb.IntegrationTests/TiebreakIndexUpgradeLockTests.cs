@@ -29,10 +29,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     held afterwards. Every index state tracking scope lies inside one lock section.
 /// </summary>
 /// <remarks>
-///     Runs in <see cref="TiebreakIndexUpgradeLockCollection" />, without parallel collections next to it: under
-///     full parallelism the import race of
-///     <see cref="ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest" /> was timing
-///     dependent (a known flaky test; its root cause is tracked separately and not fixed by this isolation).
+///     Runs in <see cref="TiebreakIndexUpgradeLockCollection" />, without parallel collections next to it: the tests
+///     time the upgrade's lock sections against each other, and a busy test host next to them only makes those waits
+///     longer. The import race of
+///     <see cref="ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest" /> does not
+///     depend on this isolation: the test waits for the imports to finish at the
+///     <see cref="IndexUpgradeSectionStage.Yielded" /> stage of the section the import waited in, outside the lock and
+///     before the next section reads the CK metadata, so the run sees both models in every interleaving.
 /// </remarks>
 [Collection(TiebreakIndexUpgradeLockCollection.Name)]
 public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
