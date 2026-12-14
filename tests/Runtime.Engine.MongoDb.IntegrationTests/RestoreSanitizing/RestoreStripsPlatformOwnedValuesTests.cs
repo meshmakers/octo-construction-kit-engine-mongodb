@@ -137,6 +137,8 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
             PlantedTenantData.VerifiedExternalIdentifierCollection));
         Assert.Equal(0,
             await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.VerifiedIdentifierId));
+        Assert.Equal(0, await scenario.CountAssociationsOfAsync(restored.DatabaseName,
+            restored.Planted.OrphanVerifiedIdentifierId));
     }
 
     [Fact]
