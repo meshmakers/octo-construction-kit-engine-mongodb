@@ -86,7 +86,8 @@ Every value a restored tenant database carries that the platform reads without r
 | Sealed caller and caller access token of pipeline executions | Enforced: always removed. | `RestoredTenantSanitizer` |
 | Data protection keys and verified external identifiers (identity-service-only types) | Enforced: always removed, also from an own archive and with `keepIdentity`. | `RestoredTenantSanitizer` |
 | Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
-| Blueprint installations and blueprint backups, AutoIncrement counters, the sync origin of a copy, `System.AI` registries | Not decided yet: taken over as-is until a later step decides them. | - |
+| Blueprint installations and blueprint backups | Owned by the tenant: taken over as-is. The restore brings back the installed state; the controller checks the deployments again. | `RestoreKeepsTenantOwnedValuesTests` |
+| AutoIncrement counters, the sync origin of a copy, `System.AI` registries | Not decided yet: taken over as-is until a later step decides them. | - |
 
 The stream-data archives in CrateDB are a separate restore and not part of this inventory.
 
