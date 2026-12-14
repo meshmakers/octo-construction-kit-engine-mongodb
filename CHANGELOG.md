@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
+  `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2
+  or higher. `MultipleOriginIndirectAssociationsRtQuery` compared the stored association type id (`RtCkId`, no model
+  version) with the versioned `CkId` (`Basic-2/TreeNode`); it now compares with `ToRtCkId()`. Models at major
+  version 1 matched by chance and keep their results. No other query in `Repositories/Query` compares an association
+  type id with a `CkId`. No CK model change.
 - AB#10588 Test: `ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest` is
   deterministic. It awaited the imports only at the release of a later section, so the section before it could read
   the metadata while the import's model was still Importing (the import sets it Available after it released the lock);

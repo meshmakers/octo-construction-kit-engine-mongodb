@@ -182,7 +182,9 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
                                                 new BsonArray
                                                 {
                                                     "$$this." + connectToCkTypeIdField,
-                                                    _targetCkTypeGraph.CkTypeId.SemanticVersionedFullName
+                                                    // Associations store the type id without the model
+                                                    // version (RtCkId); a CkId above major version 1 carries it.
+                                                    _targetCkTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName
                                                 })
                                         }
                                     })
