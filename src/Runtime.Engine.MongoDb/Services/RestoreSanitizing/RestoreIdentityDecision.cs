@@ -27,8 +27,9 @@ internal static class RestoreIdentityDecision
         bool keptTargetIdentity)
     {
         const string neverTakenOver = "Shadow users and clients (xt_), client mirror copies, persisted tokens, " +
-                                      "authorizations, grants, sessions, secret defaults and sealed execution callers " +
-                                      "were not taken over.";
+                                      "authorizations, grants, sessions, data protection keys, verified external " +
+                                      "identifiers, secret defaults and sealed execution callers were not taken over; " +
+                                      "users enroll their channel identifiers again.";
         var recordedSource = archiveSource == null || string.IsNullOrWhiteSpace(archiveSource.TenantId)
             ? "no source tenant recorded"
             : $"source tenant '{archiveSource.TenantId}' of installation '{archiveSource.SystemDatabaseName}'";

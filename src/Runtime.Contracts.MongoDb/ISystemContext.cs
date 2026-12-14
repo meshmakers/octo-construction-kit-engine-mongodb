@@ -266,7 +266,8 @@ public interface ISystemContext : ITenantContext
     /// Takes the identity data of a foreign archive over (a migration between tenants). By default the identity data of
     /// an archive that does not record this tenant of this installation as its source is dropped, and a restore over an
     /// existing tenant keeps that tenant's identity data. The opt-in is logged and named in the result. Shadow users and
-    /// clients, client mirror copies and persisted tokens, authorizations, grants and sessions are never taken over.
+    /// clients, client mirror copies, persisted tokens, authorizations, grants and sessions, data protection keys and
+    /// verified external identifiers are never taken over, also from the tenant's own archive.
     /// </param>
     /// <returns>Command result indicating success or failure of the restore operation</returns>
     Task<CommandResult> RestoreTenantAsync(string tenantId, string databaseName, string archiveFilePath,

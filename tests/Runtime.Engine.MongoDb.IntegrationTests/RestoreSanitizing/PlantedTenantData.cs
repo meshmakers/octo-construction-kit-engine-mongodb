@@ -10,7 +10,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitiz
 ///     user and role with their assignment, shadow (<c>xt_</c>) users and clients, a client mirror copy, persisted OAuth
 ///     tokens, authorizations, grants and sessions, a secret default, a data protection key, a verified external identifier
 ///     bound to the user and a binding edge without its identifier, a queued execution with a sealed caller and one data
-///     entity. Written without the repository, which would refuse most of them.
+///     entity that references the shadow principals, the mirror copy and the verified identifier. Written without the repository, which would refuse most of them.
 /// </summary>
 internal sealed class PlantedTenantData
 {
@@ -54,6 +54,7 @@ internal sealed class PlantedTenantData
     internal ObjectId DataProtectionKeyId { get; } = ObjectId.GenerateNewId();
     internal ObjectId VerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
     internal ObjectId OrphanVerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId DataId { get; } = ObjectId.GenerateNewId();
 
     internal static async Task<PlantedTenantData> PlantAsync(IMongoDatabase database, string userName,
         string dataMarker)
@@ -107,9 +108,24 @@ internal sealed class PlantedTenantData
         await Insert(database, AssociationCollection,
             IdentifiesUser(VerifiedIdentifierId),
             IdentifiesUser(OrphanVerifiedIdentifierId));
+        await Insert(database, AssociationCollection,
+            ReferenceFromData(ShadowUserId, "System.Identity/User"),
+            ReferenceFromData(ShadowClientId, "System.Identity/Client"),
+            ReferenceFromData(MirrorClientId, "System.Identity/Client"),
+            ReferenceFromData(VerifiedIdentifierId, "System.Identity/VerifiedExternalIdentifier"));
         await Insert(database, DataCollection,
-            Entity(ObjectId.GenerateNewId(), "Restore.Sample/Data", ("name", DataMarker)));
+            Entity(DataId, "Restore.Sample/Data", ("name", DataMarker)));
     }
+
+    private BsonDocument ReferenceFromData(ObjectId targetId, string targetCkTypeId) => new()
+    {
+        { "_id", ObjectId.GenerateNewId() },
+        { "originRtId", DataId },
+        { "originCkTypeId", "Restore.Sample/Data" },
+        { "targetRtId", targetId },
+        { "targetCkTypeId", targetCkTypeId },
+        { "associationRoleId", "Restore.Sample/References" }
+    };
 
     private BsonDocument IdentifiesUser(ObjectId verifiedIdentifierId) => new()
     {

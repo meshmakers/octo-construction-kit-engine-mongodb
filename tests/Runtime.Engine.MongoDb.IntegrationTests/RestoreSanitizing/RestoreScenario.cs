@@ -92,9 +92,11 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
     internal Task<long> CountByIdAsync(string databaseName, string collectionName, ObjectId id) =>
         CountAsync(databaseName, collectionName, Builders<BsonDocument>.Filter.Eq("_id", id));
 
-    internal Task<long> CountAssociationsOfAsync(string databaseName, ObjectId originId) =>
+    internal Task<long> CountAssociationsOfAsync(string databaseName, ObjectId entityId) =>
         CountAsync(databaseName, PlantedTenantData.AssociationCollection,
-            Builders<BsonDocument>.Filter.Eq("originRtId", originId));
+            Builders<BsonDocument>.Filter.Or(
+                Builders<BsonDocument>.Filter.Eq("originRtId", entityId),
+                Builders<BsonDocument>.Filter.Eq("targetRtId", entityId)));
 
     internal Task<long> CountUsersNamedAsync(string databaseName, string userName) =>
         CountAsync(databaseName, PlantedTenantData.UserCollection,
