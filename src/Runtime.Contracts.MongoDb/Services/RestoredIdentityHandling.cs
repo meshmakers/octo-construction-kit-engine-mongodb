@@ -2,12 +2,17 @@ namespace Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 
 /// <summary>
 ///     What a tenant restore did with the identity data (users, roles, groups, clients, identity providers and the other
-///     <c>System.Identity</c> entities) of the archive. Shadow users and clients (<c>xt_</c>), client mirror copies and
-///     persisted OAuth tokens, authorizations, grants and sessions are never taken over, whatever the handling.
+///     <c>System.Identity</c> entities) of the archive. Shadow users and clients (<c>xt_</c>), client mirror copies,
+///     persisted OAuth tokens, authorizations, grants and sessions, data protection keys and verified external identifiers
+///     are never taken over, whatever the handling: only the identity service writes the last two, so users enroll their
+///     channel identifiers again after any restore.
 /// </summary>
 public enum RestoredIdentityHandling
 {
-    /// <summary>The archive records the restoring tenant of this installation as its source: its identity data is kept.</summary>
+    /// <summary>
+    ///     The archive records the restoring tenant of this installation as its source: its identity data is kept, except
+    ///     what is never taken over.
+    /// </summary>
     KeptFromOwnArchive,
 
     /// <summary>

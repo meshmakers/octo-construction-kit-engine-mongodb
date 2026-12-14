@@ -30,8 +30,9 @@ public class RestoreMarkerReadFailureTests(SystemFixture systemFixture)
         await using var scenario = new RestoreScenario(systemFixture);
         var tenantId = RestoreScenario.NewTenantId("rsmrk_");
         var databaseName = await scenario.CreateTenantAsync(tenantId);
-        await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "owner-user", "own-data");
+        await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "archived-user", "own-data");
         var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
+        await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "live-user", "live-data");
 
         var result = await BackupServiceWithFailingMarkerRead().RestoreTenantAsync(tenantId, databaseName, archive);
 
@@ -39,7 +40,8 @@ public class RestoreMarkerReadFailureTests(SystemFixture systemFixture)
         Assert.Equal(RestoredIdentityHandling.DroppedForeignArchive, result.IdentityHandling);
         var restoredDatabaseName = await scenario.DatabaseNameOfAsync(tenantId);
         Assert.Equal(1, await scenario.CountDataMarkedAsync(restoredDatabaseName, "own-data"));
-        Assert.Equal(1, await scenario.CountUsersNamedAsync(restoredDatabaseName, "owner-user"));
+        Assert.Equal(1, await scenario.CountUsersNamedAsync(restoredDatabaseName, "live-user"));
+        Assert.Equal(0, await scenario.CountUsersNamedAsync(restoredDatabaseName, "archived-user"));
     }
 
     private TenantBackupService BackupServiceWithFailingMarkerRead()
