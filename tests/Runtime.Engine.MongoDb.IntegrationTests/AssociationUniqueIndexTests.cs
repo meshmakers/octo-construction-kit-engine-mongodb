@@ -331,10 +331,11 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
     [Fact]
     public async Task ArchiveDelete_OfEntitiesWithAssociations_Succeeds_AndLeavesNoEdgeWithoutEnds()
     {
-        // The archive delete of an entity marks every edge of it archived, then removes the active ones. The archive
-        // step must not overwrite the keys of the edges it matches: edges without ends stay active until their removal,
-        // so two of them collide on the unique index and the delete fails with a duplicate key error, and an already
-        // archived edge would keep empty keys for good.
+        // AB#10578: the archive delete of an entity used to mark every edge of it archived before removing the active
+        // ones, and that step overwrote the keys of the edges it matched: edges without ends collided on the unique
+        // index (duplicate key error) and an already archived edge kept empty keys for good. Since AB#10866 the archive
+        // step is gone and the delete removes every stored edge of the entity, active or archived, so no edge without
+        // ends and no archived copy is left.
         var (repository, origin, target) = await SeedReferenceAsync();
         var secondTarget = new RtEntityId(TestCkIds.RtCkCustomerTypeId,
             await InsertCustomerAsync(repository, "Second-Target"));
@@ -356,12 +357,11 @@ public class AssociationUniqueIndexTests(ImportTestCkModelFixture fixture)
         Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, origin, target, ReferencesRoleId));
         Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, origin, secondTarget, ReferencesRoleId));
         Assert.Equal(0, await AssociationRawMongo.CountActiveAsync(fixture, other, otherTarget, ReferencesRoleId));
-        // The archived copy is still found under its origin and target, with its role and ck type ids.
-        var archived = Assert.Single(await AssociationRawMongo.DocumentsAsync(fixture, origin, target));
-        Assert.Equal(1, await AssociationRawMongo.CountAsync(fixture, origin, target, ReferencesRoleId));
-        Assert.False(archived["originCkTypeId"].IsBsonNull);
-        Assert.False(archived["targetCkTypeId"].IsBsonNull);
-        Assert.Equal((int)RtState.Archived, archived["rtState"].ToInt32());
+        // AB#10866: the archived copy of the deleted origin's edge is removed too (an archived entity has no
+        // associations, also not archived ones).
+        Assert.Empty(await AssociationRawMongo.DocumentsAsync(fixture, origin, target));
+        Assert.Empty(await AssociationRawMongo.DocumentsAsync(fixture, origin, secondTarget));
+        Assert.Empty(await AssociationRawMongo.DocumentsAsync(fixture, other, otherTarget));
     }
 
     private static async Task ArchiveDeleteAsync(ITenantRepository repository, RtEntityId entity)
