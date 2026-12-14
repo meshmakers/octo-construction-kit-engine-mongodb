@@ -9,16 +9,49 @@
   The barrier now sits at the yield of the section the import waited for, outside the lock and before the next section
   reads the metadata; every assertion is unchanged. `docs/runtime-query-paging.md` no longer says that a collection an
   import created meanwhile is always upgraded in the same run. No engine change.
+
+- AB#10955 New: the CK method caller keys `authorization.allowParentTenantAdministration` and
+  `authorization.anyTenantCaller` (engine) are persisted in the method's embedded authorization document only when set
+  (`SetIgnoreIfDefault`), so documents of models without them stay byte-identical, and a document written before the
+  fields reads back as `false` (no caller is admitted that the model did not declare). Covered by the reflection
+  round-trip gate (kitchen sink) and `CkMetaModelLegacyDocumentTests`.
+
+- AB#10868 Fix (breaking for implementers of `IRepositoryOpsService`): `IRepositoryOpsService.ExecuteMongoShellCommandAsync`
+  and its implementation are removed. It ran an arbitrary `mongosh --eval` string with the service's MongoDB admin
+  account and had no caller in any OctoMesh repository; keeping it only left an unused path to admin rights. An
+  implementation of the interface outside this repository drops the method; nothing else changes.
+
+- AB#10655 Fix: a page of association records of several origins (`GetRtAssociationsAsync` with `Take > 0`, the asset
+  repository's `associations { definitions(first: N) }`) holds and returns at most `Skip + Take` records per origin and
+  direction (`n`, the largest limit of the call's origins; an origin with a smaller limit is cut to it when read). The
+  data source overrides the engine's new `GetRtAssociationParentPagesAsync` with one aggregate per CK type and direction
+  (`$match` → `$group` with `$firstN` → `$unwind`, no hint and no sort, so the planner keeps the order of the previous
+  read, an aggregate with the same `$match`); before, every matching record of every origin was loaded and paged in
+  memory. No more commands than before; items, order and totals unchanged. The server still examines every matching
+  record of the origins; only the records it holds and returns are bounded. Needs the engine package with `GetRtAssociationParentPagesAsync` and MongoDB 5.2 or later
+  (`$firstN`). `docs/runtime-query-paging.md` ("Association records of several origins").
+
+- AB#10662 Test: an integration test proves that the count-only form (`Take = 0`) counts on the server: every
+  association read is an aggregate whose `$group` only counts and returns one document per origin, with the totals of
+  the item form, for every direction and filter.
+- AB#10609 Test: the `TenantLifecycleStore` tests no longer depend on the tenants other tests leave in the shared
+  system database. Each test runs against a store on an empty database of its own, dropped after the test also when it
+  fails, so a reconcile claim can only hand out the test's own records and one failure no longer cascades into the next
+  claim tests. Minimum age and created time are checked with stored timestamps an hour apart instead of a delay racing
+  a 200 ms threshold, and a new test covers the takeover of an expired lease. No product change.
+
 - AB#10764 Test: `RecordValueImportRejectionTests` run the import's refusal of a bad Record value against MongoDB: a
   seed with plain text for `Test/Contacts.Name` is refused with the record-rejection error, a record with a member that
   does not belong to it is refused with the unknown-attribute error, and neither import writes any entity of the seed;
   a control imports the same seed with a readable record. The test seeds themselves were fixed by AB#10652 (#326).
+
 - AB#10458 Fix (docs only): the large-batch query of `docs/runtime-read-guard.md` adds each `sum(...)` term
   with `or vector(0)`.
   `sum()` over no series is empty and an empty term emptied the whole query, so it showed nothing in the steady state
   (no effective-take series started within the hour) and nothing while only new series existed. The remark of
   `RuntimeReadGuardMetrics` says the same. Checked with promtool unit tests (only old, only new, both, no series).
   No behaviour changed (only the XML remark of the class).
+
 - AB#10713 Fix: the runtime read cap of `AddRuntimeReadGuard` is consistent and fails closed in `Enforce`
   (`docs/runtime-read-guard.md`). `DefaultTake` is bounded by the effective maximum (`MaxResultTake`, else in `Enforce`
   `MaxTake`), so a read without take gets the same bound as an explicit take; a larger `DefaultTake` is logged once

@@ -604,6 +604,10 @@ public abstract class MongoRepositoryClient : IRepositoryClient
             cm.MapMember(c => c.Scopes).SetIgnoreIfNull(true);
             // AB#7036: authorization.dataAccess (Read|Write); omitted = Write, so an undeclared value is not stored.
             cm.MapMember(c => c.DataAccess).SetIgnoreIfNull(true);
+            // The caller keys (omitted = false) are stored only when set, so documents of models without them stay
+            // byte-identical and documents written before the fields read back as false (fail closed).
+            cm.MapMember(c => c.AllowParentTenantAdministration).SetIgnoreIfDefault(true);
+            cm.MapMember(c => c.AnyTenantCaller).SetIgnoreIfDefault(true);
         });
 
         BsonClassMap.RegisterClassMap<CkMethodExecutionDto>(cm =>
