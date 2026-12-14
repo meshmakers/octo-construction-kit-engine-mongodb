@@ -309,6 +309,17 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         return multiplicityResults;
     }
 
+    /// <summary>
+    ///     Returns every stored association record that matches one of the given origin/target/role pairs: all copies of
+    ///     a pair, each record once even when its pair is requested more than once.
+    /// </summary>
+    /// <remarks>
+    ///     Archived records of the requested pairs are always returned:
+    ///     <see cref="RtAssociationBaseQueryOptions.GlobalFilter" /> (<c>IncludeArchived</c>) is not applied here. The
+    ///     association validation of the write path reads through this overload, so applying it would change that
+    ///     validation.
+    ///     The local data source differs: it excludes archived records unless the global filter includes them.
+    /// </remarks>
     public override async Task<IReadOnlyList<RtAssociation>> GetRtAssociationsAsync(IOctoSession session,
         IEnumerable<RtOriginTargetPair> rtOriginTargetPair, RtAssociationBaseQueryOptions queryOptions)
     {
