@@ -8,8 +8,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitiz
 /// <summary>
 ///     Raw documents planted into a tenant database before it is dumped, as an edited archive could carry them: an ordinary
 ///     user and role with their assignment, shadow (<c>xt_</c>) users and clients, a client mirror copy, persisted OAuth
-///     tokens, authorizations, grants and sessions, a secret default, a queued execution with a sealed caller and one data
-///     entity. Written without the repository, which would refuse most of them.
+///     tokens, authorizations, grants and sessions, a secret default, a data protection key, a verified external
+///     identifier bound to the user, a queued execution with a sealed caller and one data entity. Written without the repository, which would refuse most of them.
 /// </summary>
 internal sealed class PlantedTenantData
 {
@@ -20,6 +20,8 @@ internal sealed class PlantedTenantData
     internal const string SecretDefaultCollection = "RtEntity_SystemCommunicationSecretDefault";
     internal const string PipelineExecutionCollection = "RtEntity_SystemCommunicationPipelineExecution";
     internal const string DataCollection = "RtEntity_RestoreSampleData";
+    internal const string DataProtectionKeyCollection = "RtEntity_SystemIdentityDataProtectionKey";
+    internal const string VerifiedExternalIdentifierCollection = "RtEntity_SystemIdentityVerifiedExternalIdentifier";
 
     internal static readonly string[] SessionCollections =
     [
@@ -48,6 +50,8 @@ internal sealed class PlantedTenantData
     internal ObjectId PascalKeyShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyExecutionId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId DataProtectionKeyId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId VerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
 
     internal static async Task<PlantedTenantData> PlantAsync(IMongoDatabase database, string userName,
         string dataMarker)
@@ -93,6 +97,20 @@ internal sealed class PlantedTenantData
                 ("sealedCaller", "enc:v2:planted"), ("callerAccessToken", "enc:v1:planted")),
             Entity(PascalKeyExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
                 ("SealedCaller", "enc:v2:planted"), ("CallerAccessToken", "enc:v1:planted")));
+        await Insert(database, DataProtectionKeyCollection,
+            Entity(DataProtectionKeyId, "System.Identity/DataProtectionKey", ("friendlyName", "planted-key")));
+        await Insert(database, VerifiedExternalIdentifierCollection,
+            Entity(VerifiedIdentifierId, "System.Identity/VerifiedExternalIdentifier",
+                ("identifierValue", "+430000000000"), ("enrollmentTrust", "Strong")));
+        await Insert(database, AssociationCollection, new BsonDocument
+        {
+            { "_id", ObjectId.GenerateNewId() },
+            { "originRtId", VerifiedIdentifierId },
+            { "originCkTypeId", "System.Identity/VerifiedExternalIdentifier" },
+            { "targetRtId", UserId },
+            { "targetCkTypeId", "System.Identity/User" },
+            { "associationRoleId", "System.Identity/IdentifiesUser" }
+        });
         await Insert(database, DataCollection,
             Entity(ObjectId.GenerateNewId(), "Restore.Sample/Data", ("name", DataMarker)));
     }

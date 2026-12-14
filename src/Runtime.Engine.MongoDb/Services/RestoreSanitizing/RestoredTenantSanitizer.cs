@@ -42,6 +42,12 @@ internal class RestoredTenantSanitizer(
         "RtEntity_SystemCommunicationSecretDefault"
     ];
 
+    private static readonly string[] IdentityServiceOnlyCollectionNames =
+    [
+        "RtEntity_SystemIdentityDataProtectionKey",
+        "RtEntity_SystemIdentityVerifiedExternalIdentifier"
+    ];
+
     private static readonly string[] SealedCallerAttributePaths =
         [.. AttributePaths("sealedCaller"), .. AttributePaths("callerAccessToken")];
 
@@ -62,7 +68,8 @@ internal class RestoredTenantSanitizer(
     /// <summary>
     ///     Strips <paramref name="databaseName" />: shadow users and clients (<c>xt_</c>) with their associations, client
     ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
-    ///     tokens, authorizations, grants and sessions, secret defaults, the sealed caller of executions, and every
+    ///     tokens, authorizations, grants and sessions, secret defaults, data protection keys and verified external
+    ///     identifiers, the sealed caller of executions, and every
     ///     client mirror row whose child tenant is not in <paramref name="mirrorChildTenantIds" />. For
     ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
     ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
@@ -95,13 +102,21 @@ internal class RestoredTenantSanitizer(
                 .DeleteManyAsync(FilterDefinition<BsonDocument>.Empty, cancellationToken);
         }
 
+        long identityServiceOnlyEntities = 0;
+        foreach (var collectionName in IdentityServiceOnlyCollectionNames)
+        {
+            identityServiceOnlyEntities += await RemoveEntitiesAsync(database, collectionName,
+                FilterDefinition<BsonDocument>.Empty, cancellationToken);
+        }
+
         await RemoveSealedCallersAsync(database, cancellationToken);
         logger.LogInformation(
             "Restored database '{DatabaseName}': identity data {IdentityHandling}; removed {ShadowUsers} shadow users, " +
-            "{ShadowClients} shadow clients, {MirrorCopies} client mirror copies and {ForeignMirrorRows} mirror rows naming " +
-            "a tenant outside its subtree; cleared tokens, authorizations, grants, sessions, secret defaults and " +
-            "sealed callers", databaseName, identityHandling, shadowUsers, shadowClients, mirrorCopies,
-            foreignMirrorRows);
+            "{ShadowClients} shadow clients, {MirrorCopies} client mirror copies, {ForeignMirrorRows} mirror rows naming " +
+            "a tenant outside its subtree and {IdentityServiceOnlyEntities} data protection keys and verified external " +
+            "identifiers; cleared tokens, authorizations, grants, sessions, secret defaults and sealed callers",
+            databaseName, identityHandling, shadowUsers, shadowClients, mirrorCopies, foreignMirrorRows,
+            identityServiceOnlyEntities);
     }
 
     private async Task RemoveIdentityDataAsync(IMongoDatabase database, CancellationToken cancellationToken)
@@ -119,7 +134,8 @@ internal class RestoredTenantSanitizer(
         IMongoDatabase restoredDatabase, CancellationToken cancellationToken)
     {
         var copiedCollectionNames = (await IdentityCollectionNamesAsync(targetIdentityDatabase, cancellationToken))
-            .Except(AlwaysClearedCollectionNames, StringComparer.Ordinal);
+            .Except(AlwaysClearedCollectionNames, StringComparer.Ordinal)
+            .Except(IdentityServiceOnlyCollectionNames, StringComparer.Ordinal);
         foreach (var collectionName in copiedCollectionNames)
         {
             var documents = await targetIdentityDatabase.GetCollection<BsonDocument>(collectionName)

@@ -125,6 +125,21 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
     }
 
     [Fact]
+    public async Task Restore_RemovesDataProtectionKeysAndVerifiedExternalIdentifiersOfAnOwnArchive()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+
+        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+
+        Assert.Equal(0, await scenario.CountAsync(restored.DatabaseName,
+            PlantedTenantData.DataProtectionKeyCollection));
+        Assert.Equal(0, await scenario.CountAsync(restored.DatabaseName,
+            PlantedTenantData.VerifiedExternalIdentifierCollection));
+        Assert.Equal(0,
+            await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.VerifiedIdentifierId));
+    }
+
+    [Fact]
     public async Task Restore_StripsShadowUserWhoseNameKeyIsPascalCase()
     {
         await using var scenario = new RestoreScenario(systemFixture);
