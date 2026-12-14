@@ -7,13 +7,13 @@
   staging database of a replace, else the target): shadow users and clients (`xt_`, any case) with their associations,
   client mirror copies (`provisionedByParentTenantId`, re-created by identity's mirror reconciliation), client mirror rows naming a tenant outside the restored tenant's registered subtree, persisted OAuth
   tokens, authorizations, grants and sessions, the secret defaults (the restore side of AB#9228) and
-  `SealedCaller`/`CallerAccessToken` of pipeline executions. The archive's source is read from the ownership marker every
+  `SealedCaller`/`CallerAccessToken` of pipeline executions, under either key spelling the repository reads (`sealedCaller` or `SealedCaller`). The archive's source is read from the ownership marker every
   dump already carries (no format change): an archive that does not record the restoring tenant of this installation,
   or records nothing, is foreign and its `System.Identity` data is dropped; a restore over an existing tenant keeps that
   tenant's identity data. New optional parameter `keepIdentity` of `ITenantBackupService.RestoreTenantAsync` and
   `ISystemContext.RestoreTenantAsync` takes a foreign archive's identity data over (logged as a warning). New
-  `CommandResult.IdentityHandling` (`RestoredIdentityHandling`) and a sentence in `Output` say what happened. Also
-  delivers the restore side of AB#10773 (restore strips `xt_` users and clients). No CK model change.
+  `CommandResult.IdentityHandling` (`RestoredIdentityHandling`) and a sentence in `Output` say what happened. `CloneTenantToTempAsync` restores with `keepIdentity`, so a clone keeps the source tenant's users, roles
+  and clients. Also delivers the restore side of AB#10773 (restore strips `xt_` users and clients). No CK model change.
 
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2

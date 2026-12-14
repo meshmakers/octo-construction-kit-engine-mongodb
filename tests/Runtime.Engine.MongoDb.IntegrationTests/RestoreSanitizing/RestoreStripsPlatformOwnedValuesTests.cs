@@ -123,4 +123,53 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
         Assert.False(attributes.Contains("callerAccessToken"));
         Assert.Equal(new BsonString("Queued"), attributes["executionStatus"]);
     }
+
+    [Fact]
+    public async Task Restore_StripsShadowUserWhoseNameKeyIsPascalCase()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+
+        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+
+        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.UserCollection,
+            restored.Planted.PascalKeyShadowUserId));
+        Assert.Equal(0,
+            await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.PascalKeyShadowUserId));
+    }
+
+    [Fact]
+    public async Task Restore_StripsShadowClientWhoseClientIdKeyIsPascalCase()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+
+        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+
+        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
+            restored.Planted.PascalKeyShadowClientId));
+    }
+
+    [Fact]
+    public async Task Restore_RemovesClientMirrorCopyWhoseParentKeyIsPascalCase()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+
+        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+
+        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
+            restored.Planted.PascalKeyMirrorClientId));
+    }
+
+    [Fact]
+    public async Task Restore_RemovesSealedCallerAndCallerAccessTokenStoredUnderPascalCaseKeys()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+
+        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+
+        var execution = await scenario.ExecutionAsync(restored.DatabaseName, restored.Planted.PascalKeyExecutionId);
+        var attributes = execution["attributes"].AsBsonDocument;
+        Assert.False(attributes.Contains("SealedCaller"));
+        Assert.False(attributes.Contains("CallerAccessToken"));
+        Assert.Equal(new BsonString("Queued"), attributes["executionStatus"]);
+    }
 }

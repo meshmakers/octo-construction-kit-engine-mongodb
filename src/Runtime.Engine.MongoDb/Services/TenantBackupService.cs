@@ -136,7 +136,8 @@ internal class TenantBackupService(
             }
 
             var restoreResult = await RestoreTenantAsync(tempTenantId, tempDatabaseName, tempArchive,
-                sourceDatabaseName, dropExistingTenant: false, attachTenant: true, timeout, cancellationToken);
+                sourceDatabaseName, dropExistingTenant: false, attachTenant: true, timeout, cancellationToken,
+                keepIdentity: true);
             if (!restoreResult.Success)
             {
                 return CommandResult.Failure(
@@ -150,6 +151,7 @@ internal class TenantBackupService(
             {
                 Success = true, ExitCode = 0,
                 TenantCreatedNotificationFailed = restoreResult.TenantCreatedNotificationFailed,
+                IdentityHandling = restoreResult.IdentityHandling,
                 Output = restoreResult.TenantCreatedNotificationFailed ? restoreResult.Output : string.Empty
             };
         }
