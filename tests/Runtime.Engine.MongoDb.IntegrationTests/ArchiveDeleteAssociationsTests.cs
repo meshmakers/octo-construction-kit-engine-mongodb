@@ -15,14 +15,14 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
 /// <summary>
-///     AB#10866 reproduction: what happens to the associations of an entity that is deleted through
+///     Contract: what happens to the associations of an entity that is deleted through
 ///     <c>ApplyChangesAsync</c> with <see cref="DeleteStrategies.Archive" /> (the default) or
-///     <see cref="DeleteStrategies.Erase" />. Pins the CURRENT behaviour on main: the archive path sets the
-///     associations to <see cref="RtState.Archived" /> and then hard-deletes them, so no record is left, neither for an
-///     <c>includeArchived</c> reader nor in the raw collection.
+///     <see cref="DeleteStrategies.Erase" />. Archive keeps the entity with <see cref="RtState.Archived" /> and removes
+///     its associations; Erase removes both. No association record is left, neither for an <c>includeArchived</c>
+///     reader nor in the raw collection.
 /// </summary>
 [Collection(ImportTestCkModelCollection.Name)]
-public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixture)
+public class ArchiveDeleteAssociationsTests(ImportTestCkModelFixture fixture)
 {
     private static readonly OctoObjectId CustomerId = new("66803ecf4aa85720dda96ab1");
     private static readonly OctoObjectId MeasuringPointId = new("66803ecf4aa85720dda96ab2");
@@ -39,9 +39,9 @@ public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixtur
             ckTypeId: Test/MeasuringPoint
             attributes:
               - id: Test/Name
-                value: MP-10866
+                value: MP-ArchiveDelete
               - id: Test/CounterNumber
-                value: C-10866
+                value: C-ArchiveDelete
               - id: Test/CounterReading
                 value: 1.5
           - rtId: {{CustomerId}}
@@ -52,7 +52,7 @@ public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixtur
                   ckRecordId: Test/ContactName
                   attributes:
                     - id: Test/Contacts.LastName
-                      value: Customer 10866
+                      value: Customer ArchiveDelete
             associations:
               - roleId: Test/CustomerMeasuringPoint
                 targetRtId: {{MeasuringPointId}}
@@ -102,7 +102,7 @@ public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixtur
             TestCkIds.RtCkCustomerMeasuringPointRoleId);
 
     [Fact]
-    public async Task ArchiveDeleteOfOrigin_CurrentBehaviour_LeavesNoAssociationRecord()
+    public async Task ArchiveDeleteOfOrigin_ArchivesEntityAndRemovesAssociationRecord()
     {
         var repository = await SeedAsync();
 
@@ -120,23 +120,30 @@ public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixtur
             includeArchived: true);
         var raw = await RawCountAsync();
         Assert.True(outboundArchived == 0 && inboundArchived == 0 && raw == 0,
-            $"AB#10866 archive/origin: outbound(includeArchived)={outboundArchived}, " +
+            $"archive/origin: outbound(includeArchived)={outboundArchived}, " +
             $"inbound(includeArchived)={inboundArchived}, raw documents={raw}");
     }
 
     [Fact]
-    public async Task ArchiveDeleteOfTarget_CurrentBehaviour_LeavesNoAssociationRecord()
+    public async Task ArchiveDeleteOfTarget_ArchivesEntityAndRemovesAssociationRecord()
     {
         var repository = await SeedAsync();
 
         await DeleteAsync(repository, MeasuringPoint, DeleteStrategies.Archive);
+
+        using (var session = await repository.GetSessionAsync())
+        {
+            var measuringPoint = await repository.GetRtEntityByRtIdAsync(session, MeasuringPoint);
+            Assert.NotNull(measuringPoint);
+            Assert.Equal(RtState.Archived, measuringPoint.RtState);
+        }
 
         var outboundArchived = await ReadAsync(repository, Customer, GraphDirections.Outbound, includeArchived: true);
         var inboundArchived = await ReadAsync(repository, MeasuringPoint, GraphDirections.Inbound,
             includeArchived: true);
         var raw = await RawCountAsync();
         Assert.True(outboundArchived == 0 && inboundArchived == 0 && raw == 0,
-            $"AB#10866 archive/target: outbound(includeArchived)={outboundArchived}, " +
+            $"archive/target: outbound(includeArchived)={outboundArchived}, " +
             $"inbound(includeArchived)={inboundArchived}, raw documents={raw}");
     }
 
@@ -155,6 +162,6 @@ public class ArchiveDeleteAssociationsReproTests(ImportTestCkModelFixture fixtur
         var outboundArchived = await ReadAsync(repository, Customer, GraphDirections.Outbound, includeArchived: true);
         var raw = await RawCountAsync();
         Assert.True(outboundArchived == 0 && raw == 0,
-            $"AB#10866 erase/origin: outbound(includeArchived)={outboundArchived}, raw documents={raw}");
+            $"erase/origin: outbound(includeArchived)={outboundArchived}, raw documents={raw}");
     }
 }
