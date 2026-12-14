@@ -26,6 +26,8 @@ internal class RestoredTenantSanitizer(
     private const string IdentityCollectionPrefix = "RtEntity_SystemIdentity";
     private const string ShadowPrincipalPattern = "^xt_";
     private const string IdentityCkTypePattern = @"^System\.Identity(-[0-9][^/]*)?/";
+    private const string IdentityServiceOnlyCkTypePattern =
+        @"^System\.Identity(-[0-9][^/]*)?/(DataProtectionKey|VerifiedExternalIdentifier)$";
 
     private const string UserCollectionName = "RtEntity_SystemIdentityUser";
     private const string ClientCollectionName = "RtEntity_SystemIdentityClient";
@@ -69,8 +71,8 @@ internal class RestoredTenantSanitizer(
     ///     Strips <paramref name="databaseName" />: shadow users and clients (<c>xt_</c>) with their associations, client
     ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
     ///     tokens, authorizations, grants and sessions, secret defaults, data protection keys and verified external
-    ///     identifiers, the sealed caller of executions, and every
-    ///     client mirror row whose child tenant is not in <paramref name="mirrorChildTenantIds" />. For
+    ///     identifiers with every association that names one, the sealed caller of executions, and every client mirror
+    ///     row whose child tenant is not in <paramref name="mirrorChildTenantIds" />. For
     ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
     ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
     /// </summary>
@@ -109,6 +111,7 @@ internal class RestoredTenantSanitizer(
                 FilterDefinition<BsonDocument>.Empty, cancellationToken);
         }
 
+        await Associations(database).DeleteManyAsync(TouchesIdentityServiceOnlyTypeFilter(), cancellationToken);
         await RemoveSealedCallersAsync(database, cancellationToken);
         logger.LogInformation(
             "Restored database '{DatabaseName}': identity data {IdentityHandling}; removed {ShadowUsers} shadow users, " +
@@ -257,6 +260,14 @@ internal class RestoredTenantSanitizer(
 
     private static FilterDefinition<BsonDocument> TouchesIdentityFilter() =>
         Builders<BsonDocument>.Filter.Or(IsIdentityType("originCkTypeId"), IsIdentityType("targetCkTypeId"));
+
+    private static FilterDefinition<BsonDocument> TouchesIdentityServiceOnlyTypeFilter()
+    {
+        var identityServiceOnlyType = new BsonRegularExpression(IdentityServiceOnlyCkTypePattern);
+        return Builders<BsonDocument>.Filter.Or(
+            Builders<BsonDocument>.Filter.Regex("originCkTypeId", identityServiceOnlyType),
+            Builders<BsonDocument>.Filter.Regex("targetCkTypeId", identityServiceOnlyType));
+    }
 
     private static FilterDefinition<BsonDocument> BetweenIdentitiesFilter() =>
         Builders<BsonDocument>.Filter.And(IsIdentityType("originCkTypeId"), IsIdentityType("targetCkTypeId"));
