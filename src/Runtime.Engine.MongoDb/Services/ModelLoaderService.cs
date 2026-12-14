@@ -19,6 +19,9 @@ internal class ModelLoaderService(
 {
     private readonly SemaphoreSlim _loadSemaphore = new(1, 1);
 
+    public Task LoadAsync(string tenantId, IOctoSession session, IMongoDbRepositoryDataSource mongoDbRepositoryDataSource)
+        => LoadAsync(tenantId, session, mongoDbRepositoryDataSource, refuseWhileModelsImport: false);
+
     public async Task LoadAsync(string tenantId, IOctoSession session, IMongoDbRepositoryDataSource mongoDbRepositoryDataSource,
         bool refuseWhileModelsImport)
     {
