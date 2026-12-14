@@ -179,10 +179,7 @@ public class TenantContext : ITenantContext
     internal void UnloadCkCacheForRestore(string tenantId)
     {
         var normalized = tenantId.NormalizeString();
-        if (_cacheService.IsTenantLoaded(normalized))
-        {
-            _cacheService.Unload(normalized);
-        }
+        _cacheService.TryUnloadTenant(normalized);
     }
 
     /// <summary>
@@ -589,10 +586,7 @@ public class TenantContext : ITenantContext
 
             // Invalidate cache so the next access triggers a fresh load with all currently-available models.
             // Use tenantId parameter (not TenantId property) because this method is called for child tenants too.
-            if (_cacheService.IsTenantLoaded(tenantId))
-            {
-                _cacheService.Unload(tenantId);
-            }
+            _cacheService.TryUnloadTenant(tenantId);
 
             // Only send the notification after a successful update.
             // Sending this in a finally block would trigger other services to re-process
@@ -4237,10 +4231,7 @@ public class TenantContext : ITenantContext
                     previousSchemaVersions, schemaSnapshotCapturedAtUtc);
 
                 // Invalidate cache so the next access triggers a fresh load with all currently-available models
-                if (_cacheService.IsTenantLoaded(TenantId))
-                {
-                    _cacheService.Unload(TenantId);
-                }
+                _cacheService.TryUnloadTenant(TenantId);
 
                 // Enqueue backfill sweeps for types whose display rules changed (AB#4812)
                 await EnqueueDisplayRuleSweepsAsync(displayRulesBeforeImport, tenantDatabaseSourceIdentifier);
@@ -4386,10 +4377,7 @@ public class TenantContext : ITenantContext
                 schemaSnapshotCapturedAtUtc);
 
             // Invalidate cache so the next access triggers a fresh load with all currently-available models
-            if (_cacheService.IsTenantLoaded(TenantId))
-            {
-                _cacheService.Unload(TenantId);
-            }
+            _cacheService.TryUnloadTenant(TenantId);
 
             // Enqueue backfill sweeps for types whose display rules changed (AB#4812)
             await EnqueueDisplayRuleSweepsAsync(displayRulesBeforeImport, tenantDatabaseSourceIdentifier);
@@ -4482,10 +4470,7 @@ public class TenantContext : ITenantContext
             return;
         }
 
-        if (_cacheService.IsTenantLoaded(TenantId))
-        {
-            _cacheService.Unload(TenantId);
-        }
+        _cacheService.TryUnloadTenant(TenantId);
 
         // A recovered model is back in the cache: its archives are checked like after an import (E-M2).
         await RevalidateArchiveAccessAsync();

@@ -72,10 +72,7 @@ public class CkRangeRetentionImportTests(CkModelImportMigrationFixture fixture)
 
             // The runtime cache is rebuilt from MongoDB and binds RrBase@1 to the installed version.
             var cacheService = fixture.GetService<ICkCacheService>();
-            if (cacheService.IsTenantLoaded(tenantId))
-            {
-                cacheService.Unload(tenantId);
-            }
+            cacheService.TryUnloadTenant(tenantId);
 
             await tenant.LoadCacheForTenantAsync();
             var gadget = cacheService.GetRtCkType(tenantId, GadgetTypeId);
@@ -157,10 +154,7 @@ public class CkRangeRetentionImportTests(CkModelImportMigrationFixture fixture)
 
             // Read-back through the tenant repository, after the CK cache was dropped (persisted, not in memory).
             var cacheService = fixture.GetService<ICkCacheService>();
-            if (cacheService.IsTenantLoaded(tenantId))
-            {
-                cacheService.Unload(tenantId);
-            }
+            cacheService.TryUnloadTenant(tenantId);
 
             var repository = tenant.GetTenantRepository();
             var session = await repository.GetSessionAsync();
@@ -626,10 +620,7 @@ public class CkRangeRetentionImportTests(CkModelImportMigrationFixture fixture)
             {
                 try
                 {
-                    if (cacheService.IsTenantLoaded(tenantId))
-                    {
-                        cacheService.Unload(tenantId);
-                    }
+                    cacheService.TryUnloadTenant(tenantId);
 
                     await tenant.LoadCacheForTenantAsync();
                     Interlocked.Increment(ref counters.CacheLoads);

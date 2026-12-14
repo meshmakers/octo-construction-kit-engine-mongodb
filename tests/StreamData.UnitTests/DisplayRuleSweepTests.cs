@@ -211,6 +211,7 @@ public class DisplayRuleSweepTests
             .Then
             .Returns(true)
             .AssignsOutAndRefParameters(graph);
+        A.CallTo(() => cache.IsTenantLoaded(TenantId)).Returns(true);
         var reloads = 0;
 
         var resolved = await DisplayRuleSweeper.ResolveRootTypeGraphAsync(cache, TenantId, SweepTypeId,

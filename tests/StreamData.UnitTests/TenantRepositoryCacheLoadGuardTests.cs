@@ -22,7 +22,7 @@ public class TenantRepositoryCacheLoadGuardTests
 
     public TenantRepositoryCacheLoadGuardTests()
     {
-        A.CallTo(() => _modelLoader.LoadAsync(A<string>._, A<IOctoSession>._, A<IMongoDbRepositoryDataSource>._))
+        A.CallTo(() => _modelLoader.LoadAsync(A<string>._, A<IOctoSession>._, A<IMongoDbRepositoryDataSource>._, A<bool>._))
             .ThrowsAsync(_loadFailure);
     }
 
@@ -44,7 +44,7 @@ public class TenantRepositoryCacheLoadGuardTests
 
         Assert.Same(_loadFailure, thrown);
         Assert.False(CkModelImportInProgress.IsMarked(thrown));
-        A.CallTo(() => _modelLoader.LoadAsync(A<string>._, A<IOctoSession>._, A<IMongoDbRepositoryDataSource>._))
+        A.CallTo(() => _modelLoader.LoadAsync(A<string>._, A<IOctoSession>._, A<IMongoDbRepositoryDataSource>._, A<bool>._))
             .MustHaveHappenedOnceExactly();
     }
 

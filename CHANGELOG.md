@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- AB#10878 Fix (breaking for implementers of `IModelLoaderService`): a CK cache load that meets an import or in-place
+  upgrade of a CK model (its row replaced by an `Importing` row, not yet flipped to `Available`) no longer publishes a
+  cache without that model. Before, a model no other Available model depends on (a leaf such as `System.Identity`) was
+  silently left out, and every lookup of its types failed with "RtCkTypeId '...' not found in CkCache" until the next
+  reload (the stale-cache self-heal reloads at most once a minute) - on a replica whose cache was dropped by the
+  pre-update notification of another replica's upgrade, e.g. the identity data protection key ring. `ModelLoaderService`
+  now refuses such a snapshot (`CkModelsImportingException`, new parameter `refuseWhileModelsImport`), and
+  `TenantRepository` waits for the running import of those models within the AB#8677 budget (2 min) and loads again;
+  an `Importing` row without a running import (a failed import's leftover) is looked at once more and then loaded as
+  before, without the model, and so is a model still importing when the budget runs out. New
+  `ICkCacheService.TryUnloadTenant` extension: drops a tenant's cache without the "CkCache for tenant not found" race of
+  two concurrent invalidations (`IsTenantLoaded` + `Unload`); used at every invalidation in this repository. Covered by
+  `CkCacheLoadDuringImportTests` and `TenantRepositoryCacheLoadDuringImportTests`.
+
 - AB#10955 New: the CK method caller keys `authorization.allowParentTenantAdministration` and
   `authorization.anyTenantCaller` (engine) are persisted in the method's embedded authorization document only when set
   (`SetIgnoreIfDefault`), so documents of models without them stay byte-identical, and a document written before the
