@@ -347,6 +347,41 @@ sorted page),
 the static `ReverseNavigationOptions.EdgeThreshold` run in the collection `ReverseNavigationThreshold`
 (`DisableParallelization`), so no test of a parallel collection sees a lowered threshold.
 
+## Association records of several origins
+
+`IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, RtAssociationExtendedQueryOptions)` (the asset
+repository's `associations { definitions(…) }`) reads the association records themselves, not their targets. The engine
+decides the form (`octo-construction-kit-engine`, `docs/runtime-semantics.md`); this data source runs it with one command
+per CK type of the origins and direction:
+
+- **Count only (`Take = 0`)**: an aggregate with `$match` and `$group` by the parent field (`targetRtId` inbound,
+  `originRtId` outbound) and `count: { $sum: 1 }`; it returns one document per origin with records, no record.
+- **A page (`Take > 0`)**: `GetRtAssociationParentPagesAsync` (`AssociationParentPageReader`) runs
+  `$match` → `$group` by parent with `count: { $sum: 1 }` and `items: { $firstN: { input: "$$ROOT", n } }` → `$unwind`
+  of the items. `n` is one constant, the largest limit of the origins (at least 1), at most `Skip + Take`. For the outbound records of
+  `GraphDirections.Any` each origin keeps what its inbound records left of `Skip + Take`; the server returns at most `n`
+  of them and the reader cuts each origin to its own limit (a per-origin `n`, a `$switch` over the origins, did not take
+  effect per group against MongoDB 8.0). An origin with nothing left gets a `null` input, so it returns its count and no
+  record (up to `n` documents without a record). The first batch of the cursor takes every document (number of origins
+  × `n` + 1), so the aggregate needs no `getMore` below the 16 MB batch limit; the read of the form without `Take`
+  needs a `getMore` as soon as it has more than 101 records (its first batch), so a page never runs more commands than
+  it. The server still examines every matching record of the origins (as the count does); only the records it
+  holds and returns are bounded: at most `n` per origin instead of every matching record, each returned record its own
+  document. `$firstN` needs MongoDB 5.2 or later. The page aggregate sets `allowDiskUse`, so a large `$group` spills to disk
+  instead of failing.
+- **Order**: no hint and no `$sort`. The `$match` has the filter of the read of the form without `Take` (also an aggregate
+  with that `$match`), so the planner reads the records in the same order as that read, and the records of an origin keep the order the in-memory paging had
+  before: the store order the planner gives, not a defined sort (a stable sort of association pages is not part of
+  this). A hint to the parent index would change it wherever the planner picks another index for the filter, for
+  example the unique index for a filter on the related type or entity. No blocking sort runs, and the page needs no
+  particular index (also on a tenant whose index update never ran).
+- **Every record (`Take` not set)**: one read per CK type and direction (an aggregate with the `$match`), as before.
+
+Tests: `AssociationPagingIntegrationTests` (profiler: the commands, their stages and `n`, the records returned per origin
+counted by running the recorded pipeline again; parity of items, order and totals with the form without `Take` for every
+direction, filter (role, related CK type, related entity, archived records) and page, also inside a transaction and
+without the parent index; origins with several outbound records and different limits per origin in one aggregate).
+
 ## Near filters on the targets of an association navigation
 
 A `NearGeospatialFilter` on a nested direct association (`GetRtAssociationTargetsAsync`, a GraphQL nested connection)

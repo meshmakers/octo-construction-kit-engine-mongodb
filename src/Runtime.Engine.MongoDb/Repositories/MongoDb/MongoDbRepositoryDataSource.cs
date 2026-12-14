@@ -339,6 +339,17 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         return await aggregateFluent.ToListAsync();
     }
 
+    /// <summary>
+    ///     The page of association records per parent in one aggregate that holds at most the limit of records per parent
+    ///     (<see cref="AssociationParentPageReader" />), instead of enumerating every matching record.
+    /// </summary>
+    protected override Task<IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage>>
+        GetRtAssociationParentPagesAsync(IOctoSession session,
+            System.Linq.Expressions.Expression<Func<RtAssociation, bool>> filter, RtAssociationParentKey parentKey,
+            IReadOnlyDictionary<OctoObjectId, int> limits) =>
+        AssociationParentPageReader.ReadAsync(RtMongoDbDataSourceAssociations.GetMongoCollection(), session, filter,
+            parentKey, limits);
+
     public IMongoDbDataSourceCollection<CkModelId, CkModel> CkModels { get; }
     public IMongoDbDataSourceCollection<OctoObjectId, RtAssociation> RtMongoDbDataSourceAssociations { get; }
 

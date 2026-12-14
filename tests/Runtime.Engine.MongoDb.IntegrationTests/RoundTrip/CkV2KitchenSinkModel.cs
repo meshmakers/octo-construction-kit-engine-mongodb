@@ -316,7 +316,9 @@ internal static class RoundTripMethods
         Authorization = new CkMethodAuthorizationDto
         {
             Roles = ["UserManagement"], AllowSelf = true, Scopes = ["octo_api", "extra"],
-            DataAccess = CkMethodDataAccessDto.Read
+            DataAccess = CkMethodDataAccessDto.Read,
+            // A set caller key must survive import -> Mongo -> read-back (reflection gate).
+            AllowParentTenantAdministration = true
         },
         Execution = new CkMethodExecutionDto
         {

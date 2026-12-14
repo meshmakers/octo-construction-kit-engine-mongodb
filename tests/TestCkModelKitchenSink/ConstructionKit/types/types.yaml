@@ -46,6 +46,8 @@ types:
           allowSelf: true
           scopes: [ octo_api, extra ]
           dataAccess: Read
+          # AB#10955: a set caller key survives import -> Mongo -> cache rebuild (RoundTripMethods.Full declares it too).
+          allowParentTenantAdministration: true
         execution:
           timeoutSeconds: 30
           idempotent: true
