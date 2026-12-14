@@ -8,6 +8,7 @@
   version) with the versioned `CkId` (`Basic-2/TreeNode`); it now compares with `ToRtCkId()`. Models at major
   version 1 matched by chance and keep their results. No other query in `Repositories/Query` compares an association
   type id with a `CkId`. No CK model change.
+
 - AB#10588 Test: `ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest` is
   deterministic. It awaited the imports only at the release of a later section, so the section before it could read
   the metadata while the import's model was still Importing (the import sets it Available after it released the lock);

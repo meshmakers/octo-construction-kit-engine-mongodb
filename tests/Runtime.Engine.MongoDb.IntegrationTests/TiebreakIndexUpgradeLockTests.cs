@@ -207,13 +207,13 @@ public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
 
             // The upgrade yielded after the section the import waited for, and the import's index update took the lock
             // at a later section boundary (its waiter marker was gone at a later section) - observed through the lock,
-            // not timed; the yield gives no guaranteed turn, so not necessarily at the very next section.
+            // not timed. The barrier at the yield of the waited section makes that the very next section.
             Assert.Equal(firstOurs.Section, waitedInSection);
             Assert.Contains(list, e => e.Stage == IndexUpgradeSectionStage.Yielded && e.Section == firstOurs.Section &&
                                        e.WaiterSeen);
             Assert.True(waiterGoneAtSection > waitedInSection,
                 "the import's waiter marker was still there at every later section of the run");
-            Assert.True(importAwaited, "the barrier for the imports was not reached: no section after the waited one");
+            Assert.True(importAwaited, "the barrier for the imports was not reached: no yield of the waited section");
 
             // The remaining collections, the new collection and the model-independent indexes in the same run.
             var acquired = list.Where(e => e.Stage == IndexUpgradeSectionStage.Acquired)
