@@ -154,6 +154,9 @@ public class RestoreForeignIdentityTests(SystemFixture systemFixture)
         Assert.Equal(0, await scenario.CountByIdAsync(databaseName, PlantedTenantData.ClientCollection,
             planted.MirrorClientId));
         Assert.Equal(0, await scenario.CountAsync(databaseName, PlantedTenantData.SecretDefaultCollection));
+        Assert.Equal(0, await scenario.CountAsync(databaseName, PlantedTenantData.DataProtectionKeyCollection));
+        Assert.Equal(0,
+            await scenario.CountAsync(databaseName, PlantedTenantData.VerifiedExternalIdentifierCollection));
         foreach (var sessionCollection in PlantedTenantData.SessionCollections)
         {
             Assert.Equal(0, await scenario.CountAsync(databaseName, sessionCollection));

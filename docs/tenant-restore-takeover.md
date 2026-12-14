@@ -13,7 +13,9 @@ database of a restore that replaces an existing tenant (before the system-model 
 the target database right after `mongorestore` (before the system-model check and the attach).
 
 When the stripping fails, the restore fails closed: the tenant is not attached, a database this restore created is
-dropped again, and the error names the database (`RestoreSanitizeFailureTests`).
+dropped again, and the error names the database (`RestoreSanitizeFailureTests`). A restore without staging into a
+database that already existed and is not registered leaves that database with the unstripped archive content,
+unattached; the operator drops it or restores into it again.
 
 ## Never taken over
 
@@ -29,6 +31,7 @@ by upper-casing the first character only.
 | Client mirror rows naming a tenant outside the restored tenant's subtree, and their associations | `RtEntity_SystemIdentityClientMirror` (`attributes.childTenantId`) | A row tells identity's mirror reconciliation to copy a client with its secrets into the tenant it names, and that pass does not check the subtree. A row is kept only when the platform registry (system database) records its tenant as a descendant of the restored tenant, at any depth, compared without case; when the registry cannot be read, every row is removed. A row removed this way leaves its child's mirror untracked: it no longer follows the parent client. |
 | Persisted OAuth tokens, authorizations, grants and server-side sessions | `RtEntity_SystemIdentityOAuthToken`, `…OAuthAuthorization`, `…PersistedGrant`, `…ServerSideSession` | Runtime state; a restored session or refresh token would revive a sign-in. Everybody signs in again. |
 | Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
+| Data protection keys and verified external identifiers, and their associations | `RtEntity_SystemIdentityDataProtectionKey`, `RtEntity_SystemIdentityVerifiedExternalIdentifier` | Only the identity service writes them. A data protection key belongs to the system tenant's key ring; a planted verified identifier would bind an e-mail address or phone number to a user without enrollment. Not copied from the target either, so after any restore users enroll their channel identifiers again. |
 | The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
 
 ## Identity data: own or foreign archive
@@ -59,9 +62,10 @@ so the clone keeps the source's users, roles and clients (`TakenOverByKeepIdenti
 
 The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive, or restoring
 with `keepIdentity`, brings identity data an administrator of the tenant could also create through the API (users,
-roles, clients). Everything only the platform writes is stripped in every case, client mirror rows included: those
-are written by the identity service alone, so a restore keeps only the rows that name the tenant's own registered
-descendants.
+roles, clients). What this restore strips is listed under "Never taken over" and in the inventory below; it is
+stripped in every case, client mirror rows included (a restore keeps only the rows that name the tenant's own
+registered descendants). The parent of an `OctoTenantIdentityProvider` is taken over with the identity data;
+identity checks it against the platform registry at sign-in.
 
 ## Inventory: what the platform trusts in a restored tenant
 
@@ -80,6 +84,8 @@ Every value a restored tenant database carries that the platform reads without r
 | OAuth tokens, authorizations, persisted grants, server-side sessions | Enforced: always cleared. | `RestoredTenantSanitizer` |
 | Secret defaults | Enforced: left out of a dump and cleared on restore. | `MongoDumpOptions`, `RestoredTenantSanitizer` |
 | Sealed caller and caller access token of pipeline executions | Enforced: always removed. | `RestoredTenantSanitizer` |
+| Data protection keys and verified external identifiers (identity-service-only types) | Enforced: always removed, also from an own archive and with `keepIdentity`. | `RestoredTenantSanitizer` |
+| Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
 | Blueprint installations and blueprint backups, AutoIncrement counters, the sync origin of a copy, `System.AI` registries | Not decided yet: taken over as-is until a later step decides them. | - |
 
 The stream-data archives in CrateDB are a separate restore and not part of this inventory.
