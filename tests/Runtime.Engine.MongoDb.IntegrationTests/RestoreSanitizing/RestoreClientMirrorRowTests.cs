@@ -11,7 +11,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitiz
 
 /// <summary>
 ///     A client mirror row tells the identity service to copy a client with its secrets into the tenant the row names.
-///     A restore keeps only the rows that name a registered child or grandchild of the restored tenant, so an edited
+///     A restore keeps only the rows that name a registered descendant of the restored tenant, so an edited
 ///     archive cannot send a client into any other tenant, also not through its own archive or keepIdentity.
 /// </summary>
 [Collection(SystemCollection.Name)]
@@ -59,6 +59,52 @@ public class RestoreClientMirrorRowTests(SystemFixture systemFixture)
         Assert.Equal(0, await CountMirrorRowsNamingAsync(scenario, restoredDatabaseName, unrelatedTenantId));
         Assert.Equal(0, await CountMirrorRowsNamingAsync(scenario, restoredDatabaseName, systemTenantId));
         Assert.Equal(0, await CountMirrorRowsNamingAsync(scenario, restoredDatabaseName, "never-registered"));
+    }
+
+    [Fact]
+    public async Task Restore_RemovesMirrorRowWhosePascalCaseChildKeyNamesAnotherTenant()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+        var tenantId = RestoreScenario.NewTenantId("rsmirp_");
+        var databaseName = await scenario.CreateTenantAsync(tenantId);
+        var childTenantId = RestoreScenario.NewTenantId("rsmirpc_");
+        await scenario.CreateChildTenantAsync(tenantId, childTenantId);
+        var unrelatedTenantId = RestoreScenario.NewTenantId("rsmirpu_");
+        await scenario.CreateTenantAsync(unrelatedTenantId);
+        var twoKeyRowId = ObjectId.GenerateNewId();
+        var pascalKeyRowId = ObjectId.GenerateNewId();
+        await scenario.Database(databaseName).GetCollection<BsonDocument>(ClientMirrorCollection).InsertManyAsync(
+        [
+            new BsonDocument
+            {
+                { "_id", twoKeyRowId },
+                { "ckTypeId", "System.Identity/ClientMirror" },
+                {
+                    "attributes",
+                    new BsonDocument
+                    {
+                        { "parentClientId", "svc" }, { "childTenantId", childTenantId },
+                        { "ChildTenantId", unrelatedTenantId }
+                    }
+                }
+            },
+            new BsonDocument
+            {
+                { "_id", pascalKeyRowId },
+                { "ckTypeId", "System.Identity/ClientMirror" },
+                { "attributes", new BsonDocument { { "parentClientId", "svc" }, { "ChildTenantId", childTenantId } } }
+            }
+        ], cancellationToken: TestContext.Current.CancellationToken);
+        var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
+
+        var result = await scenario.SystemContext.RestoreTenantAsync(tenantId, databaseName, archive);
+
+        Assert.True(result.Success, $"The restore should succeed. Error: {result.Error}");
+        var restoredDatabaseName = await scenario.DatabaseNameOfAsync(tenantId);
+        Assert.Equal(0,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, twoKeyRowId));
+        Assert.Equal(1,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, pascalKeyRowId));
     }
 
     [Fact]

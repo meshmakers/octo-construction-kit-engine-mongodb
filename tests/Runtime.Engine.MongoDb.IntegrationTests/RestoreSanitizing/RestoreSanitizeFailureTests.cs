@@ -46,6 +46,27 @@ public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
         Assert.False(await scenario.SystemContext.IsDatabaseExistingAsync(targetTenantId));
     }
 
+    [Fact]
+    public async Task Restore_OverExistingTenant_WhoseStrippingFails_FailsAndLeavesTheTenantUnchanged()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+        var tenantId = RestoreScenario.NewTenantId("rsfstg_");
+        var databaseName = await scenario.CreateTenantAsync(tenantId);
+        await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "archived-user", "archived-data");
+        var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
+        await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "live-user", "live-data");
+
+        var result = await BackupServiceWithFailingSanitizer().RestoreTenantAsync(tenantId, databaseName, archive);
+
+        Assert.False(result.Success, "A restore whose stripping failed must not succeed.");
+        Assert.Contains(SanitizeFailure, result.Error, StringComparison.Ordinal);
+        Assert.True(await scenario.SystemContext.IsTenantRegisteredAsync(tenantId));
+        var liveDatabaseName = await scenario.DatabaseNameOfAsync(tenantId);
+        Assert.Equal(databaseName, liveDatabaseName);
+        Assert.Equal(1, await scenario.CountDataMarkedAsync(liveDatabaseName, "live-data"));
+        Assert.Equal(1, await scenario.CountUsersNamedAsync(liveDatabaseName, "live-user"));
+    }
+
     private TenantBackupService BackupServiceWithFailingSanitizer() =>
         new(systemFixture.GetSystemContext(), systemFixture.GetService<IRepositoryOpsService>(),
             NullLogger<TenantBackupService>.Instance, systemFixture.GetService<TenantOwnershipStore>(),

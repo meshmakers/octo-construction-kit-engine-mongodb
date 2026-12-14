@@ -15,6 +15,31 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitiz
 [Collection(SystemCollection.Name)]
 public class RestoreForeignIdentityTests(SystemFixture systemFixture)
 {
+    [Fact]
+    public async Task Clone_KeepsTheSourceTenantsUsersRolesAndClients()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+        var sourceTenantId = RestoreScenario.NewTenantId("rsclsrc_");
+        var sourceDatabaseName = await scenario.CreateTenantAsync(sourceTenantId);
+        var planted = await PlantedTenantData.PlantAsync(scenario.Database(sourceDatabaseName), "source-user",
+            "source-data");
+        var cloneTenantId = RestoreScenario.NewTenantId("rscltmp_");
+        scenario.Track(cloneTenantId);
+
+        var result = await scenario.SystemContext.CloneTenantToTempAsync(sourceTenantId, cloneTenantId, cloneTenantId);
+
+        Assert.True(result.Success, $"The clone should succeed. Error: {result.Error}");
+        Assert.Equal(RestoredIdentityHandling.TakenOverByKeepIdentity, result.IdentityHandling);
+        var cloneDatabaseName = await scenario.DatabaseNameOfAsync(cloneTenantId);
+        Assert.Equal(1, await scenario.CountUsersNamedAsync(cloneDatabaseName, "source-user"));
+        Assert.Equal(1, await scenario.CountByIdAsync(cloneDatabaseName, PlantedTenantData.RoleCollection,
+            planted.RoleId));
+        Assert.Equal(1, await scenario.CountByIdAsync(cloneDatabaseName, PlantedTenantData.ClientCollection,
+            planted.OwnClientId));
+        Assert.Equal(0, await scenario.CountByIdAsync(cloneDatabaseName, PlantedTenantData.UserCollection,
+            planted.ShadowUserId));
+    }
+
     private static async Task<(string Archive, PlantedTenantData Planted)> ArchiveOfAnotherTenantAsync(
         RestoreScenario scenario)
     {

@@ -1,3 +1,4 @@
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
@@ -29,7 +30,7 @@ internal class RestoredTenantSanitizer(
     private const string UserCollectionName = "RtEntity_SystemIdentityUser";
     private const string ClientCollectionName = "RtEntity_SystemIdentityClient";
     private const string ClientMirrorCollectionName = "RtEntity_SystemIdentityClientMirror";
-    private const string MirrorChildTenantIdPath = "attributes.childTenantId";
+    private const string MirrorChildTenantIdName = "childTenantId";
     private const string PipelineExecutionCollectionName = "RtEntity_SystemCommunicationPipelineExecution";
 
     private static readonly string[] AlwaysClearedCollectionNames =
@@ -42,7 +43,7 @@ internal class RestoredTenantSanitizer(
     ];
 
     private static readonly string[] SealedCallerAttributePaths =
-        ["attributes.sealedCaller", "attributes.callerAccessToken"];
+        [.. AttributePaths("sealedCaller"), .. AttributePaths("callerAccessToken")];
 
     /// <summary>
     ///     The source the archive's ownership marker records, read from <paramref name="scratchDatabaseName" /> into which
@@ -81,9 +82,9 @@ internal class RestoredTenantSanitizer(
         }
 
         var shadowUsers = await RemoveEntitiesAsync(database, UserCollectionName,
-            ShadowNameFilter("attributes.userName", "attributes.normalizedUserName"), cancellationToken);
+            ShadowNameFilter("userName", "normalizedUserName"), cancellationToken);
         var shadowClients = await RemoveEntitiesAsync(database, ClientCollectionName,
-            ShadowNameFilter("attributes.clientId"), cancellationToken);
+            ShadowNameFilter("clientId"), cancellationToken);
         var mirrorCopies = await RemoveEntitiesAsync(database, ClientCollectionName, MirrorCopyFilter(),
             cancellationToken);
         var foreignMirrorRows = await RemoveMirrorRowsOutsideAsync(database, mirrorChildTenantIds,
@@ -117,7 +118,9 @@ internal class RestoredTenantSanitizer(
     private static async Task CopyIdentityDataAsync(IMongoDatabase targetIdentityDatabase,
         IMongoDatabase restoredDatabase, CancellationToken cancellationToken)
     {
-        foreach (var collectionName in await IdentityCollectionNamesAsync(targetIdentityDatabase, cancellationToken))
+        var copiedCollectionNames = (await IdentityCollectionNamesAsync(targetIdentityDatabase, cancellationToken))
+            .Except(AlwaysClearedCollectionNames, StringComparer.Ordinal);
+        foreach (var collectionName in copiedCollectionNames)
         {
             var documents = await targetIdentityDatabase.GetCollection<BsonDocument>(collectionName)
                 .Find(FilterDefinition<BsonDocument>.Empty).ToListAsync(cancellationToken);
@@ -156,23 +159,31 @@ internal class RestoredTenantSanitizer(
     {
         var mirrorRows = await database.GetCollection<BsonDocument>(ClientMirrorCollectionName)
             .Find(FilterDefinition<BsonDocument>.Empty)
-            .Project(Builders<BsonDocument>.Projection.Include("_id").Include(MirrorChildTenantIdPath))
+            .Project(Builders<BsonDocument>.Projection.Include("_id").Include("attributes"))
             .ToListAsync(cancellationToken);
         var rowIdsOutside = mirrorRows
-            .Where(row => !mirrorChildTenantIds.Contains(ChildTenantIdOf(row)))
+            .Where(row => !NamesOnlyRegisteredDescendants(row, mirrorChildTenantIds))
             .Select(row => row["_id"])
             .ToList();
         return await RemoveEntitiesAsync(database, ClientMirrorCollectionName,
             Builders<BsonDocument>.Filter.In("_id", rowIdsOutside), cancellationToken);
     }
 
-    private static string ChildTenantIdOf(BsonDocument mirrorRow)
+    private static bool NamesOnlyRegisteredDescendants(BsonDocument mirrorRow,
+        IReadOnlySet<string> mirrorChildTenantIds)
     {
         var attributes = mirrorRow.GetValue("attributes", BsonNull.Value);
-        var childTenantId = attributes.IsBsonDocument
-            ? attributes.AsBsonDocument.GetValue("childTenantId", BsonNull.Value)
-            : BsonNull.Value;
-        return childTenantId.IsString ? childTenantId.AsString.Trim() : string.Empty;
+        if (!attributes.IsBsonDocument)
+        {
+            return false;
+        }
+
+        var namedChildTenantIds = AttributeKeySpellings(MirrorChildTenantIdName)
+            .Where(attributes.AsBsonDocument.Contains)
+            .Select(key => attributes.AsBsonDocument[key])
+            .Select(value => value.IsString ? value.AsString.Trim() : string.Empty)
+            .ToList();
+        return namedChildTenantIds.Count > 0 && namedChildTenantIds.All(mirrorChildTenantIds.Contains);
     }
 
     private static async Task RemoveSealedCallersAsync(IMongoDatabase database, CancellationToken cancellationToken)
@@ -207,15 +218,26 @@ internal class RestoredTenantSanitizer(
             .ToList();
     }
 
-    private static FilterDefinition<BsonDocument> ShadowNameFilter(params string[] namePaths) =>
-        Builders<BsonDocument>.Filter.Or(namePaths.Select(path =>
+    /// <summary>
+    ///     The stored keys an attribute is read from: the repository maps a key to its attribute by upper-casing only
+    ///     the first character, so an archive can carry either spelling.
+    /// </summary>
+    private static string[] AttributeKeySpellings(string camelCaseName) =>
+        [camelCaseName, camelCaseName.ToPascalCase()];
+
+    private static IEnumerable<string> AttributePaths(string camelCaseName) =>
+        AttributeKeySpellings(camelCaseName).Select(key => "attributes." + key);
+
+    private static FilterDefinition<BsonDocument> ShadowNameFilter(params string[] attributeNames) =>
+        Builders<BsonDocument>.Filter.Or(attributeNames.SelectMany(AttributePaths).Select(path =>
             Builders<BsonDocument>.Filter.Regex(path, new BsonRegularExpression(ShadowPrincipalPattern, "i"))));
 
     private static FilterDefinition<BsonDocument> MirrorCopyFilter() =>
-        Builders<BsonDocument>.Filter.And(
-            Builders<BsonDocument>.Filter.Exists("attributes.provisionedByParentTenantId"),
-            Builders<BsonDocument>.Filter.Ne("attributes.provisionedByParentTenantId", BsonNull.Value),
-            Builders<BsonDocument>.Filter.Ne("attributes.provisionedByParentTenantId", string.Empty));
+        Builders<BsonDocument>.Filter.Or(AttributePaths("provisionedByParentTenantId").Select(path =>
+            Builders<BsonDocument>.Filter.And(
+                Builders<BsonDocument>.Filter.Exists(path),
+                Builders<BsonDocument>.Filter.Ne(path, BsonNull.Value),
+                Builders<BsonDocument>.Filter.Ne(path, string.Empty))));
 
     private static FilterDefinition<BsonDocument> TouchesIdentityFilter() =>
         Builders<BsonDocument>.Filter.Or(IsIdentityType("originCkTypeId"), IsIdentityType("targetCkTypeId"));

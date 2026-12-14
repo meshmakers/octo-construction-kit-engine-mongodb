@@ -44,6 +44,10 @@ internal sealed class PlantedTenantData
     internal ObjectId MirrorClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId OwnClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId ExecutionId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId PascalKeyShadowUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId PascalKeyShadowClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId PascalKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId PascalKeyExecutionId { get; } = ObjectId.GenerateNewId();
 
     internal static async Task<PlantedTenantData> PlantAsync(IMongoDatabase database, string userName,
         string dataMarker)
@@ -58,18 +62,24 @@ internal sealed class PlantedTenantData
         await Insert(database, UserCollection,
             Entity(UserId, "System.Identity/User", ("userName", UserName), ("normalizedUserName", UserName.ToUpperInvariant())),
             Entity(ShadowUserId, "System.Identity/User", ("userName", "xt_parenttenant_victim"),
-                ("normalizedUserName", "XT_PARENTTENANT_VICTIM")));
+                ("normalizedUserName", "XT_PARENTTENANT_VICTIM")),
+            Entity(PascalKeyShadowUserId, "System.Identity/User", ("UserName", "xt_parenttenant_other"),
+                ("normalizedUserName", "ALICE")));
         await Insert(database, RoleCollection, Entity(RoleId, "System.Identity/Role", ("name", "Admins")));
         await Insert(database, ClientCollection,
             Entity(OwnClientId, "System.Identity/Client", ("clientId", "tenant-app")),
             Entity(ShadowClientId, "System.Identity/Client", ("clientId", "XT_parenttenant_service")),
             Entity(MirrorClientId, "System.Identity/Client", ("clientId", "parent-app"),
-                ("provisionedByParentTenantId", "parenttenant")));
+                ("provisionedByParentTenantId", "parenttenant")),
+            Entity(PascalKeyShadowClientId, "System.Identity/Client", ("ClientId", "xt_parenttenant_worker")),
+            Entity(PascalKeyMirrorClientId, "System.Identity/Client", ("clientId", "parent-portal"),
+                ("ProvisionedByParentTenantId", "parenttenant")));
         await Insert(database, AssociationCollection,
             RoleAssignment(UserId, "System.Identity/User"),
             RoleAssignment(ShadowUserId, "System.Identity/User"),
             RoleAssignment(ShadowClientId, "System.Identity/Client"),
-            RoleAssignment(MirrorClientId, "System.Identity/Client"));
+            RoleAssignment(MirrorClientId, "System.Identity/Client"),
+            RoleAssignment(PascalKeyShadowUserId, "System.Identity/User"));
         foreach (var sessionCollection in SessionCollections)
         {
             await Insert(database, sessionCollection,
@@ -80,7 +90,9 @@ internal sealed class PlantedTenantData
             Entity(ObjectId.GenerateNewId(), "System.Communication/SecretDefault", ("name", "planted-default")));
         await Insert(database, PipelineExecutionCollection,
             Entity(ExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
-                ("sealedCaller", "enc:v2:planted"), ("callerAccessToken", "enc:v1:planted")));
+                ("sealedCaller", "enc:v2:planted"), ("callerAccessToken", "enc:v1:planted")),
+            Entity(PascalKeyExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
+                ("SealedCaller", "enc:v2:planted"), ("CallerAccessToken", "enc:v1:planted")));
         await Insert(database, DataCollection,
             Entity(ObjectId.GenerateNewId(), "Restore.Sample/Data", ("name", DataMarker)));
     }

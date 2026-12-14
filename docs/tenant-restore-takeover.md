@@ -17,14 +17,16 @@ dropped again, and the error names the database (`RestoreSanitizeFailureTests`).
 
 ## Never taken over
 
-Whatever the archive is, these are removed or cleared:
+Whatever the archive is, these are removed or cleared. An attribute is matched under both key spellings the
+repository reads it from (`sealedCaller` and `SealedCaller`): the repository maps a stored key to its attribute
+by upper-casing the first character only.
 
 | What | Collection / field | Why |
 |---|---|---|
 | Shadow users (`xt_` user name, any case) and their associations | `RtEntity_SystemIdentityUser` | Only identity creates them on a cross-tenant sign-in; a planted one would claim a user of another tenant. |
 | Shadow clients (`xt_` client id, any case) and their associations | `RtEntity_SystemIdentityClient` | Same, for service accounts of another tenant. |
 | Client mirror copies (a client with `provisionedByParentTenantId`) and their associations | `RtEntity_SystemIdentityClient` | The parent tenant owns them. Identity's mirror reconciliation re-creates every tracked mirror from the parent's rows at its next pass (`ClientMirrorReconciliationInterval`, every 5 minutes by default), so the client is missing in the child for up to one interval after a restore. |
-| Client mirror rows naming a tenant outside the restored tenant's subtree, and their associations | `RtEntity_SystemIdentityClientMirror` (`attributes.childTenantId`) | A row tells identity's mirror reconciliation to copy a client with its secrets into the tenant it names, and that pass does not check the subtree. A row is kept only when the platform registry (system database) records its tenant as a child or grandchild of the restored tenant, compared without case; when the registry cannot be read, every row is removed. A row removed this way leaves its child's mirror untracked: it no longer follows the parent client. |
+| Client mirror rows naming a tenant outside the restored tenant's subtree, and their associations | `RtEntity_SystemIdentityClientMirror` (`attributes.childTenantId`) | A row tells identity's mirror reconciliation to copy a client with its secrets into the tenant it names, and that pass does not check the subtree. A row is kept only when the platform registry (system database) records its tenant as a descendant of the restored tenant, at any depth, compared without case; when the registry cannot be read, every row is removed. A row removed this way leaves its child's mirror untracked: it no longer follows the parent client. |
 | Persisted OAuth tokens, authorizations, grants and server-side sessions | `RtEntity_SystemIdentityOAuthToken`, `…OAuthAuthorization`, `…PersistedGrant`, `…ServerSideSession` | Runtime state; a restored session or refresh token would revive a sign-in. Everybody signs in again. |
 | Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
 | The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
@@ -52,6 +54,8 @@ the archive counts as foreign, which only takes its identity data away, and the 
 
 The result carries the handling in `CommandResult.IdentityHandling` and a sentence in `CommandResult.Output`.
 References from data to identities of a dropped archive (`createdBy`, recipients) stay as they are and point nowhere.
+`CloneTenantToTempAsync` dumps a live tenant of this installation and restores it under another id with `keepIdentity`,
+so the clone keeps the source's users, roles and clients (`TakenOverByKeepIdentity`).
 
 The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive, or restoring
 with `keepIdentity`, brings identity data an administrator of the tenant could also create through the API (users,
