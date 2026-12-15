@@ -29,7 +29,6 @@ internal class RestoredTenantSanitizer(
     private const string ClientCollectionName = "RtEntity_SystemIdentityClient";
     private const string ClientMirrorCollectionName = "RtEntity_SystemIdentityClientMirror";
     private const string MirrorChildTenantIdName = "childTenantId";
-    private const string PipelineExecutionCollectionName = "RtEntity_SystemCommunicationPipelineExecution";
 
     private static readonly string[] AlwaysClearedCollectionNames =
     [
@@ -45,9 +44,6 @@ internal class RestoredTenantSanitizer(
         "RtEntity_SystemIdentityDataProtectionKey",
         "RtEntity_SystemIdentityVerifiedExternalIdentifier"
     ];
-
-    private static readonly string[] SealedCallerAttributePaths =
-        [.. AttributePaths("sealedCaller"), .. AttributePaths("callerAccessToken")];
 
     public async Task<ArchiveSourceTenant?> ReadArchiveSourceAsync(string scratchDatabaseName,
         CancellationToken cancellationToken)
@@ -95,7 +91,6 @@ internal class RestoredTenantSanitizer(
         }
 
         await Associations(database).DeleteManyAsync(TouchesIdentityServiceOnlyTypeFilter(), cancellationToken);
-        await RemoveSealedCallersAsync(database, cancellationToken);
         var removedAiCredentials = await AiCredentialStripper.RemoveAsync(database, cancellationToken);
         var strippedSyncOrigins = await SyncOriginStripper.StripAsync(database, identityHandling, restoredTenantId,
             cancellationToken);
@@ -104,7 +99,7 @@ internal class RestoredTenantSanitizer(
             "{ShadowClients} shadow clients, {MirrorCopies} client mirror copies, {ForeignMirrorRows} mirror rows naming " +
             "a tenant outside its subtree and {IdentityServiceOnlyEntities} data protection keys and verified external " +
             "identifiers, {AiCredentials} AI credentials and {SyncOrigins} sync origins; cleared tokens, " +
-            "authorizations, grants, sessions, secret defaults and sealed callers",
+            "authorizations, grants, sessions and secret defaults",
             databaseName, identityHandling, shadowUsers, shadowClients, mirrorCopies, foreignMirrorRows,
             identityServiceOnlyEntities, removedAiCredentials, strippedSyncOrigins.Count);
         return new RestoreSanitizeReport(strippedSyncOrigins, removedAiCredentials);
@@ -191,16 +186,6 @@ internal class RestoredTenantSanitizer(
             .Select(value => value.IsString ? value.AsString.Trim() : string.Empty)
             .ToList();
         return namedChildTenantIds.Count > 0 && namedChildTenantIds.All(mirrorChildTenantIds.Contains);
-    }
-
-    private static async Task RemoveSealedCallersAsync(IMongoDatabase database, CancellationToken cancellationToken)
-    {
-        var update = Builders<BsonDocument>.Update.Combine(
-            SealedCallerAttributePaths.Select(path => Builders<BsonDocument>.Update.Unset(path)));
-        var anySealedCaller = Builders<BsonDocument>.Filter.Or(
-            SealedCallerAttributePaths.Select(path => Builders<BsonDocument>.Filter.Exists(path)));
-        await database.GetCollection<BsonDocument>(PipelineExecutionCollectionName)
-            .UpdateManyAsync(anySealedCaller, update, cancellationToken: cancellationToken);
     }
 
     private static async Task UpsertAsync(IMongoCollection<BsonDocument> collection,

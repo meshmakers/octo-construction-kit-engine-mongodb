@@ -101,11 +101,6 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
         CountAsync(databaseName, PlantedTenantData.DataCollection,
             Builders<BsonDocument>.Filter.Eq("attributes.name", dataMarker));
 
-    internal async Task<BsonDocument> ExecutionAsync(string databaseName, ObjectId executionId) =>
-        await Database(databaseName).GetCollection<BsonDocument>(PlantedTenantData.PipelineExecutionCollection)
-            .Find(Builders<BsonDocument>.Filter.Eq("_id", executionId))
-            .SingleAsync(TestContext.Current.CancellationToken);
-
     public async ValueTask DisposeAsync()
     {
         foreach (var tenantId in _tenantIds)

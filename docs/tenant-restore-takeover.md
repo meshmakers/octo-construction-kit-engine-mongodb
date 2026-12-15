@@ -20,7 +20,7 @@ unattached; the operator drops it or restores into it again.
 ## Never taken over
 
 Whatever the archive is, these are removed or cleared. An attribute is matched under both key spellings the
-repository reads it from (`sealedCaller` and `SealedCaller`): the repository maps a stored key to its attribute
+repository reads it from (`userName` and `UserName`): the repository maps a stored key to its attribute
 by upper-casing the first character only.
 
 | What | Collection / field | Why |
@@ -33,7 +33,6 @@ by upper-casing the first character only.
 | Persisted OAuth tokens, authorizations, grants and server-side sessions | `RtEntity_SystemIdentityOAuthToken`, `…OAuthAuthorization`, `…PersistedGrant`, `…ServerSideSession` | Runtime state; a restored session or refresh token would revive a sign-in. Everybody signs in again. |
 | Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
 | Data protection keys and verified external identifiers, and their associations | `RtEntity_SystemIdentityDataProtectionKey`, `RtEntity_SystemIdentityVerifiedExternalIdentifier` | Only the identity service writes them. A data protection key belongs to the system tenant's key ring; a planted verified identifier would bind an e-mail address or phone number to a user without enrollment. Not copied from the target either, so after any restore users enroll their channel identifiers again; a user's preferred channel then names a removed binding, which identity reads as no preference (`PreferredChannelService`). |
-| The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
 | `System.Ai` credentials: token leases, credential bindings (every kind, `DevSshAuthorizedKey` included) and credential tickets, every type a restored CK model derives from them (`CkTypeInheritance`, transitively), and every association naming one | Matched by `ckTypeId` (any model version) in every `RtEntity_*` collection, not by collection: a binding shares `RtEntity_SystemConfiguration` with the agent configurations, which stay | A lease or binding carries a subscription token or a key that authenticates as the tenant's worker; a ticket authorises a credential registration. The AI service never re-creates them: register them again after a restore. Also from an own archive and with `keepIdentity`. The restore output counts them. |
 | Sync origins a restore does not keep (see "Sync origin of a copy") | `attributes.rtSyncOrigin`, `attributes.RtSyncOrigin` of any entity | The origin hands the entity to the master-data sync of the tenant it names. |
 
@@ -101,6 +100,7 @@ Every value a restored tenant database carries that the platform reads without r
 | Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
 | Blueprint installations and blueprint backups | Owned by the tenant: taken over as-is. The restore brings back the installed state; the controller checks the deployments again. | `RestoreKeepsTenantOwnedValuesTests` |
 | `System.Ai` agent configurations, tool policies, quota limits, knowledge sources, prompt templates, history (jobs, sessions, session events, usage records, audit events) and knowledge pages | Owned by the tenant: taken over as-is. | `RestoreStripsAiCredentialsTests` |
+| Sealed caller and caller access token of a pipeline execution (`attributes.sealedCaller`, `attributes.callerAccessToken`) | Not yet enforced: taken over as-is. Decided 2026-12-15: removed on every restore, with the stored key matched after the same normalization the read side applies (`ToPascalCase` of the first character, so a key such as `ſealedCaller` cannot pass); delivered in the follow-up change (branch `arek/AB#9381_restore-counters`). | follow-up of AB#9381 |
 | AutoIncrement counters | Decided 2026-12-15: recomputed on every restore (own archive, foreign archive, `keepIdentity`) from the highest number in use, so an archive cannot set a counter behind numbers that already exist. Delivered in the follow-up change (branch `arek/AB#9381_restore-counters`); until it is merged they are taken over as-is. | follow-up of AB#9381 |
 
 The stream-data archives in CrateDB are a separate restore and not part of this inventory.

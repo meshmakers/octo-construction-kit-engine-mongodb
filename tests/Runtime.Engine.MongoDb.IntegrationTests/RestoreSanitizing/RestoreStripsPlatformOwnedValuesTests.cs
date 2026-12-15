@@ -104,26 +104,6 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
         Assert.Equal(0, await scenario.CountAsync(restored.DatabaseName, PlantedTenantData.SecretDefaultCollection));
     }
 
-    [Theory]
-    [InlineData("sealedCaller", "callerAccessToken")]
-    [InlineData("SealedCaller", "CallerAccessToken")]
-    public async Task Restore_RemovesSealedCallerAndCallerAccessTokenOfQueuedExecutions(string sealedCallerKey,
-        string callerAccessTokenKey)
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        var executionId = sealedCallerKey == "sealedCaller"
-            ? restored.Planted.ExecutionId
-            : restored.Planted.PascalKeyExecutionId;
-        var execution = await scenario.ExecutionAsync(restored.DatabaseName, executionId);
-        var attributes = execution["attributes"].AsBsonDocument;
-        Assert.False(attributes.Contains(sealedCallerKey));
-        Assert.False(attributes.Contains(callerAccessTokenKey));
-        Assert.Equal(new BsonString("Queued"), attributes["executionStatus"]);
-    }
-
     [Fact]
     public async Task Restore_RemovesDataProtectionKeysAndVerifiedExternalIdentifiersOfAnOwnArchive()
     {

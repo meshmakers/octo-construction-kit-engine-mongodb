@@ -12,7 +12,6 @@ internal sealed class PlantedTenantData
     internal const string ClientCollection = "RtEntity_SystemIdentityClient";
     internal const string AssociationCollection = "RtAssociation";
     internal const string SecretDefaultCollection = "RtEntity_SystemCommunicationSecretDefault";
-    internal const string PipelineExecutionCollection = "RtEntity_SystemCommunicationPipelineExecution";
     internal const string DataCollection = "RtEntity_RestoreSampleData";
     internal const string DataProtectionKeyCollection = "RtEntity_SystemIdentityDataProtectionKey";
     internal const string VerifiedExternalIdentifierCollection = "RtEntity_SystemIdentityVerifiedExternalIdentifier";
@@ -39,14 +38,12 @@ internal sealed class PlantedTenantData
     internal ObjectId ShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId MirrorClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId OwnClientId { get; } = ObjectId.GenerateNewId();
-    internal ObjectId ExecutionId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyShadowUserId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId WrappedShadowUserId { get; } = ObjectId.GenerateNewId();
     internal ObjectId WrappedShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId WrappedKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
-    internal ObjectId PascalKeyExecutionId { get; } = ObjectId.GenerateNewId();
     internal ObjectId DataProtectionKeyId { get; } = ObjectId.GenerateNewId();
     internal ObjectId VerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
     internal ObjectId OrphanVerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
@@ -98,11 +95,6 @@ internal sealed class PlantedTenantData
 
         await Insert(database, SecretDefaultCollection,
             Entity(ObjectId.GenerateNewId(), "System.Communication/SecretDefault", ("name", "planted-default")));
-        await Insert(database, PipelineExecutionCollection,
-            Entity(ExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
-                ("sealedCaller", "enc:v2:planted"), ("callerAccessToken", "enc:v1:planted")),
-            Entity(PascalKeyExecutionId, "System.Communication/PipelineExecution", ("executionStatus", "Queued"),
-                ("SealedCaller", "enc:v2:planted"), ("CallerAccessToken", "enc:v1:planted")));
         await Insert(database, DataProtectionKeyCollection,
             Entity(DataProtectionKeyId, "System.Identity/DataProtectionKey", ("friendlyName", "planted-key")));
         await Insert(database, VerifiedExternalIdentifierCollection,
