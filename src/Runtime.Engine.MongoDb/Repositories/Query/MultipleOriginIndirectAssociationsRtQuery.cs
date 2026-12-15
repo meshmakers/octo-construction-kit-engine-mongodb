@@ -228,6 +228,21 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
                 { @as, new BsonDocument("$addToSet", "$" + @as) }
             });
 
+        // $addToSet keeps no order, and the caller's sort inside the lookup orders one target per association only.
+        // So the targets of each origin are sorted here, before $slice cuts the page: by the caller's keys and then by
+        // _id, or by _id ascending without a sort. Only a total order gives the same page for the same query and lets
+        // the pages together return every target exactly once. The count-only form returns no target and skips it.
+        if (!countOnly)
+        {
+            aggregate = aggregate.AppendStage(
+                new BsonDocumentPipelineStageDefinition<BsonDocument, BsonDocument>(new BsonDocument("$set",
+                    new BsonDocument(@as, new BsonDocument("$sortArray", new BsonDocument
+                    {
+                        { "input", "$" + @as },
+                        { "sortBy", CreateTargetSortBy() }
+                    })))));
+        }
+
         var aggregate2 = aggregate.ReplaceWith(
             (AggregateExpressionDefinition<BsonDocument, QueryMultipleResult<TTargetEntity>>)
             "{ _id: '$_id', totalCount: {$size: '$_associations' }, 'targets': '$_associations'}");
@@ -266,6 +281,31 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         }
 
         return new MultipleOriginResultSet<TTargetEntity>(result);
+    }
+
+    /// <summary>
+    ///     The <c>sortBy</c> of the targets of one origin: the page sort keys with the <c>_id</c> tiebreak in the
+    ///     direction of the last caller key (<see cref="Query{TEntity}.PageSortKeys" />), or <c>_id</c> ascending
+    ///     without a caller sort. A key the caller names twice counts once, at its first position.
+    /// </summary>
+    internal BsonDocument CreateTargetSortBy()
+    {
+        var keys = PageSortKeys(idTiebreak: true);
+        var sortBy = new BsonDocument();
+        foreach (var (path, descending) in keys)
+        {
+            if (!sortBy.Contains(path))
+            {
+                sortBy.Add(path, descending ? -1 : 1);
+            }
+        }
+
+        if (sortBy.ElementCount == 0)
+        {
+            sortBy.Add(Constants.IdField, 1);
+        }
+
+        return sortBy;
     }
 
     /// <summary>

@@ -124,7 +124,8 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   ([docs/runtime-write-semantics.md](docs/runtime-write-semantics.md); `RuntimeQueryTimeLimitTests`).
 - **A sorted page is total and an index hint is safe.** A page of a type query sorts by the caller's keys plus the `_id`
   tiebreak. Known exceptions: an index order `PagingTiebreakGate` keeps, and a `$geoNear` or text search keeping its own
-  order. A hint names only an index that `SortIndexHint.Provides` accepts (never partial, sparse, hidden or
+  order. An indirect association navigation sorts the targets of each origin by the same keys before the page cut
+  (`IndirectAssociationPageOrderTests`). A hint names only an index that `SortIndexHint.Provides` accepts (never partial, sparse, hidden or
   collated) and is never set inside a transaction ([docs/runtime-query-paging.md](docs/runtime-query-paging.md);
   `PagedQueryTiebreakTests`, `TiebreakIndexShapeTests`, `SortIndexHintTests`, `PagedQuerySortHintTests`).
 - **An interface query validates before it touches a collection** (negative `skip`/`take` throws

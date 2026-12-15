@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#11129 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
+  `includeIndirect: true`) returned its targets in an order that could change between identical calls, also with a
+  sort order, so pages repeated or skipped targets. `MultipleOriginIndirectAssociationsRtQuery` grouped the targets
+  with `$addToSet` (no order) and applied the caller's sort only inside the `$lookup`, where it orders one target per
+  association. The targets of each origin are now sorted after the group and before `$slice`: by the caller's keys and
+  then by rtId, or by rtId ascending without a sort (`docs/runtime-query-paging.md`, "Order of an indirect
+  association navigation"). Count-only, a page past the end, totals and the direct navigations are unchanged; no
+  further read. `$sortArray` needs MongoDB 5.2 or later (FCV 5.2+), which the query already required. No CK model
+  change.
+
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2
   or higher. `MultipleOriginIndirectAssociationsRtQuery` compared the stored association type id (`RtCkId`, no model
