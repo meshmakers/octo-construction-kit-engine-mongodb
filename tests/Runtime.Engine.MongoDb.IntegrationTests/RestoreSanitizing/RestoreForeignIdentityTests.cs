@@ -6,12 +6,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     The archive of another tenant brings its data, never its identities: its users, roles, clients and their
-///     assignments are dropped and the target keeps its own. An archive that records no source tenant counts as foreign.
-///     A migration may take the identities over with <c>keepIdentity</c>, which the result names; shadow users and
-///     clients, mirror copies and sessions are stripped even then.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreForeignIdentityTests(SystemFixture systemFixture)
 {

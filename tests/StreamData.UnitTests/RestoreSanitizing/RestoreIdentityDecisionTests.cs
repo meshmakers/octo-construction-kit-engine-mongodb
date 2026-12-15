@@ -3,62 +3,35 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.UnitTests.RestoreSanitizing;
 
-/// <summary>
-///     An archive is the tenant's own only when it records the restoring tenant of this installation as its source. Every
-///     other archive, also one that records no source, is foreign: its identity data is dropped unless the caller opts in.
-/// </summary>
 public class RestoreIdentityDecisionTests
 {
     private const string TargetTenantId = "acme";
     private const string ThisInstallation = "octosystem";
 
-    [Fact]
-    public void ArchiveOfTheSameTenantOfThisInstallation_IsOwn()
+    [Theory]
+    [InlineData("SameTenantOfThisInstallationIsOwn", "acme", "octosystem", false,
+        RestoredIdentityHandling.KeptFromOwnArchive)]
+    [InlineData("SourceIsComparedWithoutCaseAndSurroundingBlanks", " ACME ", "OctoSystem", false,
+        RestoredIdentityHandling.KeptFromOwnArchive)]
+    [InlineData("AnotherTenantIsForeign", "globex", "octosystem", false,
+        RestoredIdentityHandling.DroppedForeignArchive)]
+    [InlineData("SameTenantIdOfAnotherInstallationIsForeign", "acme", "othersystem", false,
+        RestoredIdentityHandling.DroppedForeignArchive)]
+    [InlineData("NoRecordedSourceIsForeign", null, null, false, RestoredIdentityHandling.DroppedForeignArchive)]
+    [InlineData("ForeignWithKeepIdentityIsTakenOver", "globex", "octosystem", true,
+        RestoredIdentityHandling.TakenOverByKeepIdentity)]
+    [InlineData("OwnWithKeepIdentityStaysOwn", "acme", "octosystem", true,
+        RestoredIdentityHandling.KeptFromOwnArchive)]
+    public void Decide_FollowsTheOwnArchiveRule(string rule, string? sourceTenantId, string? sourceInstallation,
+        bool keepIdentity, RestoredIdentityHandling expectedHandling)
     {
-        var ownSource = new ArchiveSourceTenant(TargetTenantId, ThisInstallation);
+        var archiveSource = sourceTenantId == null
+            ? null
+            : new ArchiveSourceTenant(sourceTenantId, sourceInstallation!);
 
-        var handling = RestoreIdentityDecision.Decide(ownSource, TargetTenantId, ThisInstallation, keepIdentity: false);
+        var handling = RestoreIdentityDecision.Decide(archiveSource, TargetTenantId, ThisInstallation, keepIdentity);
 
-        Assert.Equal(RestoredIdentityHandling.KeptFromOwnArchive, handling);
-    }
-
-    [Fact]
-    public void SourceIsComparedWithoutCaseAndSurroundingBlanks()
-    {
-        var ownSource = new ArchiveSourceTenant(" ACME ", "OctoSystem");
-
-        var handling = RestoreIdentityDecision.Decide(ownSource, TargetTenantId, ThisInstallation, keepIdentity: false);
-
-        Assert.Equal(RestoredIdentityHandling.KeptFromOwnArchive, handling);
-    }
-
-    [Fact]
-    public void ArchiveOfAnotherTenant_IsForeign()
-    {
-        var otherTenant = new ArchiveSourceTenant("globex", ThisInstallation);
-
-        var handling = RestoreIdentityDecision.Decide(otherTenant, TargetTenantId, ThisInstallation, keepIdentity: false);
-
-        Assert.Equal(RestoredIdentityHandling.DroppedForeignArchive, handling);
-    }
-
-    [Fact]
-    public void ArchiveOfTheSameTenantIdOfAnotherInstallation_IsForeign()
-    {
-        var otherInstallation = new ArchiveSourceTenant(TargetTenantId, "othersystem");
-
-        var handling = RestoreIdentityDecision.Decide(otherInstallation, TargetTenantId, ThisInstallation,
-            keepIdentity: false);
-
-        Assert.Equal(RestoredIdentityHandling.DroppedForeignArchive, handling);
-    }
-
-    [Fact]
-    public void ArchiveWithoutRecordedSource_IsForeign()
-    {
-        var handling = RestoreIdentityDecision.Decide(null, TargetTenantId, ThisInstallation, keepIdentity: false);
-
-        Assert.Equal(RestoredIdentityHandling.DroppedForeignArchive, handling);
+        Assert.True(expectedHandling == handling, $"{rule}: expected {expectedHandling}, got {handling}");
     }
 
     [Fact]
@@ -69,25 +42,5 @@ public class RestoreIdentityDecisionTests
         var handling = RestoreIdentityDecision.Decide(blankSource, "", "", keepIdentity: false);
 
         Assert.Equal(RestoredIdentityHandling.DroppedForeignArchive, handling);
-    }
-
-    [Fact]
-    public void ForeignArchiveWithKeepIdentity_IsTakenOver()
-    {
-        var otherTenant = new ArchiveSourceTenant("globex", ThisInstallation);
-
-        var handling = RestoreIdentityDecision.Decide(otherTenant, TargetTenantId, ThisInstallation, keepIdentity: true);
-
-        Assert.Equal(RestoredIdentityHandling.TakenOverByKeepIdentity, handling);
-    }
-
-    [Fact]
-    public void OwnArchiveWithKeepIdentity_StaysOwn()
-    {
-        var ownSource = new ArchiveSourceTenant(TargetTenantId, ThisInstallation);
-
-        var handling = RestoreIdentityDecision.Decide(ownSource, TargetTenantId, ThisInstallation, keepIdentity: true);
-
-        Assert.Equal(RestoredIdentityHandling.KeptFromOwnArchive, handling);
     }
 }

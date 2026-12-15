@@ -9,11 +9,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     A client mirror row tells the identity service to copy a client with its secrets into the tenant the row names.
-///     A restore keeps only the rows that name a registered descendant of the restored tenant, so an edited
-///     archive cannot send a client into any other tenant, also not through its own archive or keepIdentity.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreClientMirrorRowTests(SystemFixture systemFixture)
 {

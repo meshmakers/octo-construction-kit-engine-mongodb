@@ -13,11 +13,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     Tenants, archives and raw reads for the restore sanitizing tests. An archive is a full <c>mongodump</c> of the tenant
-///     database (also the collections a tenant backup leaves out), as an edited archive would be. Everything it creates is
-///     removed on dispose.
-/// </summary>
 internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
 {
     private readonly List<string> _tenantIds = [];

@@ -12,11 +12,7 @@ using MongoDB.Driver;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>
-///     Removes from a restored, not yet attached tenant database what a restore never takes over from an archive, and
-///     replaces the identity data of a foreign archive with the target tenant's own. Works on the raw collections: the
-///     archive's documents were never written through the repository, so none of its write rules applies to them.
-/// </summary>
+/// <summary>Works on the raw collections: the archive's documents never passed the repository's write rules.</summary>
 internal class RestoredTenantSanitizer(
     IAdminRepositoryAccess adminRepositoryAccess,
     IOptions<OctoSystemConfiguration> systemConfiguration,
@@ -53,10 +49,6 @@ internal class RestoredTenantSanitizer(
     private static readonly string[] SealedCallerAttributePaths =
         [.. AttributePaths("sealedCaller"), .. AttributePaths("callerAccessToken")];
 
-    /// <summary>
-    ///     The source the archive's ownership marker records, read from <paramref name="scratchDatabaseName" /> into which
-    ///     only that marker was restored; <c>null</c> when the archive carries none.
-    /// </summary>
     public async Task<ArchiveSourceTenant?> ReadArchiveSourceAsync(string scratchDatabaseName,
         CancellationToken cancellationToken)
     {
@@ -67,16 +59,6 @@ internal class RestoredTenantSanitizer(
         return marker == null ? null : new ArchiveSourceTenant(marker.TenantId, marker.OwnerSystemDatabaseName);
     }
 
-    /// <summary>
-    ///     Strips <paramref name="databaseName" />: shadow users and clients (<c>xt_</c>) with their associations, client
-    ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
-    ///     tokens, authorizations, grants and sessions, secret defaults, data protection keys and verified external
-    ///     identifiers with every association that names one, the sealed caller of executions, and every client mirror
-    ///     row whose child tenant is not in <paramref name="mirrorChildTenantIds" />, the <c>System.Ai</c> credentials and
-    ///     every sync origin a restore of <paramref name="restoredTenantId" /> does not keep. For
-    ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
-    ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
-    /// </summary>
     public virtual async Task<RestoreSanitizeReport> SanitizeAsync(string databaseName, string restoredTenantId,
         RestoredIdentityHandling identityHandling, string? targetIdentityDatabaseName,
         IReadOnlySet<string> mirrorChildTenantIds, CancellationToken cancellationToken)
@@ -247,10 +229,7 @@ internal class RestoredTenantSanitizer(
             .ToList();
     }
 
-    /// <summary>
-    ///     The stored keys an attribute is read from: the repository maps a key to its attribute by upper-casing only
-    ///     the first character, so an archive can carry either spelling.
-    /// </summary>
+    /// <summary>The repository upper-cases only the first character of a key, so an archive can carry either spelling.</summary>
     private static string[] AttributeKeySpellings(string camelCaseName) =>
         [camelCaseName, camelCaseName.ToPascalCase()];
 

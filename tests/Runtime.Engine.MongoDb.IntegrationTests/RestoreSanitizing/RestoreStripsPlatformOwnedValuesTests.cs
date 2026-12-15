@@ -8,12 +8,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     A restore never takes over values only the platform may write, whatever the archive carries: shadow users and
-///     clients, client mirror copies, persisted OAuth tokens, authorizations, grants and sessions, secret defaults and the
-///     sealed caller of a queued execution. The tenant's own users, roles and clients of its own archive stay. Each test
-///     restores the tenant's own edited archive over the tenant (the staged restore).
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
 {
@@ -49,42 +43,34 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
         Assert.Equal(1, await scenario.CountDataMarkedAsync(restored.DatabaseName, "own-data"));
     }
 
-    [Fact]
-    public async Task Restore_StripsShadowUsersAndTheirRoleAssignments()
+    [Theory]
+    [InlineData("ShadowUser")]
+    [InlineData("ShadowClient")]
+    [InlineData("ClientMirrorCopy")]
+    [InlineData("ShadowUserWithPascalCaseNameKey")]
+    [InlineData("ShadowClientWithPascalCaseClientIdKey")]
+    [InlineData("ClientMirrorCopyWithPascalCaseParentKey")]
+    public async Task Restore_RemovesPrincipalOnlyThePlatformCreatesWithItsAssociations(string plantedPrincipal)
     {
         await using var scenario = new RestoreScenario(systemFixture);
 
         var restored = await RestoreOwnEditedArchiveAsync(scenario);
 
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.UserCollection,
-            restored.Planted.ShadowUserId));
-        Assert.Equal(0, await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.ShadowUserId));
-    }
-
-    [Fact]
-    public async Task Restore_StripsShadowClientsAndTheirRoleAssignments()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
-            restored.Planted.ShadowClientId));
-        Assert.Equal(0,
-            await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.ShadowClientId));
-    }
-
-    [Fact]
-    public async Task Restore_RemovesClientMirrorCopiesForTheParentToDeriveAgain()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
-            restored.Planted.MirrorClientId));
-        Assert.Equal(0,
-            await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.MirrorClientId));
+        var (collectionName, principalId) = plantedPrincipal switch
+        {
+            "ShadowUser" => (PlantedTenantData.UserCollection, restored.Planted.ShadowUserId),
+            "ShadowClient" => (PlantedTenantData.ClientCollection, restored.Planted.ShadowClientId),
+            "ClientMirrorCopy" => (PlantedTenantData.ClientCollection, restored.Planted.MirrorClientId),
+            "ShadowUserWithPascalCaseNameKey" =>
+                (PlantedTenantData.UserCollection, restored.Planted.PascalKeyShadowUserId),
+            "ShadowClientWithPascalCaseClientIdKey" =>
+                (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyShadowClientId),
+            "ClientMirrorCopyWithPascalCaseParentKey" =>
+                (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyMirrorClientId),
+            _ => throw new ArgumentOutOfRangeException(nameof(plantedPrincipal), plantedPrincipal, null)
+        };
+        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, collectionName, principalId));
+        Assert.Equal(0, await scenario.CountAssociationsOfAsync(restored.DatabaseName, principalId));
     }
 
     [Fact]
@@ -110,17 +96,23 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
         Assert.Equal(0, await scenario.CountAsync(restored.DatabaseName, PlantedTenantData.SecretDefaultCollection));
     }
 
-    [Fact]
-    public async Task Restore_RemovesSealedCallerAndCallerAccessTokenOfQueuedExecutions()
+    [Theory]
+    [InlineData("sealedCaller", "callerAccessToken")]
+    [InlineData("SealedCaller", "CallerAccessToken")]
+    public async Task Restore_RemovesSealedCallerAndCallerAccessTokenOfQueuedExecutions(string sealedCallerKey,
+        string callerAccessTokenKey)
     {
         await using var scenario = new RestoreScenario(systemFixture);
 
         var restored = await RestoreOwnEditedArchiveAsync(scenario);
 
-        var execution = await scenario.ExecutionAsync(restored.DatabaseName, restored.Planted.ExecutionId);
+        var executionId = sealedCallerKey == "sealedCaller"
+            ? restored.Planted.ExecutionId
+            : restored.Planted.PascalKeyExecutionId;
+        var execution = await scenario.ExecutionAsync(restored.DatabaseName, executionId);
         var attributes = execution["attributes"].AsBsonDocument;
-        Assert.False(attributes.Contains("sealedCaller"));
-        Assert.False(attributes.Contains("callerAccessToken"));
+        Assert.False(attributes.Contains(sealedCallerKey));
+        Assert.False(attributes.Contains(callerAccessTokenKey));
         Assert.Equal(new BsonString("Queued"), attributes["executionStatus"]);
     }
 
@@ -139,54 +131,5 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
             await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.VerifiedIdentifierId));
         Assert.Equal(0, await scenario.CountAssociationsOfAsync(restored.DatabaseName,
             restored.Planted.OrphanVerifiedIdentifierId));
-    }
-
-    [Fact]
-    public async Task Restore_StripsShadowUserWhoseNameKeyIsPascalCase()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.UserCollection,
-            restored.Planted.PascalKeyShadowUserId));
-        Assert.Equal(0,
-            await scenario.CountAssociationsOfAsync(restored.DatabaseName, restored.Planted.PascalKeyShadowUserId));
-    }
-
-    [Fact]
-    public async Task Restore_StripsShadowClientWhoseClientIdKeyIsPascalCase()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
-            restored.Planted.PascalKeyShadowClientId));
-    }
-
-    [Fact]
-    public async Task Restore_RemovesClientMirrorCopyWhoseParentKeyIsPascalCase()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, PlantedTenantData.ClientCollection,
-            restored.Planted.PascalKeyMirrorClientId));
-    }
-
-    [Fact]
-    public async Task Restore_RemovesSealedCallerAndCallerAccessTokenStoredUnderPascalCaseKeys()
-    {
-        await using var scenario = new RestoreScenario(systemFixture);
-
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
-
-        var execution = await scenario.ExecutionAsync(restored.DatabaseName, restored.Planted.PascalKeyExecutionId);
-        var attributes = execution["attributes"].AsBsonDocument;
-        Assert.False(attributes.Contains("SealedCaller"));
-        Assert.False(attributes.Contains("CallerAccessToken"));
-        Assert.Equal(new BsonString("Queued"), attributes["executionStatus"]);
     }
 }

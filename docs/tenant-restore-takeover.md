@@ -81,10 +81,9 @@ so the clone keeps the source's users, roles and clients (`TakenOverByKeepIdenti
 
 The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive, or restoring
 with `keepIdentity`, brings identity data an administrator of the tenant could also create through the API (users,
-roles, clients). What this restore strips is listed under "Never taken over" and in the inventory below; it is
-stripped in every case, client mirror rows included (a restore keeps only the rows that name the tenant's own
-registered descendants). The parent of an `OctoTenantIdentityProvider` is taken over with the identity data;
-identity checks it against the platform registry at sign-in.
+roles, clients). What is listed under "Never taken over" is stripped in every case. The parent of an
+`OctoTenantIdentityProvider` is taken over with the identity data; identity checks it against the platform registry
+at sign-in.
 
 ## Inventory: what the platform trusts in a restored tenant
 
@@ -97,17 +96,9 @@ Every value a restored tenant database carries that the platform reads without r
 | Service-managed CK models (`System`, `System.*`) | Enforced: must be genuine published models, older ones are raised. | `RestoreSystemModelGuard` |
 | Ownership marker and system-database marker | Enforced: never restored, the restore writes its own claim. | `TenantBackupService` |
 | Users, roles, groups, clients, identity providers, mappings, data policies and permissions | Enforced by provenance: kept from an own archive, dropped from a foreign one unless `keepIdentity`. | `RestoredTenantSanitizer`, `RestoreIdentityDecision` |
-| Shadow users and clients (`xt_`) | Enforced: always removed, identity creates them on sign-in. | `RestoredTenantSanitizer` |
-| Client mirror copies | Enforced: always removed, re-derived from the parent by identity's reconciliation. | `RestoredTenantSanitizer` |
-| Client mirror rows (which client identity copies into which child tenant) | Enforced: kept only for registered descendants of the restored tenant. | `RestoredTenantSanitizer`, `RegisteredDescendants` |
-| OAuth tokens, authorizations, persisted grants, server-side sessions | Enforced: always cleared. | `RestoredTenantSanitizer` |
-| Secret defaults | Enforced: left out of a dump and cleared on restore. | `MongoDumpOptions`, `RestoredTenantSanitizer` |
-| Sealed caller and caller access token of pipeline executions | Enforced: always removed. | `RestoredTenantSanitizer` |
-| Data protection keys and verified external identifiers (identity-service-only types) | Enforced: always removed, also from an own archive and with `keepIdentity`. | `RestoredTenantSanitizer` |
+| Everything under "Never taken over" | Enforced: removed or cleared in every case; a sync origin is kept only as "Sync origin of a copy" says. | `RestoredTenantSanitizer`, `AiCredentialStripper`, `SyncOriginStripper` |
 | Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
 | Blueprint installations and blueprint backups | Owned by the tenant: taken over as-is. The restore brings back the installed state; the controller checks the deployments again. | `RestoreKeepsTenantOwnedValuesTests` |
-| Sync origin of a copy (`RtSyncOrigin`) | Enforced by provenance: kept only from an own archive, camel key, another source tenant and the entity's own id as source id; never on a `System.Identity` entity. | `SyncOriginStripper` |
-| `System.Ai` token leases, credential bindings, credential tickets and their derived types | Enforced: always removed with their associations, also from an own archive and with `keepIdentity`. | `AiCredentialStripper` |
 | `System.Ai` agent configurations, tool policies, quota limits, knowledge sources, prompt templates, history (jobs, sessions, session events, usage records, audit events) and knowledge pages | Owned by the tenant: taken over as-is. | `RestoreStripsAiCredentialsTests` |
 | AutoIncrement counters | Not decided yet: taken over as-is until a later step decides them. | - |
 

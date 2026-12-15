@@ -423,9 +423,8 @@ internal class TenantBackupService(
     private async Task<CommandResult> RestoreClaimedTargetCoreAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
         bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, bool keepIdentity,
-        RestoreClaim claim,
-        StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent, TimeSpan? timeout,
-        CancellationToken? cancellationToken)
+        RestoreClaim claim, StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent,
+        TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         var existingTenantContext = await systemContext.TryFindTenantContextAsync(tenantId);
 
@@ -641,7 +640,6 @@ internal class TenantBackupService(
         // older mongorestore without namespace exclusion may still have written.
         await systemDatabaseMarkerStore.RemoveAsync(databaseName, cancellationToken ?? CancellationToken.None);
 
-        // A staged restore copied a staging database that was already stripped before the drop.
         var sanitizeReport = staged?.SanitizeReport ?? RestoreSanitizeReport.Nothing;
         if (staged == null)
         {
@@ -759,10 +757,7 @@ internal class TenantBackupService(
         return result;
     }
 
-    /// <summary>
-    ///     Strips the restored, still unattached target. When that fails the restore fails closed: the database is
-    ///     never attached and is dropped again when this restore created it, and the returned error names it.
-    /// </summary>
+    /// <summary>Fails closed: a database that cannot be stripped is never attached.</summary>
     private async Task<(string? Failure, RestoreSanitizeReport Report)> SanitizeRestoredTargetAsync(
         string tenantId, string databaseName, RestoreIdentityPlan identityPlan, RestoreClaim claim,
         CancellationToken cancellationToken)
@@ -791,18 +786,9 @@ internal class TenantBackupService(
         }
     }
 
-    /// <summary>
-    ///     What the restore does with the archive's identity data, the text the result carries for it, and the tenants
-    ///     the restored client mirror rows may name.
-    /// </summary>
     private sealed record RestoreIdentityPlan(RestoredIdentityHandling Handling, string? TargetIdentityDatabaseName,
         string Summary, IReadOnlySet<string> MirrorChildTenantIds);
 
-    /// <summary>
-    ///     Reads the archive's recorded source and decides what happens to its identity data. A foreign archive restored
-    ///     over an existing tenant keeps that tenant's identity data, copied from its database into the staging database
-    ///     before the drop. Logged; a keepIdentity takeover as a warning.
-    /// </summary>
     private async Task<RestoreIdentityPlan> PlanIdentityAsync(string tenantId, string databaseName, string archivePath,
         string? effectiveSourceDatabaseName, bool keepIdentity, ITenantContext? existingTenantContext,
         bool dropExistingTenant, TimeSpan? timeout, CancellationToken cancellationToken)
@@ -829,10 +815,6 @@ internal class TenantBackupService(
             summary, await ReadRegisteredDescendantsAsync(tenantId));
     }
 
-    /// <summary>
-    ///     The registered descendants of <paramref name="tenantId" />, the only tenants a restored client mirror row may
-    ///     name. None when the registry cannot be read: every mirror row is then removed.
-    /// </summary>
     private async Task<IReadOnlySet<string>> ReadRegisteredDescendantsAsync(string tenantId)
     {
         try
@@ -850,11 +832,7 @@ internal class TenantBackupService(
         }
     }
 
-    /// <summary>
-    ///     The source tenant the archive records: its ownership marker, restored alone into a scratch database and read
-    ///     there. <c>null</c> (a foreign archive) when the archive carries no marker or it cannot be read: a failed read
-    ///     only takes away the archive's identity data and never aborts the restore.
-    /// </summary>
+    /// <summary>A marker that cannot be read makes the archive foreign; it never aborts the restore.</summary>
     private async Task<ArchiveSourceTenant?> ReadArchiveSourceAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, TimeSpan? timeout,
         CancellationToken cancellationToken)

@@ -7,15 +7,8 @@ using MongoDB.Driver;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>An origin a restore removed: the entity, its CK type and the source tenant the origin named, if any.</summary>
 internal sealed record StrippedSyncOrigin(string RtId, string CkTypeId, string? SourceTenantId);
 
-/// <summary>
-///     Removes the sync origin (<c>RtSyncOrigin</c>, the mark of a master-data copy) a restore must not take over. An
-///     origin is kept only from the tenant's own archive, under the camel key the write guard reads, on an entity that is
-///     not a <c>System.Identity</c> entity, naming a source tenant other than the restored one and the entity's own id as
-///     the source id. Every other origin is unset, the entity stays.
-/// </summary>
 internal static class SyncOriginStripper
 {
     private const string EntityCollectionPrefix = "RtEntity_";

@@ -13,12 +13,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     Synced copies in a tenant before it is dumped: one copy of <see cref="SourceTenant" /> written by its sync writer
-///     the way the sync does, and raw entities whose origin a restore must never keep - the origin under the Pascal key,
-///     one whose source id is not the entity's id, one naming the tenant itself, one without a source tenant, and a
-///     <c>System.Identity</c> role with an otherwise valid origin.
-/// </summary>
 internal sealed class PlantedSyncCopies
 {
     internal const string SourceTenant = "group-a";

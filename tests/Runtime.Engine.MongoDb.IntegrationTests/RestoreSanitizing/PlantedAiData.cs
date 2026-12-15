@@ -5,13 +5,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     Raw <c>System.Ai</c> entities planted into a tenant database before it is dumped: the credential types a restore
-///     never takes over (a token lease, a credential binding of kind <c>DevSshAuthorizedKey</c>, a binding of a type
-///     derived from <c>AiCredentialBinding</c> and a credential ticket), the registries and history it keeps, and an
-///     <c>OwnsAiResource</c> edge from the agent configuration to each of them. A binding shares its collection with the
-///     agent configuration, so only the CK type tells them apart.
-/// </summary>
 internal sealed class PlantedAiData
 {
     internal const string DerivedBindingCkTypeId = "Custom.SshKeys/TeamSshKeyBinding";
