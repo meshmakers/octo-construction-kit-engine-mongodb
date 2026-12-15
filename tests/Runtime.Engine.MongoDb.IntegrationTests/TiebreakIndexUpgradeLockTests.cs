@@ -29,10 +29,13 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 ///     held afterwards. Every index state tracking scope lies inside one lock section.
 /// </summary>
 /// <remarks>
-///     Runs in <see cref="TiebreakIndexUpgradeLockCollection" />, without parallel collections next to it: under
-///     full parallelism the import race of
-///     <see cref="ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest" /> was timing
-///     dependent (a known flaky test; its root cause is tracked separately and not fixed by this isolation).
+///     Runs in <see cref="TiebreakIndexUpgradeLockCollection" />, without parallel collections next to it: the tests
+///     time the upgrade's lock sections against each other, and a busy test host next to them only makes those waits
+///     longer. The import race of
+///     <see cref="ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest" /> does not
+///     depend on this isolation: the test waits for the imports to finish at the
+///     <see cref="IndexUpgradeSectionStage.Yielded" /> stage of the section the import waited in, outside the lock and
+///     before the next section reads the CK metadata, so the run sees both models in every interleaving.
 /// </remarks>
 [Collection(TiebreakIndexUpgradeLockCollection.Name)]
 public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
@@ -156,23 +159,25 @@ public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
                 else if (e.Stage == IndexUpgradeSectionStage.Acquired && e.Section > waitedInSection &&
                          waiterGoneAtSection == null)
                 {
-                    // The lock is ours again. The yield gives the import no guaranteed turn, so it may take the lock only
-                    // after a later section: check at every later section until its waiter marker is gone (a waiter
-                    // deletes its marker right after it acquired; one that timed out would delete it too, but the import
-                    // is asserted to succeed below).
+                    // The lock is ours again: check at every later section until the import's waiter marker is gone (a
+                    // waiter deletes its marker right after it acquired; one that timed out would delete it too, but the
+                    // import is asserted to succeed below). With the barrier below it is gone at the next section.
                     var now = await WaiterIdsAsync(tenant);
                     if (!waiterIds.Intersect(now).Any())
                     {
                         waiterGoneAtSection = e.Section;
                     }
                 }
-                else if (e.Stage == IndexUpgradeSectionStage.Released && !importAwaited && e.Section > waitedInSection &&
+                else if (e.Stage == IndexUpgradeSectionStage.Yielded && !importAwaited && e.Section == waitedInSection &&
                          import != null)
                 {
-                    // Barrier outside the lock, at the first release after the section the import waited for (that
-                    // section still yields to it first): both imports - also the second one, a new collection - are done
-                    // before the next section reads the metadata, so the run must pick the new collection up. It does
-                    // not depend on how fast the first import's tail (model Available, re-validation) is.
+                    // Explicit hand-over: the yield itself gives the import no guaranteed turn, and the
+                    // import makes its model Available only in a separate step after it released the lock. A model
+                    // still Importing when the next section reads the metadata leaves its collections for the next run
+                    // (the documented contract). So the barrier sits here, after the yield of the section the import
+                    // waited for, outside the lock and before the next section acquires and reads the metadata: both
+                    // imports - also the second one, a new collection - finish completely first, and the run must pick
+                    // the remaining collections and the new one up in every interleaving.
                     importAwaited = true;
                     await import;
                 }
@@ -202,13 +207,13 @@ public class TiebreakIndexUpgradeLockTests(ImportTestCkModelFixture fixture)
 
             // The upgrade yielded after the section the import waited for, and the import's index update took the lock
             // at a later section boundary (its waiter marker was gone at a later section) - observed through the lock,
-            // not timed; the yield gives no guaranteed turn, so not necessarily at the very next section.
+            // not timed. The barrier at the yield of the waited section makes that the very next section.
             Assert.Equal(firstOurs.Section, waitedInSection);
             Assert.Contains(list, e => e.Stage == IndexUpgradeSectionStage.Yielded && e.Section == firstOurs.Section &&
                                        e.WaiterSeen);
             Assert.True(waiterGoneAtSection > waitedInSection,
                 "the import's waiter marker was still there at every later section of the run");
-            Assert.True(importAwaited, "the barrier for the imports was not reached: no section after the waited one");
+            Assert.True(importAwaited, "the barrier for the imports was not reached: no yield of the waited section");
 
             // The remaining collections, the new collection and the model-independent indexes in the same run.
             var acquired = list.Where(e => e.Stage == IndexUpgradeSectionStage.Acquired)

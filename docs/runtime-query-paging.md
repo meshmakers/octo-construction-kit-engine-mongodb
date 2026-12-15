@@ -222,7 +222,9 @@ as 300 items of which only 35 were distinct. Rules:
   change, add or remove collection roots and index definitions - a stale definition would drop an index the import just
   built), takes the next collection root not processed in this run (by collection name: an import may raise the model
   version), upgrades it and releases the lock; a last section creates the model-independent indexes (RtAssociations,
-  GridFS owner). A collection an import created meanwhile is upgraded in the same run. The index state tracking scope
+  GridFS owner). A collection an import created meanwhile is upgraded in the same run only when the import has finished
+  (its model is Available) before a later section reads the metadata; otherwise it is handled as a root of an Importing
+  model below and usually left for the next run. The index state tracking scope
   (`BeginTracking` .. persist .. `EndTracking`) lies inside `UpdateIndexesForCollectionRoot`, so inside one section.
   - **Never on a collection of a model being imported.** A CK import releases the lock after its index update and only
     then sets its model Available (`DatabaseCkModelRepository`). A section in that window would not see the model's index
