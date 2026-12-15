@@ -43,6 +43,9 @@ internal sealed class PlantedTenantData
     internal ObjectId PascalKeyShadowUserId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId WrappedShadowUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId WrappedShadowClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId WrappedKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId PascalKeyExecutionId { get; } = ObjectId.GenerateNewId();
     internal ObjectId DataProtectionKeyId { get; } = ObjectId.GenerateNewId();
     internal ObjectId VerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
@@ -64,7 +67,9 @@ internal sealed class PlantedTenantData
             Entity(ShadowUserId, "System.Identity/User", ("userName", "xt_parenttenant_victim"),
                 ("normalizedUserName", "XT_PARENTTENANT_VICTIM")),
             Entity(PascalKeyShadowUserId, "System.Identity/User", ("UserName", "xt_parenttenant_other"),
-                ("normalizedUserName", "ALICE")));
+                ("normalizedUserName", "ALICE")),
+            Entity(WrappedShadowUserId, "System.Identity/User", ("userName", Wrapped("xt_parenttenant_hidden")),
+                ("normalizedUserName", Wrapped("XT_PARENTTENANT_HIDDEN"))));
         await Insert(database, RoleCollection, Entity(RoleId, "System.Identity/Role", ("name", "Admins")));
         await Insert(database, ClientCollection,
             Entity(OwnClientId, "System.Identity/Client", ("clientId", "tenant-app")),
@@ -73,13 +78,18 @@ internal sealed class PlantedTenantData
                 ("provisionedByParentTenantId", "parenttenant")),
             Entity(PascalKeyShadowClientId, "System.Identity/Client", ("ClientId", "xt_parenttenant_worker")),
             Entity(PascalKeyMirrorClientId, "System.Identity/Client", ("clientId", "parent-portal"),
-                ("ProvisionedByParentTenantId", "parenttenant")));
+                ("ProvisionedByParentTenantId", "parenttenant")),
+            Entity(WrappedShadowClientId, "System.Identity/Client", ("clientId", Wrapped("xt_parenttenant_hidden"))),
+            Entity(WrappedKeyMirrorClientId, "System.Identity/Client", ("clientId", "parent-hidden"),
+                ("provisionedByParentTenantId", Wrapped("parenttenant"))));
         await Insert(database, AssociationCollection,
             RoleAssignment(UserId, "System.Identity/User"),
             RoleAssignment(ShadowUserId, "System.Identity/User"),
             RoleAssignment(ShadowClientId, "System.Identity/Client"),
             RoleAssignment(MirrorClientId, "System.Identity/Client"),
-            RoleAssignment(PascalKeyShadowUserId, "System.Identity/User"));
+            RoleAssignment(PascalKeyShadowUserId, "System.Identity/User"),
+            RoleAssignment(WrappedShadowUserId, "System.Identity/User"),
+            RoleAssignment(WrappedShadowClientId, "System.Identity/Client"));
         foreach (var sessionCollection in SessionCollections)
         {
             await Insert(database, sessionCollection,
@@ -140,7 +150,9 @@ internal sealed class PlantedTenantData
         { "associationRoleId", "System.Identity/AssignedRole" }
     };
 
-    private static BsonDocument Entity(ObjectId id, string ckTypeId, params (string Name, string Value)[] attributes)
+    private static BsonDocument Wrapped(string value) => new() { { "_v", value } };
+
+    private static BsonDocument Entity(ObjectId id, string ckTypeId, params (string Name, BsonValue Value)[] attributes)
     {
         var attributeDocument = new BsonDocument();
         foreach (var (name, value) in attributes)

@@ -50,6 +50,9 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
     [InlineData("ShadowUserWithPascalCaseNameKey")]
     [InlineData("ShadowClientWithPascalCaseClientIdKey")]
     [InlineData("ClientMirrorCopyWithPascalCaseParentKey")]
+    [InlineData("ShadowUserWithWrappedName")]
+    [InlineData("ShadowClientWithWrappedClientId")]
+    [InlineData("ClientMirrorCopyWithWrappedParentKey")]
     public async Task Restore_RemovesPrincipalOnlyThePlatformCreatesWithItsAssociations(string plantedPrincipal)
     {
         await using var scenario = new RestoreScenario(systemFixture);
@@ -67,6 +70,11 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
                 (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyShadowClientId),
             "ClientMirrorCopyWithPascalCaseParentKey" =>
                 (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyMirrorClientId),
+            "ShadowUserWithWrappedName" => (PlantedTenantData.UserCollection, restored.Planted.WrappedShadowUserId),
+            "ShadowClientWithWrappedClientId" =>
+                (PlantedTenantData.ClientCollection, restored.Planted.WrappedShadowClientId),
+            "ClientMirrorCopyWithWrappedParentKey" =>
+                (PlantedTenantData.ClientCollection, restored.Planted.WrappedKeyMirrorClientId),
             _ => throw new ArgumentOutOfRangeException(nameof(plantedPrincipal), plantedPrincipal, null)
         };
         Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, collectionName, principalId));

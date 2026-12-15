@@ -238,7 +238,18 @@ internal class RestoredTenantSanitizer(
 
     private static FilterDefinition<BsonDocument> ShadowNameFilter(params string[] attributeNames) =>
         Builders<BsonDocument>.Filter.Or(attributeNames.SelectMany(AttributePaths).Select(path =>
-            Builders<BsonDocument>.Filter.Regex(path, new BsonRegularExpression(ShadowPrincipalPattern, "i"))));
+            Builders<BsonDocument>.Filter.Or(
+                Builders<BsonDocument>.Filter.Regex(path, new BsonRegularExpression(ShadowPrincipalPattern, "i")),
+                NotAPlainStringFilter(path))));
+
+    /// <summary>The attribute serializer unwraps <c>{ "_v": … }</c> on read, so a name in any other shape could hide a shadow principal.</summary>
+    private static FilterDefinition<BsonDocument> NotAPlainStringFilter(string path) =>
+        Builders<BsonDocument>.Filter.And(
+            Builders<BsonDocument>.Filter.Exists(path),
+            Builders<BsonDocument>.Filter.Ne(path, BsonNull.Value),
+            Builders<BsonDocument>.Filter.Or(
+                Builders<BsonDocument>.Filter.Not(Builders<BsonDocument>.Filter.Type(path, BsonType.String)),
+                Builders<BsonDocument>.Filter.Type(path, BsonType.Array)));
 
     private static FilterDefinition<BsonDocument> MirrorCopyFilter() =>
         Builders<BsonDocument>.Filter.Or(AttributePaths("provisionedByParentTenantId").Select(path =>

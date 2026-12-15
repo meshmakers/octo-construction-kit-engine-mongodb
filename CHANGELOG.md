@@ -14,7 +14,8 @@
 
 - AB#9381 Fix: a tenant restore no longer takes over another tenant's identities or platform-owned values
   (`docs/tenant-restore-takeover.md`). `RestoredTenantSanitizer` strips the restored, unattached database of shadow
-  users and clients (`xt_`), client mirror copies and foreign mirror rows, OAuth tokens, grants and sessions, data
+  users and clients (`xt_`, or a name stored as anything but a plain string, such as `{ "_v": "xt_…" }`), client
+  mirror copies and foreign mirror rows, OAuth tokens, grants and sessions, data
   protection keys, verified external identifiers, secret defaults, sealed callers, `System.Ai` credentials and every
   sync origin not kept from the own archive. An archive whose ownership marker does not name the restoring tenant of
   this installation is foreign: its `System.Identity` data is dropped unless the new optional `keepIdentity` is set
