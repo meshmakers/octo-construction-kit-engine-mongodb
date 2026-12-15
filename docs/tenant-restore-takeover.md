@@ -33,6 +33,25 @@ by upper-casing the first character only.
 | Secret defaults | `RtEntity_SystemCommunicationSecretDefault` | Platform-owned; a tenant dump leaves the collection out, an edited archive could carry it. The communication controller projects the defaults again. |
 | Data protection keys and verified external identifiers, and their associations | `RtEntity_SystemIdentityDataProtectionKey`, `RtEntity_SystemIdentityVerifiedExternalIdentifier` | Only the identity service writes them. A data protection key belongs to the system tenant's key ring; a planted verified identifier would bind an e-mail address or phone number to a user without enrollment. Not copied from the target either, so after any restore users enroll their channel identifiers again; a user's preferred channel then names a removed binding, which identity reads as no preference (`PreferredChannelService`). |
 | The sealed caller of an execution | `attributes.sealedCaller`, `attributes.callerAccessToken` of `RtEntity_SystemCommunicationPipelineExecution` | A queued execution would otherwise run as its original invoker. The execution itself stays. |
+| `System.Ai` credentials: token leases, credential bindings (every kind, `DevSshAuthorizedKey` included) and credential tickets, every type a restored CK model derives from them (`CkTypeInheritance`, transitively), and every association naming one | Matched by `ckTypeId` (any model version) in every `RtEntity_*` collection, not by collection: a binding shares `RtEntity_SystemConfiguration` with the agent configurations, which stay | A lease or binding carries a subscription token or a key that authenticates as the tenant's worker; a ticket authorises a credential registration. The AI service never re-creates them: register them again after a restore. Also from an own archive and with `keepIdentity`. The restore output counts them. |
+| Sync origins a restore does not keep (see "Sync origin of a copy") | `attributes.rtSyncOrigin`, `attributes.RtSyncOrigin` of any entity | The origin hands the entity to the master-data sync of the tenant it names. |
+
+## Sync origin of a copy
+
+A copy written by the master-data sync carries `RtSyncOrigin` (stored as `attributes.rtSyncOrigin`, with
+`attributes.sourceTenantId` and `attributes.sourceRtId`); the write guard then refuses every write but the sync writer's
+of that tenant (`SyncOriginWriteRules`). The origin is kept only when all of these hold, otherwise it is unset and the
+entity stays (`SyncOriginStripper`):
+
+- the archive is the tenant's own (`KeptFromOwnArchive`);
+- it is stored under the camel key `rtSyncOrigin` and the entity carries no `RtSyncOrigin` next to it;
+- the entity is not a `System.Identity` entity: an origin there is always removed, also with `keepIdentity`;
+- `sourceTenantId` names a tenant other than the restored one;
+- `sourceRtId` is the entity's own id.
+
+The restore output names every removed origin (entity id, CK type, source tenant). After a foreign restore the tenant
+owns the copies: a plain session changes and deletes them, and the first sync of the former source is refused with
+`SYNC_OWNED_ENTITY` until the unmarked entities are removed (`RestoreSyncOriginTests`).
 
 ## Identity data: own or foreign archive
 
@@ -87,7 +106,10 @@ Every value a restored tenant database carries that the platform reads without r
 | Data protection keys and verified external identifiers (identity-service-only types) | Enforced: always removed, also from an own archive and with `keepIdentity`. | `RestoredTenantSanitizer` |
 | Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
 | Blueprint installations and blueprint backups | Owned by the tenant: taken over as-is. The restore brings back the installed state; the controller checks the deployments again. | `RestoreKeepsTenantOwnedValuesTests` |
-| AutoIncrement counters, the sync origin of a copy, `System.AI` registries | Not decided yet: taken over as-is until a later step decides them. | - |
+| Sync origin of a copy (`RtSyncOrigin`) | Enforced by provenance: kept only from an own archive, camel key, another source tenant and the entity's own id as source id; never on a `System.Identity` entity. | `SyncOriginStripper` |
+| `System.Ai` token leases, credential bindings, credential tickets and their derived types | Enforced: always removed with their associations, also from an own archive and with `keepIdentity`. | `AiCredentialStripper` |
+| `System.Ai` agent configurations, tool policies, quota limits, knowledge sources, prompt templates, history (jobs, sessions, session events, usage records, audit events) and knowledge pages | Owned by the tenant: taken over as-is. | `RestoreStripsAiCredentialsTests` |
+| AutoIncrement counters | Not decided yet: taken over as-is until a later step decides them. | - |
 
 The stream-data archives in CrateDB are a separate restore and not part of this inventory.
 
@@ -97,4 +119,5 @@ The stream-data archives in CrateDB are a separate restore and not part of this 
 `RestoreForeignIdentityTests` (foreign archive into a new tenant, over an existing tenant, without a recorded source,
 with `keepIdentity`), `RestoreClientMirrorRowTests` (mirror rows of the own archive and with `keepIdentity`),
 `RestoreIdentityDecisionTests` (the own/foreign rule), `RegisteredDescendantsTests` (which tenants a mirror row may
-name).
+name), `RestoreSyncOriginTests` (sync origins of own, foreign and `keepIdentity` archives),
+`RestoreStripsAiCredentialsTests` (every `System.Ai` type in every mode), `RestoreKeepsTenantOwnedValuesTests`.

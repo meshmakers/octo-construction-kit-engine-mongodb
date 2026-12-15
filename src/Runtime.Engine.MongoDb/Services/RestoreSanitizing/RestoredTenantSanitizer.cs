@@ -25,7 +25,7 @@ internal class RestoredTenantSanitizer(
     private const string AssociationCollectionName = "RtAssociation";
     private const string IdentityCollectionPrefix = "RtEntity_SystemIdentity";
     private const string ShadowPrincipalPattern = "^xt_";
-    private const string IdentityCkTypePattern = @"^System\.Identity(-[0-9][^/]*)?/";
+    internal const string IdentityCkTypePattern = @"^System\.Identity(-[0-9][^/]*)?/";
     private const string IdentityServiceOnlyCkTypePattern =
         @"^System\.Identity(-[0-9][^/]*)?/(DataProtectionKey|VerifiedExternalIdentifier)$";
 
@@ -72,13 +72,14 @@ internal class RestoredTenantSanitizer(
     ///     mirror copies (re-created from the parent by the identity service's mirror reconciliation), persisted OAuth
     ///     tokens, authorizations, grants and sessions, secret defaults, data protection keys and verified external
     ///     identifiers with every association that names one, the sealed caller of executions, and every client mirror
-    ///     row whose child tenant is not in <paramref name="mirrorChildTenantIds" />. For
+    ///     row whose child tenant is not in <paramref name="mirrorChildTenantIds" />, the <c>System.Ai</c> credentials and
+    ///     every sync origin a restore of <paramref name="restoredTenantId" /> does not keep. For
     ///     <see cref="RestoredIdentityHandling.DroppedForeignArchive" /> the archive's identity data goes first and the
     ///     identity data of <paramref name="targetIdentityDatabaseName" />, when given, takes its place.
     /// </summary>
-    public virtual async Task SanitizeAsync(string databaseName, RestoredIdentityHandling identityHandling,
-        string? targetIdentityDatabaseName, IReadOnlySet<string> mirrorChildTenantIds,
-        CancellationToken cancellationToken)
+    public virtual async Task<RestoreSanitizeReport> SanitizeAsync(string databaseName, string restoredTenantId,
+        RestoredIdentityHandling identityHandling, string? targetIdentityDatabaseName,
+        IReadOnlySet<string> mirrorChildTenantIds, CancellationToken cancellationToken)
     {
         var database = OpenDatabase(databaseName);
         if (identityHandling == RestoredIdentityHandling.DroppedForeignArchive)
@@ -113,13 +114,18 @@ internal class RestoredTenantSanitizer(
 
         await Associations(database).DeleteManyAsync(TouchesIdentityServiceOnlyTypeFilter(), cancellationToken);
         await RemoveSealedCallersAsync(database, cancellationToken);
+        var removedAiCredentials = await AiCredentialStripper.RemoveAsync(database, cancellationToken);
+        var strippedSyncOrigins = await SyncOriginStripper.StripAsync(database, identityHandling, restoredTenantId,
+            cancellationToken);
         logger.LogInformation(
             "Restored database '{DatabaseName}': identity data {IdentityHandling}; removed {ShadowUsers} shadow users, " +
             "{ShadowClients} shadow clients, {MirrorCopies} client mirror copies, {ForeignMirrorRows} mirror rows naming " +
             "a tenant outside its subtree and {IdentityServiceOnlyEntities} data protection keys and verified external " +
-            "identifiers; cleared tokens, authorizations, grants, sessions, secret defaults and sealed callers",
+            "identifiers, {AiCredentials} AI credentials and {SyncOrigins} sync origins; cleared tokens, " +
+            "authorizations, grants, sessions, secret defaults and sealed callers",
             databaseName, identityHandling, shadowUsers, shadowClients, mirrorCopies, foreignMirrorRows,
-            identityServiceOnlyEntities);
+            identityServiceOnlyEntities, removedAiCredentials, strippedSyncOrigins.Count);
+        return new RestoreSanitizeReport(strippedSyncOrigins, removedAiCredentials);
     }
 
     private async Task RemoveIdentityDataAsync(IMongoDatabase database, CancellationToken cancellationToken)
@@ -152,7 +158,7 @@ internal class RestoredTenantSanitizer(
         await UpsertAsync(Associations(restoredDatabase), identityAssociations, cancellationToken);
     }
 
-    private static async Task<long> RemoveEntitiesAsync(IMongoDatabase database, string collectionName,
+    internal static async Task<long> RemoveEntitiesAsync(IMongoDatabase database, string collectionName,
         FilterDefinition<BsonDocument> filter, CancellationToken cancellationToken)
     {
         var collection = database.GetCollection<BsonDocument>(collectionName);
@@ -228,12 +234,16 @@ internal class RestoredTenantSanitizer(
         await collection.BulkWriteAsync(replacements, cancellationToken: cancellationToken);
     }
 
-    private static async Task<IReadOnlyList<string>> IdentityCollectionNamesAsync(IMongoDatabase database,
-        CancellationToken cancellationToken)
+    private static Task<IReadOnlyList<string>> IdentityCollectionNamesAsync(IMongoDatabase database,
+        CancellationToken cancellationToken) =>
+        CollectionNamesStartingWithAsync(database, IdentityCollectionPrefix, cancellationToken);
+
+    internal static async Task<IReadOnlyList<string>> CollectionNamesStartingWithAsync(IMongoDatabase database,
+        string collectionNamePrefix, CancellationToken cancellationToken)
     {
         var collectionNames = await (await database.ListCollectionNamesAsync(cancellationToken: cancellationToken))
             .ToListAsync(cancellationToken);
-        return collectionNames.Where(name => name.StartsWith(IdentityCollectionPrefix, StringComparison.Ordinal))
+        return collectionNames.Where(name => name.StartsWith(collectionNamePrefix, StringComparison.Ordinal))
             .ToList();
     }
 
@@ -275,7 +285,7 @@ internal class RestoredTenantSanitizer(
     private static FilterDefinition<BsonDocument> IsIdentityType(string ckTypeIdPath) =>
         Builders<BsonDocument>.Filter.Regex(ckTypeIdPath, new BsonRegularExpression(IdentityCkTypePattern));
 
-    private static IMongoCollection<BsonDocument> Associations(IMongoDatabase database) =>
+    internal static IMongoCollection<BsonDocument> Associations(IMongoDatabase database) =>
         database.GetCollection<BsonDocument>(AssociationCollectionName);
 
     private IMongoDatabase OpenDatabase(string databaseName)
