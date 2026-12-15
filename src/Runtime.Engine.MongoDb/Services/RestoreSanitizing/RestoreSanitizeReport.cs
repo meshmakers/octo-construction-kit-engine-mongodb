@@ -1,12 +1,10 @@
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>What the stripping of a restored database removed that the restore result names.</summary>
 internal sealed record RestoreSanitizeReport(IReadOnlyList<StrippedSyncOrigin> StrippedSyncOrigins,
     long RemovedAiCredentials)
 {
     public static readonly RestoreSanitizeReport Nothing = new([], 0);
 
-    /// <summary>The sentences for the restore output; <c>null</c> when nothing was removed.</summary>
     public string? Describe()
     {
         var sentences = new List<string>();

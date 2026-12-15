@@ -2,10 +2,7 @@ using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>
-///     The children of a tenant and their children, as the platform registry records them. A registry row without a
-///     parent is a child of the registry owner.
-/// </summary>
+/// <summary>A registry row without a parent is a child of the registry owner.</summary>
 internal static class RegisteredDescendants
 {
     public static IReadOnlySet<string> Of(IEnumerable<OctoTenant> registry, string ancestorTenantId,

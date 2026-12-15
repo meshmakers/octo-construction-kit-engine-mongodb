@@ -672,9 +672,8 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
         public async Task<CommandResult> ExecuteMongoRestoreAsync(MongoRestoreOptions options, TimeSpan? timeout = null,
             CancellationToken? cancellationToken = null)
         {
-            // The restore check of service-managed models first restores the CK collections into a scratch database,
-            // and the archive's source is read from its ownership marker restored into another one; the hooks of these
-            // tests are about the restore of the target only.
+            // The restore check of service-managed models first restores the CK collections into a scratch database;
+            // the hooks of these tests are about the restore of the target only.
             if (options.Database.Contains("restorecheck_", StringComparison.Ordinal))
             {
                 return await inner.ExecuteMongoRestoreAsync(options, timeout, cancellationToken);

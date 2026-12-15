@@ -3,10 +3,6 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.UnitTests.RestoreSanitizing;
 
-/// <summary>
-///     The tenants a restored tenant's client mirror rows may name: its children and their children as the platform
-///     registry records them, and no other tenant.
-/// </summary>
 public class RegisteredDescendantsTests
 {
     private const string RegistryOwner = "octosystem";

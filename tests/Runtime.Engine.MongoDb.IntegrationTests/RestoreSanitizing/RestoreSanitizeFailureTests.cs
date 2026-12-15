@@ -16,10 +16,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     A restore whose stripping fails fails closed: the tenant is not attached, the database this restore created is
-///     dropped again, and the error names the database.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
 {

@@ -8,12 +8,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     The <c>System.Ai</c> credentials (token leases, credential bindings of every kind and derived type, credential
-///     tickets) never come back from an archive, with every association that names one, whatever the archive and also
-///     with keepIdentity. They are matched by CK type, not by collection. The agent configurations, policies, quotas,
-///     knowledge sources, prompt templates, the history and the knowledge pages come back as they were.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreStripsAiCredentialsTests(SystemFixture systemFixture)
 {

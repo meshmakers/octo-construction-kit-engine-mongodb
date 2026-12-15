@@ -20,10 +20,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     A failing read of the archive's recorded source does not abort the restore: the archive counts as foreign, which
-///     only takes its identity data away, and the tenant restored over keeps its own.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreMarkerReadFailureTests(SystemFixture systemFixture)
 {

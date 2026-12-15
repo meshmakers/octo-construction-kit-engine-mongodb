@@ -5,12 +5,7 @@ using MongoDB.Driver;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>
-///     Removes the <c>System.Ai</c> credentials a restore never takes over - token leases, credential bindings (every
-///     kind, <c>DevSshAuthorizedKey</c> included) and credential tickets - with every type the restored CK models derive
-///     from them and every association naming one. Matched by CK type in every entity collection: a binding shares its
-///     collection with the agent configurations, which stay.
-/// </summary>
+/// <summary>Matched by CK type: a credential binding shares its collection with agent configurations, which stay.</summary>
 internal static class AiCredentialStripper
 {
     private const string EntityCollectionPrefix = "RtEntity_";
@@ -39,10 +34,6 @@ internal static class AiCredentialStripper
         return removedEntities;
     }
 
-    /// <summary>
-    ///     The credential types and, transitively, every type the restored CK models derive from one, each as
-    ///     <c>Model/Type</c> without the model version.
-    /// </summary>
     private static async Task<IReadOnlySet<string>> CredentialTypeIdsAsync(IMongoDatabase database,
         CancellationToken cancellationToken)
     {

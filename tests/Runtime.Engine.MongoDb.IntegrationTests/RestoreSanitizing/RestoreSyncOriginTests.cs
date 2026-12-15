@@ -13,12 +13,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     The sync origin of a copy comes back only from the tenant's own archive, under the camel key, naming another
-///     tenant and the copy's own id: the master-data sync then goes on owning the copy. Every other origin is stripped,
-///     every origin of a foreign archive too, and an origin on a <c>System.Identity</c> entity always, also with
-///     keepIdentity. The restore output names every stripped origin.
-/// </summary>
 [Collection(ImportTestCkModelCollection.Name)]
 public class RestoreSyncOriginTests(ImportTestCkModelFixture fixture)
 {

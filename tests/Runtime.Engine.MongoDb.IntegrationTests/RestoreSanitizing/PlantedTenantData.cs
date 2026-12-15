@@ -5,13 +5,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     Raw documents planted into a tenant database before it is dumped, as an edited archive could carry them: an ordinary
-///     user and role with their assignment, shadow (<c>xt_</c>) users and clients, a client mirror copy, persisted OAuth
-///     tokens, authorizations, grants and sessions, a secret default, a data protection key, a verified external identifier
-///     bound to the user and a binding edge without its identifier, a queued execution with a sealed caller and one data
-///     entity that references the shadow principals, the mirror copy and the verified identifier. Written without the repository, which would refuse most of them.
-/// </summary>
 internal sealed class PlantedTenantData
 {
     internal const string UserCollection = "RtEntity_SystemIdentityUser";

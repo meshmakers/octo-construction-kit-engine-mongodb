@@ -8,11 +8,6 @@ using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
 
-/// <summary>
-///     Values the inventory decides as owned by the tenant come back exactly as the archive carries them: the blueprint
-///     installations and blueprint backups bring back the installed state, and the controller checks the deployments
-///     again.
-/// </summary>
 [Collection(SystemCollection.Name)]
 public class RestoreKeepsTenantOwnedValuesTests(SystemFixture systemFixture)
 {

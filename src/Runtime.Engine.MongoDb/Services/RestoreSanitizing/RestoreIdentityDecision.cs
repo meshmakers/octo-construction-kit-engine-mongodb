@@ -2,12 +2,7 @@ using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 
-/// <summary>
-///     Decides what a restore does with the identity data of an archive and says so in the restore result. An archive is
-///     the tenant's own only when its recorded source is the restoring tenant of this installation; an archive without a
-///     recorded source is foreign. The recorded source is part of the archive and can be edited: being "own" therefore
-///     grants nothing the tenant's administrator could not set anyway, and what no archive may set is stripped regardless.
-/// </summary>
+/// <summary>The recorded source can be edited: "own" grants nothing, and what no archive may set is stripped anyway.</summary>
 internal static class RestoreIdentityDecision
 {
     public static RestoredIdentityHandling Decide(ArchiveSourceTenant? archiveSource, string targetTenantId,

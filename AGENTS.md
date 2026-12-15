@@ -170,11 +170,9 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   the catalog may run after that drop. New restore or attach paths keep that order
   ([docs/ck-model-import.md](docs/ck-model-import.md), "Restore check of service-managed models";
   `RestoreSystemModelCheckTests`, `RestoreSystemModelDeciderTests`).
-- **A restore takes over no platform-owned value and no foreign identity.** A new restore or attach path runs
-  `RestoredTenantSanitizer` on the restored database before the system-model check and the attach, and a new
-  platform-owned collection or field is added to it with a test
-  ([docs/tenant-restore-takeover.md](docs/tenant-restore-takeover.md); `RestoreStripsPlatformOwnedValuesTests`,
-  `RestoreForeignIdentityTests`, `RestoreIdentityDecisionTests`).
+- **A restore takes over no platform-owned value and no foreign identity:** a new restore path runs
+  `RestoredTenantSanitizer` before the attach; a new platform-owned field goes into it with a test
+  ([docs/tenant-restore-takeover.md](docs/tenant-restore-takeover.md)).
 - **A new CK meta-model field survives the Mongo round trip:** entity, `ProcessCk*` write and `TryLookupCkModelAsync`
   read-back, or an entry with a reason in `CkModelReflectionComparer.AllowList`
   ([docs/ck-meta-model-persistence.md](docs/ck-meta-model-persistence.md); `CkMetaModelReflectionGateTests`).
