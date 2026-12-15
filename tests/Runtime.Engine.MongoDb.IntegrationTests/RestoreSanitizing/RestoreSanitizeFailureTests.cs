@@ -84,9 +84,9 @@ public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
         : RestoredTenantSanitizer(adminRepositoryAccess, systemConfiguration,
             NullLogger<RestoredTenantSanitizer>.Instance)
     {
-        public override Task SanitizeAsync(string databaseName, RestoredIdentityHandling identityHandling,
-            string? targetIdentityDatabaseName, IReadOnlySet<string> mirrorChildTenantIds,
-            CancellationToken cancellationToken) =>
+        public override Task<RestoreSanitizeReport> SanitizeAsync(string databaseName, string restoredTenantId,
+            RestoredIdentityHandling identityHandling, string? targetIdentityDatabaseName,
+            IReadOnlySet<string> mirrorChildTenantIds, CancellationToken cancellationToken) =>
             throw new InvalidOperationException(SanitizeFailure);
     }
 }

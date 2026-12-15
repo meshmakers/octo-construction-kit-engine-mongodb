@@ -15,6 +15,10 @@
   `ISystemContext.RestoreTenantAsync` takes a foreign archive's identity data over (logged as a warning). New
   `CommandResult.IdentityHandling` (`RestoredIdentityHandling`) and a sentence in `Output` say what happened. `CloneTenantToTempAsync` restores with `keepIdentity`, so a clone keeps the source tenant's users, roles
   and clients. Also delivers the restore side of AB#10773 (restore strips `xt_` users and clients). No CK model change.
+  The sync origin (`RtSyncOrigin`) of a copy is kept only from the tenant's own archive, under the camel key, naming
+  another source tenant and the copy's own id, and never on a `System.Identity` entity; every other origin is removed
+  and named in the restore output. `System.Ai` token leases, credential bindings and credential tickets (and types
+  derived from them) are always removed with their associations.
 
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2

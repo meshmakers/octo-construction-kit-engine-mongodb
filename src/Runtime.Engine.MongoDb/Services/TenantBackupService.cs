@@ -642,18 +642,22 @@ internal class TenantBackupService(
         await systemDatabaseMarkerStore.RemoveAsync(databaseName, cancellationToken ?? CancellationToken.None);
 
         // A staged restore copied a staging database that was already stripped before the drop.
+        var sanitizeReport = staged?.SanitizeReport ?? RestoreSanitizeReport.Nothing;
         if (staged == null)
         {
-            var sanitizeFailure = await SanitizeRestoredTargetAsync(tenantId, databaseName, identityPlan, claim,
-                cancellationToken ?? CancellationToken.None);
+            var (sanitizeFailure, targetSanitizeReport) = await SanitizeRestoredTargetAsync(tenantId, databaseName,
+                identityPlan, claim, cancellationToken ?? CancellationToken.None);
             if (sanitizeFailure != null)
             {
                 return CommandResult.Failure(sanitizeFailure);
             }
+
+            sanitizeReport = targetSanitizeReport;
         }
 
         result.IdentityHandling = identityPlan.Handling;
         AppendWarning(result, identityPlan.Summary);
+        AppendWarning(result, sanitizeReport.Describe());
 
         // The service-managed models of the dump (System, System.*) must be genuine published ones before the tenant can
         // become reachable: manipulated, unknown or too new models refuse the restore, genuine older ones are raised to
@@ -759,14 +763,16 @@ internal class TenantBackupService(
     ///     Strips the restored, still unattached target. When that fails the restore fails closed: the database is
     ///     never attached and is dropped again when this restore created it, and the returned error names it.
     /// </summary>
-    private async Task<string?> SanitizeRestoredTargetAsync(string tenantId, string databaseName,
-        RestoreIdentityPlan identityPlan, RestoreClaim claim, CancellationToken cancellationToken)
+    private async Task<(string? Failure, RestoreSanitizeReport Report)> SanitizeRestoredTargetAsync(
+        string tenantId, string databaseName, RestoreIdentityPlan identityPlan, RestoreClaim claim,
+        CancellationToken cancellationToken)
     {
         try
         {
-            await restoredTenantSanitizer.SanitizeAsync(databaseName, identityPlan.Handling,
-                targetIdentityDatabaseName: null, identityPlan.MirrorChildTenantIds, cancellationToken);
-            return null;
+            var report = await restoredTenantSanitizer.SanitizeAsync(databaseName, tenantId.NormalizeString(),
+                identityPlan.Handling, targetIdentityDatabaseName: null, identityPlan.MirrorChildTenantIds,
+                cancellationToken);
+            return (null, report);
         }
         catch (Exception exception)
         {
@@ -779,9 +785,9 @@ internal class TenantBackupService(
             logger.LogError(exception,
                 "Restore of tenant '{TenantId}' refused: the restored database '{DatabaseName}' could not be stripped",
                 tenantId, databaseName);
-            return $"The restored database '{databaseName}' could not be stripped of the values a restore never " +
-                   $"takes over ({exception.Message}). The tenant '{tenantId}' was not attached; the database is " +
-                   "dropped again when this restore created it.";
+            return ($"The restored database '{databaseName}' could not be stripped of the values a restore never " +
+                    $"takes over ({exception.Message}). The tenant '{tenantId}' was not attached; the database is " +
+                    "dropped again when this restore created it.", RestoreSanitizeReport.Nothing);
         }
     }
 
@@ -1011,8 +1017,9 @@ internal class TenantBackupService(
                     $"namespaces in the archive matched.{archiveInfo}"));
             }
 
-            await restoredTenantSanitizer.SanitizeAsync(stagingDatabaseName, identityPlan.Handling,
-                identityPlan.TargetIdentityDatabaseName, identityPlan.MirrorChildTenantIds, cancellationToken);
+            var sanitizeReport = await restoredTenantSanitizer.SanitizeAsync(stagingDatabaseName,
+                tenantId.NormalizeString(), identityPlan.Handling, identityPlan.TargetIdentityDatabaseName,
+                identityPlan.MirrorChildTenantIds, cancellationToken);
 
             // The CK cache is keyed by tenant id: the live tenant's cache must not serve the raise's migrations, and the
             // staging models the raise loads must not serve the live tenant longer than the raise.
@@ -1039,7 +1046,7 @@ internal class TenantBackupService(
             }
 
             staged = true;
-            return new StagedRestore(null, stagedArchive, stagingDatabaseName);
+            return new StagedRestore(null, stagedArchive, stagingDatabaseName) { SanitizeReport = sanitizeReport };
         }
         finally
         {
@@ -1066,6 +1073,8 @@ internal class TenantBackupService(
     /// </summary>
     private sealed record StagedRestore(string? Failure, string? ArchivePath, string? StagingDatabaseName)
     {
+        public RestoreSanitizeReport SanitizeReport { get; init; } = RestoreSanitizeReport.Nothing;
+
         public static StagedRestore Failed(string message) => new(message, null, null);
 
         public void DeleteArchive(ILogger log) => DeleteFile(ArchivePath, log);
