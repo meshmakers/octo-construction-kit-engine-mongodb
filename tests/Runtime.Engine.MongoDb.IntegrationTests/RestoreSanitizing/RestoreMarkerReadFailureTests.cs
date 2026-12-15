@@ -13,6 +13,9 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelCheck;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
+using MongoDB.Bson;
+using MongoDB.Driver;
+
 using Xunit;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.RestoreSanitizing;
@@ -32,6 +35,9 @@ public class RestoreMarkerReadFailureTests(SystemFixture systemFixture)
         var databaseName = await scenario.CreateTenantAsync(tenantId);
         await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "archived-user", "own-data");
         var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
+        await scenario.Database(databaseName).GetCollection<BsonDocument>(PlantedTenantData.UserCollection)
+            .DeleteManyAsync(Builders<BsonDocument>.Filter.Eq("attributes.userName", "archived-user"),
+                TestContext.Current.CancellationToken);
         await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "live-user", "live-data");
 
         var result = await BackupServiceWithFailingMarkerRead().RestoreTenantAsync(tenantId, databaseName, archive);
