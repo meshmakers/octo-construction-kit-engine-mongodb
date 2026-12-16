@@ -43,57 +43,92 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
         Assert.Equal(1, await scenario.CountDataMarkedAsync(restored.DatabaseName, "own-data"));
     }
 
+    private const string OwnArchive = "OwnArchive";
+    private const string ForeignArchiveWithKeepIdentity = "ForeignArchiveWithKeepIdentity";
+    private const string Clone = "Clone";
+
+    private sealed record PlatformCreatedPrincipal(string Name, string CollectionName, ObjectId PrincipalId);
+
+    private static IEnumerable<PlatformCreatedPrincipal> PlatformCreatedPrincipals(PlantedTenantData planted) =>
+    [
+        new("ShadowUser", PlantedTenantData.UserCollection, planted.ShadowUserId),
+        new("ShadowClient", PlantedTenantData.ClientCollection, planted.ShadowClientId),
+        new("ClientMirrorCopy", PlantedTenantData.ClientCollection, planted.MirrorClientId),
+        new("ShadowUserWithPascalCaseNameKey", PlantedTenantData.UserCollection, planted.PascalKeyShadowUserId),
+        new("ShadowClientWithPascalCaseClientIdKey", PlantedTenantData.ClientCollection,
+            planted.PascalKeyShadowClientId),
+        new("ClientMirrorCopyWithPascalCaseParentKey", PlantedTenantData.ClientCollection,
+            planted.PascalKeyMirrorClientId),
+        new("ShadowUserWithWrappedName", PlantedTenantData.UserCollection, planted.WrappedShadowUserId),
+        new("ShadowClientWithWrappedClientId", PlantedTenantData.ClientCollection, planted.WrappedShadowClientId),
+        new("ClientMirrorCopyWithWrappedParentKey", PlantedTenantData.ClientCollection,
+            planted.WrappedKeyMirrorClientId),
+        new("ShadowUserOnlyInNormalizedName", PlantedTenantData.UserCollection,
+            planted.ShadowOnlyInNormalizedNameUserId),
+        new("ShadowUserOnlyInPascalCaseNormalizedNameKey", PlantedTenantData.UserCollection,
+            planted.ShadowOnlyInPascalNormalizedNameUserId),
+        new("ShadowUserWithOnlyUserNameWrapped", PlantedTenantData.UserCollection,
+            planted.OnlyUserNameWrappedUserId),
+        new("ShadowUserWithOnlyNormalizedNameWrapped", PlantedTenantData.UserCollection,
+            planted.OnlyNormalizedNameWrappedUserId),
+        new("ShadowUserWithNullAndWrappedNameInAnArray", PlantedTenantData.UserCollection,
+            planted.NullAndWrappedNameArrayUserId)
+    ];
+
+    private static async Task<(string DatabaseName, PlantedTenantData Planted)> RestoreInModeAsync(
+        RestoreScenario scenario, string restoreMode)
+    {
+        if (restoreMode == OwnArchive)
+        {
+            var restoredOwnArchive = await RestoreOwnEditedArchiveAsync(scenario);
+            return (restoredOwnArchive.DatabaseName, restoredOwnArchive.Planted);
+        }
+
+        var sourceTenantId = RestoreScenario.NewTenantId("rsmsrc_");
+        var sourceDatabaseName = await scenario.CreateTenantAsync(sourceTenantId);
+        var planted = await PlantedTenantData.PlantAsync(scenario.Database(sourceDatabaseName), "source-user",
+            "source-data");
+        var targetTenantId = RestoreScenario.NewTenantId("rsmtgt_");
+        scenario.Track(targetTenantId);
+        var result = restoreMode switch
+        {
+            ForeignArchiveWithKeepIdentity => await scenario.SystemContext.RestoreTenantAsync(targetTenantId,
+                targetTenantId, await scenario.DumpWholeDatabaseAsync(sourceDatabaseName), keepIdentity: true),
+            Clone => await scenario.SystemContext.CloneTenantToTempAsync(sourceTenantId, targetTenantId,
+                targetTenantId),
+            _ => throw new ArgumentOutOfRangeException(nameof(restoreMode), restoreMode, null)
+        };
+
+        Assert.True(result.Success, $"The {restoreMode} restore should succeed. Error: {result.Error}");
+        Assert.Equal(RestoredIdentityHandling.TakenOverByKeepIdentity, result.IdentityHandling);
+        return (await scenario.DatabaseNameOfAsync(targetTenantId), planted);
+    }
+
     [Theory]
-    [InlineData("ShadowUser")]
-    [InlineData("ShadowClient")]
-    [InlineData("ClientMirrorCopy")]
-    [InlineData("ShadowUserWithPascalCaseNameKey")]
-    [InlineData("ShadowClientWithPascalCaseClientIdKey")]
-    [InlineData("ClientMirrorCopyWithPascalCaseParentKey")]
-    [InlineData("ShadowUserWithWrappedName")]
-    [InlineData("ShadowClientWithWrappedClientId")]
-    [InlineData("ClientMirrorCopyWithWrappedParentKey")]
-    [InlineData("ShadowUserOnlyInNormalizedName")]
-    [InlineData("ShadowUserOnlyInPascalCaseNormalizedNameKey")]
-    [InlineData("ShadowUserWithOnlyUserNameWrapped")]
-    [InlineData("ShadowUserWithOnlyNormalizedNameWrapped")]
-    [InlineData("ShadowUserWithNullAndWrappedNameInAnArray")]
-    public async Task Restore_RemovesPrincipalOnlyThePlatformCreatesWithItsAssociations(string plantedPrincipal)
+    [InlineData(OwnArchive)]
+    [InlineData(ForeignArchiveWithKeepIdentity)]
+    [InlineData(Clone)]
+    public async Task Restore_RemovesPrincipalOnlyThePlatformCreatesWithItsAssociations(string restoreMode)
     {
         await using var scenario = new RestoreScenario(systemFixture);
 
-        var restored = await RestoreOwnEditedArchiveAsync(scenario);
+        var (databaseName, planted) = await RestoreInModeAsync(scenario, restoreMode);
 
-        var (collectionName, principalId) = plantedPrincipal switch
+        var survivingPrincipals = new List<string>();
+        foreach (var principal in PlatformCreatedPrincipals(planted))
         {
-            "ShadowUser" => (PlantedTenantData.UserCollection, restored.Planted.ShadowUserId),
-            "ShadowClient" => (PlantedTenantData.ClientCollection, restored.Planted.ShadowClientId),
-            "ClientMirrorCopy" => (PlantedTenantData.ClientCollection, restored.Planted.MirrorClientId),
-            "ShadowUserWithPascalCaseNameKey" =>
-                (PlantedTenantData.UserCollection, restored.Planted.PascalKeyShadowUserId),
-            "ShadowClientWithPascalCaseClientIdKey" =>
-                (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyShadowClientId),
-            "ClientMirrorCopyWithPascalCaseParentKey" =>
-                (PlantedTenantData.ClientCollection, restored.Planted.PascalKeyMirrorClientId),
-            "ShadowUserWithWrappedName" => (PlantedTenantData.UserCollection, restored.Planted.WrappedShadowUserId),
-            "ShadowClientWithWrappedClientId" =>
-                (PlantedTenantData.ClientCollection, restored.Planted.WrappedShadowClientId),
-            "ClientMirrorCopyWithWrappedParentKey" =>
-                (PlantedTenantData.ClientCollection, restored.Planted.WrappedKeyMirrorClientId),
-            "ShadowUserOnlyInNormalizedName" =>
-                (PlantedTenantData.UserCollection, restored.Planted.ShadowOnlyInNormalizedNameUserId),
-            "ShadowUserOnlyInPascalCaseNormalizedNameKey" =>
-                (PlantedTenantData.UserCollection, restored.Planted.ShadowOnlyInPascalNormalizedNameUserId),
-            "ShadowUserWithOnlyUserNameWrapped" =>
-                (PlantedTenantData.UserCollection, restored.Planted.OnlyUserNameWrappedUserId),
-            "ShadowUserWithOnlyNormalizedNameWrapped" =>
-                (PlantedTenantData.UserCollection, restored.Planted.OnlyNormalizedNameWrappedUserId),
-            "ShadowUserWithNullAndWrappedNameInAnArray" =>
-                (PlantedTenantData.UserCollection, restored.Planted.NullAndWrappedNameArrayUserId),
-            _ => throw new ArgumentOutOfRangeException(nameof(plantedPrincipal), plantedPrincipal, null)
-        };
-        Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, collectionName, principalId));
-        Assert.Equal(0, await scenario.CountAssociationsOfAsync(restored.DatabaseName, principalId));
+            var remainingEntities =
+                await scenario.CountByIdAsync(databaseName, principal.CollectionName, principal.PrincipalId);
+            var remainingAssociations = await scenario.CountAssociationsOfAsync(databaseName, principal.PrincipalId);
+            if (remainingEntities + remainingAssociations > 0)
+            {
+                survivingPrincipals.Add(
+                    $"{principal.Name} ({remainingEntities} entities, {remainingAssociations} associations)");
+            }
+        }
+
+        Assert.Empty(survivingPrincipals);
+        Assert.Equal(1, await scenario.CountUsersNamedAsync(databaseName, planted.UserName));
     }
 
     [Fact]

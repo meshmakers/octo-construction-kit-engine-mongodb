@@ -9,7 +9,10 @@ using Meshmakers.Octo.Runtime.Engine.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelCheck;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+
+using MongoDB.Driver;
 using Microsoft.Extensions.Options;
 
 using Xunit;
@@ -51,8 +54,10 @@ public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
         await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "archived-user", "archived-data");
         var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
         await PlantedTenantData.PlantAsync(scenario.Database(databaseName), "live-user", "live-data");
+        var restoreLog = new StagingDatabaseLog();
 
-        var result = await BackupServiceWithFailingSanitizer().RestoreTenantAsync(tenantId, databaseName, archive);
+        var result = await BackupServiceWithFailingSanitizer(restoreLog)
+            .RestoreTenantAsync(tenantId, databaseName, archive);
 
         Assert.False(result.Success, "A restore whose stripping failed must not succeed.");
         Assert.Contains(SanitizeFailure, result.Error, StringComparison.Ordinal);
@@ -61,11 +66,16 @@ public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
         Assert.Equal(databaseName, liveDatabaseName);
         Assert.Equal(1, await scenario.CountDataMarkedAsync(liveDatabaseName, "live-data"));
         Assert.Equal(1, await scenario.CountUsersNamedAsync(liveDatabaseName, "live-user"));
+        var stagingDatabaseName = Assert.Single(restoreLog.StagingDatabaseNames);
+        var databaseNames = await (await scenario.Database(liveDatabaseName).Client
+                .ListDatabaseNamesAsync(TestContext.Current.CancellationToken))
+            .ToListAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(stagingDatabaseName, databaseNames);
     }
 
-    private TenantBackupService BackupServiceWithFailingSanitizer() =>
+    private TenantBackupService BackupServiceWithFailingSanitizer(ILogger<TenantBackupService>? logger = null) =>
         new(systemFixture.GetSystemContext(), systemFixture.GetService<IRepositoryOpsService>(),
-            NullLogger<TenantBackupService>.Instance, systemFixture.GetService<TenantOwnershipStore>(),
+            logger ?? NullLogger<TenantBackupService>.Instance, systemFixture.GetService<TenantOwnershipStore>(),
             systemFixture.GetService<TenantDatabaseRegistrationLookup>(),
             systemFixture.GetService<SystemDatabaseMarkerStore>(),
             systemFixture.GetService<RestoreSystemModelGuard>(),
@@ -84,5 +94,30 @@ public class RestoreSanitizeFailureTests(SystemFixture systemFixture)
             RestoredIdentityHandling identityHandling, string? targetIdentityDatabaseName,
             IReadOnlySet<string> mirrorChildTenantIds, CancellationToken cancellationToken) =>
             throw new InvalidOperationException(SanitizeFailure);
+    }
+
+    private sealed class StagingDatabaseLog : ILogger<TenantBackupService>
+    {
+        private const string StagingDatabaseKey = "StagingDatabaseName";
+
+        internal List<string> StagingDatabaseNames { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (state is not IEnumerable<KeyValuePair<string, object?>> structuredValues)
+            {
+                return;
+            }
+
+            StagingDatabaseNames.AddRange(structuredValues
+                .Where(structuredValue => structuredValue.Key == StagingDatabaseKey)
+                .Select(structuredValue => structuredValue.Value?.ToString())
+                .OfType<string>());
+        }
     }
 }
