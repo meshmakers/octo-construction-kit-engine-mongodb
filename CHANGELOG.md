@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#8902 New: runtime queries read only the attributes the caller selects (`RtEntityQueryOptions.SelectedAttributes`
+  of the engine). The by-type, by-id, graph-by-type and graph-by-id queries end every pipeline that returns entities
+  (page, items, enrichment, the enrichment of cached ids) with a `$project` that excludes the CK attributes of the
+  queried types the caller did not select and the query does not name itself (field filters, attribute search, sort,
+  geospatial filters, aggregations). The stage comes after every `$match`, `$sort`, `$skip` and `$limit`; the number and
+  kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a
+  data-permission field or `_associations`; an attribute stored outside the CK model is still read. Without a selection
+  nothing changes. Navigation targets embedded by a graph query are not narrowed. No CK model change.
+
 - AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
   that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above
   `MaxResultTake`, else `MaxTake`) now logs a warning (event 41005, `RuntimeReadGuard.WouldRefuseRead`: tenant, node

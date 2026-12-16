@@ -164,6 +164,19 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
     }
 
     /// <summary>
+    ///     Applies the caller's attribute selection (AB#8902, <see cref="RtEntityQueryOptions.SelectedAttributes" />):
+    ///     the entities this query returns carry only the selected attributes and those the query needs itself
+    ///     (<see cref="AttributeProjection" />). Call it after <see cref="RestrictToCkTypeIds" />; without a selection
+    ///     nothing changes. The navigation targets embedded by <see cref="AddNavigationProperties" /> are not
+    ///     narrowed.
+    /// </summary>
+    internal void AddAttributeSelection(RtEntityQueryOptions queryOptions)
+    {
+        AttributeExclusion = AttributeProjection.Create(queryOptions, _ckCacheService, _tenantId, _ckTypeGraph,
+            _ckTypeIdScope);
+    }
+
+    /// <summary>
     ///     Applies the caller's data-permission filter (AB#4973): as mandatory pre-filter on the root
     ///     match (covers page results, TotalCount and the cache-population id collection) and as a
     ///     $match inside every navigation/existence lookup pipeline, so denied or foreign owned-only

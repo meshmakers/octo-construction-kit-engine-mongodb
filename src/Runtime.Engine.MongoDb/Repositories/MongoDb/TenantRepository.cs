@@ -1236,6 +1236,7 @@ internal class TenantRepository(
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
         return query;
     }
@@ -1300,6 +1301,7 @@ internal class TenantRepository(
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ById, ckTypeId, take,
@@ -1352,6 +1354,7 @@ internal class TenantRepository(
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(navigationPairs, queryOptions.NavigationFilterMode);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
         return (query, securityQueryFilter);
     }
@@ -1432,6 +1435,7 @@ internal class TenantRepository(
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(roleIdDirectionPairs);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.GraphById, ckTypeId, take,
