@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- AB#8902 New: runtime queries read only the attributes the caller selects (`RtEntityQueryOptions.SelectedAttributes`
+  of the engine). The by-type, by-id, graph-by-type and graph-by-id queries end every pipeline that returns entities
+  (page, items, enrichment, the enrichment of cached ids) with a `$project` that excludes the CK attributes of the
+  queried types the caller did not select and the query does not name itself (field filters, attribute search, sort,
+  geospatial filters, aggregations). The stage comes after every `$match`, `$sort`, `$skip` and `$limit`; the number and
+  kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a top-level
+  data-permission field or `_associations`; an attribute stored outside the CK model is still read. A CK owner attribute
+  (AB#4978) is a CK attribute: the data-permission `$match` compares it before the `$project`, and the returned entity
+  holds it only when it is selected. Without a selection
+  nothing changes. Navigation targets embedded by a graph query are not narrowed. No CK model change.
+  The direct association targets (sorted, standard and reversed path of dense origins), the indirect targets and the
+  interface query (over the attributes of every implementer) project the selection too, again after every `$match`
+  (the data-permission filter included), `$sort` and `$limit` - the standard direct path as its last stage, not inside
+  its per-edge target lookup; their count-only forms are unchanged. Projected entities are read models: saved as an update
+  they keep the unselected attributes. Every query that applied an exclusion marks its entities, and the engine
+  refuses a replace or insert of a marked entity with a `RuntimeRepositoryException` before anything is written
+  (fail closed); a replace needs an entity read without a selection.
+
 - AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
   that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above
   `MaxResultTake`, else `MaxTake`) now logs a warning (event 41005, `RuntimeReadGuard.WouldRefuseRead`: tenant, node

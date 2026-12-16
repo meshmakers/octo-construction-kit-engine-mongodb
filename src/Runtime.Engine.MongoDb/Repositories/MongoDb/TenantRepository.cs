@@ -813,6 +813,7 @@ internal class TenantRepository(
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        query.AddAttributeSelection(queryOptions);
         query.SetSecurityPreFilter(DataSecurityFilterRenderer.Build<TTargetEntity>(securityFilter));
         return query;
     }
@@ -963,6 +964,7 @@ internal class TenantRepository(
         hierarchicalRtQuery.AddFieldAggregation(queryOptions.FieldAggregation);
         hierarchicalRtQuery.AddResultAggregation(queryOptions.ResultAggregation);
         hierarchicalRtQuery.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        hierarchicalRtQuery.AddAttributeSelection(queryOptions);
         hierarchicalRtQuery.SetSecurityPreFilter(
             DataSecurityFilterRenderer.Build<TTargetEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
@@ -1014,6 +1016,7 @@ internal class TenantRepository(
         hierarchicalRtQuery.AddFieldAggregation(queryOptions.FieldAggregation);
         hierarchicalRtQuery.AddResultAggregation(queryOptions.ResultAggregation);
         hierarchicalRtQuery.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        hierarchicalRtQuery.AddAttributeSelection(queryOptions);
         hierarchicalRtQuery.SetSecurityPreFilter(
             DataSecurityFilterRenderer.Build<RtEntity>(await CreateSecurityFilterAsync(session, targetTypeGraph)));
 
@@ -1236,9 +1239,16 @@ internal class TenantRepository(
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
         return query;
     }
+
+    /// <summary>
+    ///     Test hook: handed to every interface query of this repository as
+    ///     <see cref="RtInterfaceQueryExecutor.PipelineObserver" /> (AB#8902), so that tests see the collection fetches.
+    /// </summary>
+    internal Action<string, IReadOnlyList<BsonDocument>>? InterfacePipelineObserver { get; set; }
 
     /// <inheritdoc />
     public async Task<RtInterfaceQueryResult> GetRtEntitiesByInterfaceAsync(IOctoSession session,
@@ -1268,7 +1278,8 @@ internal class TenantRepository(
         var executor = new RtInterfaceQueryExecutor(metricsContext, ckCacheService, TenantId,
             mongoDbRepositoryDataSource)
         {
-            TimeLimiter = CreateRuntimeQueryTimeLimiter(ckInterfaceId.ToString())
+            TimeLimiter = CreateRuntimeQueryTimeLimiter(ckInterfaceId.ToString()),
+            PipelineObserver = InterfacePipelineObserver
         };
         var plans = executor.BuildPlans(ckInterfaceId, interfaceGraph, queryOptions, securityFilter);
         return await executor.ExecuteAsync(session, plans, skip, take, includeTotalCount).ConfigureAwait(false);
@@ -1300,6 +1311,7 @@ internal class TenantRepository(
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ById, ckTypeId, take,
@@ -1352,6 +1364,7 @@ internal class TenantRepository(
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(navigationPairs, queryOptions.NavigationFilterMode);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
         return (query, securityQueryFilter);
     }
@@ -1432,6 +1445,7 @@ internal class TenantRepository(
         query.AddResultAggregation(queryOptions.ResultAggregation);
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(roleIdDirectionPairs);
+        query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.GraphById, ckTypeId, take,

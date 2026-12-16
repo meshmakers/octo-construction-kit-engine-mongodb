@@ -109,6 +109,24 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         }
     }
 
+    /// <summary>
+    ///     The exclusion document of the caller's attribute selection (AB#8902, <see cref="AttributeProjection" />)
+    ///     over the target type and its derived types, or null to read every attribute.
+    /// </summary>
+    internal BsonDocument? AttributeExclusion { get; private set; }
+
+    /// <summary>
+    ///     Applies the caller's attribute selection (AB#8902, <see cref="RtEntityQueryOptions.SelectedAttributes" />):
+    ///     the lookup sub-pipeline over the target collection ends with its <c>$project</c>, after every
+    ///     <c>$geoNear</c>, <c>$match</c> and <c>$sort</c>. The count-only form reduces the targets to their
+    ///     <c>_id</c> anyway and stays unchanged. Without a selection nothing changes.
+    /// </summary>
+    internal void AddAttributeSelection(RtEntityQueryOptions queryOptions)
+    {
+        AttributeExclusion = AttributeProjection.Create(queryOptions, _ckCacheService, _tenantId,
+            [_targetCkTypeGraph]);
+    }
+
     internal async Task<MultipleOriginResultSet<TTargetEntity>> ExecuteQuery(IOctoSession session, int? skip,
         int? take)
     {
@@ -160,6 +178,12 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         {
             pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Project<TTargetEntity, TTargetEntity>(
                 new BsonDocument("_id", 1)));
+        }
+        else if (AttributeExclusion != null)
+        {
+            // AB#8902: the attribute selection, after every stage that chooses and orders the targets.
+            pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Project<TTargetEntity, TTargetEntity>(
+                (BsonDocument)AttributeExclusion.DeepClone()));
         }
 
         LookupPipelineObserver?.Invoke(RenderLookupStages(pipelineStageDefinitions));
@@ -335,5 +359,7 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         // per-type Secret shape is then computed once instead of once per origin.
         _secretAttributeReadNormalizer ??= new SecretAttributeReadNormalizer(_ckCacheService, _tenantId);
         _secretAttributeReadNormalizer.Normalize(resultList);
+        // AB#8902: entities read with an attribute selection refuse a replace or insert.
+        AttributeProjection.MarkProjected(AttributeExclusion, resultList);
     }
 }

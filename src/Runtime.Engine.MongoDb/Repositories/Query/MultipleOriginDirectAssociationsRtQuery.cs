@@ -143,6 +143,33 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
         }
     }
 
+    /// <summary>
+    ///     The exclusion document of the caller's attribute selection (AB#8902, <see cref="AttributeProjection" />)
+    ///     over the target types and their derived types, or null to read every attribute.
+    /// </summary>
+    internal BsonDocument? AttributeExclusion { get; private set; }
+
+    /// <summary>
+    ///     Applies the caller's attribute selection (AB#8902, <see cref="RtEntityQueryOptions.SelectedAttributes" />)
+    ///     to the target entities. Every target read ends with its <c>$project</c>: the sorted path after the
+    ///     <c>$limit</c> of its per-collection lookup, the standard path as its last stage (after its filters - the
+    ///     data-permission filter included, which may compare an owner attribute the selection does not name -, sort
+    ///     and <c>$limit</c>) and the reversed path of dense origins after its <c>$limit</c>. The count-only path
+    ///     returns no target and stays unchanged. Without a selection nothing changes.
+    /// </summary>
+    internal void AddAttributeSelection(RtEntityQueryOptions queryOptions)
+    {
+        AttributeExclusion = AttributeProjection.Create(queryOptions, _ckCacheService, _tenantId,
+            _targetCkTypeGraphs);
+    }
+
+    /// <summary>
+    ///     Test hook: receives the stages of every pipeline that reads target entities - <c>edge-driven</c> (the
+    ///     association sub-pipeline of the sorted and the standard path) and <c>reversed</c> (the entity-driven
+    ///     pipeline of a dense origin, AB#4369).
+    /// </summary>
+    internal Action<string, IReadOnlyList<BsonDocument>>? TargetPipelineObserver { get; set; }
+
     internal async Task<IMultipleOriginResultSet<TTargetEntity>> ExecuteQuery(IOctoSession session, int? skip,
         int? take)
     {
@@ -580,6 +607,13 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
                 innerPipeline.Add(new BsonDocument("$limit", limitValue));
 
+                // AB#8902: the attribute selection, after the stages that choose and order the targets.
+                var projectStage = AttributeProjection.CreateStage(AttributeExclusion);
+                if (projectStage != null)
+                {
+                    innerPipeline.Add(projectStage);
+                }
+
                 pipelineStages.Add(new BsonDocument("$lookup", new BsonDocument
                 {
                     { "from", collectionName },
@@ -658,13 +692,18 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
                 var groupGraphs = group.ToList();
                 var targetFieldName = $"target{collectionIndex}";
 
-                pipelineStages.Add(new BsonDocument("$lookup", new BsonDocument
+                var targetLookup = new BsonDocument
                 {
                     { "from", _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TTargetEntity>(groupGraphs[0]).GetMongoCollection().CollectionNamespace.CollectionName },
                     { "localField", innerLocalFieldRtIdName },
-                    { "foreignField", "_id" },
-                    { "as", targetFieldName }
-                }));
+                    { "foreignField", "_id" }
+                };
+
+                // AB#8902: no attribute selection inside this lookup - the filters below include the data-permission
+                // filter, which may compare a CK owner attribute (AB#4978) the selection does not name. The
+                // selection runs as the last stage of this path instead.
+                targetLookup.Add("as", targetFieldName);
+                pipelineStages.Add(new BsonDocument("$lookup", targetLookup));
 
                 collectionIndex++;
             }
@@ -738,7 +777,17 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
                 pipelineStages.Add(new BsonDocument("$limit", limitValue));
             }
+
+            // AB#8902: the attribute selection, after every stage that chooses, filters (data permission included),
+            // orders and limits the targets.
+            var standardProjectStage = AttributeProjection.CreateStage(AttributeExclusion);
+            if (standardProjectStage != null)
+            {
+                pipelineStages.Add(standardProjectStage);
+            }
         }
+
+        TargetPipelineObserver?.Invoke("edge-driven", pipelineStages);
 
         // Create the pipeline from BsonDocuments with correct type chain:
         // RtAssociation -> BsonDocument -> ... -> BsonDocument -> TTargetEntity -> TTargetEntity -> ...
@@ -990,6 +1039,15 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
         stages.Add(new BsonDocument("$limit", take));
 
+        // AB#8902: the attribute selection, after the stages that choose and order the page.
+        var projectStage = AttributeProjection.CreateStage(AttributeExclusion);
+        if (projectStage != null)
+        {
+            stages.Add(projectStage);
+        }
+
+        TargetPipelineObserver?.Invoke("reversed", stages);
+
         var fluent = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TTargetEntity>(groupGraphs[0])
             .Aggregate(session);
         foreach (var stage in stages)
@@ -1036,6 +1094,8 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
         // per-type Secret shape is then computed once instead of once per origin.
         _secretAttributeReadNormalizer ??= new SecretAttributeReadNormalizer(_ckCacheService, _tenantId);
         _secretAttributeReadNormalizer.Normalize(resultList);
+        // AB#8902: entities read with an attribute selection refuse a replace or insert.
+        AttributeProjection.MarkProjected(AttributeExclusion, resultList);
     }
 
     protected override (AggregationResult?, IEnumerable<FieldAggregationResult>?) CalculateAggregations(
