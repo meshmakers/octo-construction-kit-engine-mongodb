@@ -10,7 +10,9 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
+using MongoDB.Bson;
 using TestCkModel.Generated.Test.v1;
 
 using Xunit;
@@ -83,14 +85,14 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
     }
 
     private static async Task<IResultSet<RtContinent>> ReadAllAsync(ITenantRepository tenantRepository,
-        RtSecurityContext? securityContext)
+        RtSecurityContext? securityContext, RtEntityQueryOptions? queryOptions = null)
     {
         using var session = securityContext == null
             ? await tenantRepository.GetSessionAsync()
             : await tenantRepository.GetSessionAsync(securityContext);
         session.StartTransaction();
         var result = await tenantRepository.GetRtEntitiesByTypeAsync<RtContinent>(session,
-            RtEntityQueryOptions.Create());
+            queryOptions ?? RtEntityQueryOptions.Create());
         await session.CommitTransactionAsync();
         return result;
     }
@@ -114,6 +116,43 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
 
             var systemResult = await ReadAllAsync(repository, null);
             Assert.Equal(3, systemResult.Items.Count());
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    [Fact]
+    public async Task Read_WithAttributeSelection_ClassifiesPerCallerAsWithout()
+    {
+        // AB#8902 AC5: the attribute selection narrows only the attributes; the data-permission $match is unchanged,
+        // so every caller sees the same entities with the same permission fields as without a selection.
+        var (repository, _, _, _) = await SeedAsync();
+        fixture.Resolver.Table = BuildTable();
+        try
+        {
+            foreach (var caller in new[] { Management, Employee1, Employee2, Outsider })
+            {
+                var full = await ReadAllAsync(repository, caller);
+                var projected = await ReadAllAsync(repository, caller, RtEntityQueryOptions.Create().SelectAttributes());
+
+                Assert.Equal(full.TotalCount, projected.TotalCount);
+                Assert.Equal(full.Items.Select(e => e.RtId).Order(), projected.Items.Select(e => e.RtId).Order());
+                foreach (var entity in projected.Items)
+                {
+                    var counterpart = full.Items.Single(e => e.RtId == entity.RtId);
+                    Assert.Equal(counterpart.RtCreatedBy, entity.RtCreatedBy);
+                    Assert.Equal(counterpart.RtDisplayName, entity.RtDisplayName);
+                    Assert.Contains("Name", counterpart.Attributes.Keys);
+                    Assert.DoesNotContain("Name", entity.Attributes.Keys);
+                }
+            }
+
+            Assert.Equal(2, (await ReadAllAsync(repository, Employee1, RtEntityQueryOptions.Create().SelectAttributes()))
+                .Items.Count());
+            Assert.Empty((await ReadAllAsync(repository, Outsider, RtEntityQueryOptions.Create().SelectAttributes()))
+                .Items);
         }
         finally
         {
@@ -555,6 +594,90 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
         {
             fixture.Resolver.Table = RtDataPolicyTable.Empty;
         }
+    }
+
+    /// <summary>
+    ///     AB#8902: association targets of an owned-only type with a CK owner attribute (AB#4978), read on the
+    ///     standard direct path with a selection that leaves the owner attribute out, are the same targets as
+    ///     without a selection - the attribute selection runs after the data-permission filter, which compares
+    ///     <c>attributes.assigneeId</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0, 2)]
+    public async Task AssociationTargets_OfAnOwnerAttributeType_WithSelection_AreTheSameAsWithout(int? skip,
+        int? take)
+    {
+        fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        await fixture.ClearCollectionAsync();
+        var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
+
+        OctoObjectId continentId;
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var continent = await repository.CreateTransientRtEntityAsync<RtContinent>();
+            continent.RtId = OctoObjectId.GenerateNewId();
+            continent.Name = "Ticket-Continent";
+            await repository.InsertOneRtEntityAsync(session, continent);
+            await session.CommitTransactionAsync();
+            continentId = continent.RtId;
+        }
+
+        var assignedTo1 = await InsertTicketAsync(repository, Employee2, "Assigned-1", "user-1");
+        var assignedTo2 = await InsertTicketAsync(repository, Employee2, "Assigned-2", "user-2");
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var operationResult = new OperationResult();
+            await repository.ApplyChangesAsync(session, [],
+            [
+                AssociationUpdateInfo.CreateInsert(new RtEntityId(TestCkIds.RtCkContinentTypeId, continentId),
+                    new RtEntityId(TestCkIds.RtCkTicketTypeId, assignedTo1), SystemCkIds.RtCkRelatedRoleId),
+                AssociationUpdateInfo.CreateInsert(new RtEntityId(TestCkIds.RtCkContinentTypeId, continentId),
+                    new RtEntityId(TestCkIds.RtCkTicketTypeId, assignedTo2), SystemCkIds.RtCkRelatedRoleId)
+            ], operationResult);
+            await session.CommitTransactionAsync();
+            Assert.False(operationResult.HasErrors);
+        }
+
+        fixture.Resolver.Table = new RtDataPolicyTable(
+        [
+            new RtDataPolicyRule("test.tickets",
+                new HashSet<string> { TestCkIds.RtCkTicketTypeId.SemanticVersionedFullName },
+                [RtDataAction.Read], OwnedOnly: true, AuditOnly: false, new HashSet<string> { "TestEmployee" })
+        ]);
+        try
+        {
+            using var session = await repository.GetSessionAsync(Employee1);
+            var (full, fullExclusion) = await ReadTicketTargetsAsync(repository, session, continentId,
+                RtEntityQueryOptions.Create(), skip, take);
+            var (projected, exclusion) = await ReadTicketTargetsAsync(repository, session, continentId,
+                RtEntityQueryOptions.Create().SelectAttributes("Name"), skip, take);
+
+            Assert.Null(fullExclusion);
+            Assert.NotNull(exclusion);
+            Assert.Contains(exclusion!.Names, n => string.Equals(n, "attributes.assigneeId",
+                StringComparison.OrdinalIgnoreCase));
+            Assert.Equal([assignedTo1], full.Items.Select(t => t.RtId).ToList());
+            Assert.Equal(full.Items.Select(t => t.RtId), projected.Items.Select(t => t.RtId));
+            Assert.Equal(full.TotalCount, projected.TotalCount);
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    private static async Task<(IResultSet<RtEntity> Result, BsonDocument? Exclusion)> ReadTicketTargetsAsync(
+        TenantRepository repository, IOctoSession session, OctoObjectId continentId, RtEntityQueryOptions options,
+        int? skip, int? take)
+    {
+        var query = await repository.CreateRtAssociationTargetsQueryAsync<RtEntity>(session, [continentId],
+            TestCkIds.RtCkContinentTypeId, SystemCkIds.RtCkRelatedRoleId, GraphDirections.Outbound, null,
+            [TestCkIds.RtCkTicketTypeId], options);
+        var result = (await query.ExecuteQuery(session, skip, take)).Single().Value;
+        return (result, query.AttributeExclusion);
     }
 
     /// <summary>

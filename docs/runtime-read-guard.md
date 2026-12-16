@@ -118,6 +118,8 @@ no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 
   guard's unknown-caller reads, in a throttle table of their own (bounded the same way; `ForgetTenant` clears both).
 - A refused read logs a warning every time (event 41004, `RuntimeReadGuard.RefusedRead`) and counts with
   `mode=enforce`; the host fails the node (mesh adapter: `RUNTIME_READ_UNBOUNDED`).
+- In `Warn` a read that `Enforce` would refuse with the same settings logs a dry-run warning (event 41005, see
+  "Dry run of Enforce" below) and counts with `mode=would_refuse`; the read itself runs as the table says.
 - A `DefaultTake` or `MaxResultTake` below 1 counts as unset and is logged once (event 41002); an invalid `Mode` runs
   as `Warn`, never as `Off` or `Enforce`.
 - A `DefaultTake` above the effective maximum is logged once per value as a warning (event 41002, fields
@@ -126,6 +128,36 @@ no `MaxResultTake` a read without take runs with 1000, an explicit take of 5000 
   `Off` reports nothing; `Warn` without `MaxResultTake` has no maximum and keeps `DefaultTake`.
 - Every decision reads the options once (one snapshot): a configuration change while a decision runs cannot mix the
   mode of the old settings with the caps of the new ones.
+
+### Dry run of Enforce (mode `Warn`)
+
+Before a cluster switches to `Enforce`, `Warn` names the node reads that `Enforce` would refuse with the same
+`MaxTake`, `DefaultTake` and `MaxResultTake`:
+
+- a read without take (null, negative or `int.MaxValue`) when no `DefaultTake` is set;
+- a read whose take is above the `Enforce` limit, `MaxResultTake` when set, else `MaxTake`. With `MaxResultTake` set,
+  `Warn` also caps such a read (event 41003 as before); the dry-run event says in addition that `Enforce` would refuse
+  it.
+
+No signal in `Off`, none in `Enforce` (event 41004 covers the refusal), none for a read without take while
+`DefaultTake` is set (`Enforce` runs it with the default), none for a take at or below the limit and none for a take
+of 0. The read itself is unchanged: it runs with the take `Warn` decides (table above).
+
+- Log: warning, event id 41005 (`RuntimeReadGuard.WouldRefuseRead`), message starting with
+  `Runtime-entity read would be refused in mode Enforce`, fields `NodeType`, `NodePath`, `CkTypeId`, `TenantId`,
+  `Take` (`null`, the number or `int.MaxValue`), `EnforceLimit`, `Mode`, `EffectiveTake` (the take the read runs
+  with in `Warn`), `PipelineId`, `ExecutionId`. Logged once per execution and node; outside an execution (no
+  `RuntimeReadScope` execution) at most once per tenant, CK type and hour, in a throttle table of its own (a read that
+  is capped and would be refused reports both events; `ForgetTenant` clears it with the others).
+- Metric: `octo.engine.runtime_read.unbounded` with `mode=would_refuse`, counted with the warning (same throttle), so
+  Dash0 tells these reads apart from `capped`, `enforce` and the guard's `warn`.
+
+Dash0 for the 7-day gate before `Enforce` on a cluster: the metric
+`sum by (tenant, node_type, ck_type) (increase(octo_engine_runtime_read_unbounded_total{mode="would_refuse"}[7d]))`
+must be empty or 0; the log body filtered for `Runtime-entity read would be refused`,
+grouped by `TenantId`, `PipelineId`, `NodePath` and `NodeType`, names the pipelines whose
+nodes need an explicit take (at most the limit, and paging) first. Because the series is observable, its first hit is
+already an increase (see "Warning and metric").
 
 ### Invalid section in Enforce: fail-closed
 
@@ -164,10 +196,10 @@ refuses such values when it renders (`helm` fails), which catches them at deploy
   passes only the ids), `DataFlowId`, `ExecutionId`. `ReturnedCount` is `unknown` by design for a lazy result: the
   guard never enumerates a result, so it never runs a lazy query twice.
 - Metric: counter `octo.engine.runtime_read.unbounded` (Prometheus `octo_engine_runtime_read_unbounded_total`) on the
-  meter `Meshmakers.Octo.MongoDb`, labels `tenant`, `ck_type`, `node_type` (`unknown` outside a node) and `mode`. It is
-  observable: a new series is exported as 0 at the first collection after its first hit and with its value from the
-  next one, so the first hit is an increase. At most 2000 series, the overflow series included, also when many new
-  combinations arrive at the same time; further combinations count under `other`.
+  meter `Meshmakers.Octo.MongoDb`, labels `tenant`, `ck_type`, `node_type` (`unknown` outside a node) and `mode`
+  (`warn`, `capped`, `enforce`, `would_refuse`). It is observable: a new series is exported as 0 at the first
+  collection after its first hit and with its value from the next one, so the first hit is an increase. At most 2000
+  series, the overflow series included, also when many new combinations arrive at the same time; further combinations count under `other`.
 - Metric: histogram `octo.engine.runtime_read.effective_take` (unit entities), labels `tenant`, `ck_type`,
   `node_type` and `read_kind`: the effective size of a bounded multiple-origin read above `MaxTake` (see "What counts
   as unbounded"). At most 2000 series, the overflow series (`other` in every label) included. Bucket boundaries

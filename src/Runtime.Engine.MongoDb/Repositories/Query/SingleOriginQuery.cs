@@ -40,6 +40,25 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
     internal IMongoCollection<TEntity> GetMongoCollection() => _mongoDbDataSourceCollection.GetMongoCollection();
 
     /// <summary>
+    ///     The exclusion document of the caller's attribute selection (AB#8902, <see cref="AttributeProjection" />),
+    ///     or null to read every attribute. When set, every pipeline that returns entities - page, items, enrichment
+    ///     and the enrichment of cached ids - ends with its <c>$project</c>, after all of its <c>$match</c>,
+    ///     <c>$sort</c>, <c>$skip</c> and <c>$limit</c> stages; the count and id pipelines return no entity and stay
+    ///     unchanged.
+    /// </summary>
+    internal BsonDocument? AttributeExclusion { get; set; }
+
+    /// <summary>Appends the <c>$project</c> of <see cref="AttributeExclusion" /> to <paramref name="stages" />, if any.</summary>
+    private void AddAttributeProjectionStage(List<IPipelineStageDefinition> stages)
+    {
+        var stage = AttributeProjection.CreateStage(AttributeExclusion);
+        if (stage != null)
+        {
+            stages.Add(new BsonDocumentPipelineStageDefinition<TEntity, TEntity>(stage));
+        }
+    }
+
+    /// <summary>
     /// Returns enrichment pipeline stages that should be applied post-pagination.
     /// Override in derived classes to provide navigation lookup stages for Include mode.
     /// </summary>
@@ -208,10 +227,13 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             pipelineStages.Add(stage);
         }
 
+        AddAttributeProjectionStage(pipelineStages);
+
         meter.SetCheckpoint("enrichment for ids pipeline created");
 
         var pipeline = PipelineDefinition<TEntity, TEntity>.Create(pipelineStages);
         var result = InOrderOf(entityIds, await AggregateToListAsync(octoSession, "enrichment", pipeline));
+        Observe<TEntity>("cached enrichment", pipelineStages, result.Count);
 
         meter.SetCheckpoint("enrichment for ids executed");
 
@@ -264,6 +286,9 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
         {
             pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Limit<TEntity>(take.Value));
         }
+
+        // AB#8902: the attribute selection, after the stages that choose and order the page.
+        AddAttributeProjectionStage(pipelineStageDefinitions);
 
         return pipelineStageDefinitions;
     }
@@ -512,6 +537,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
 
             AddPostStagesToPipeline(pipelineStageDefinitions);
             pipelineStageDefinitions.AddRange(enrichmentStages);
+            AddAttributeProjectionStage(pipelineStageDefinitions);
 
             meter.SetCheckpoint("definitions created");
 
@@ -555,6 +581,7 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             };
             enrichmentPipelineStages.AddRange(CreatePageSortStageDefinitions(idTiebreak));
             enrichmentPipelineStages.AddRange(enrichmentStages);
+            AddAttributeProjectionStage(enrichmentPipelineStages);
 
             var pageRtIds = pageEntities.Select(GetRtIdOf).OfType<OctoObjectId>().ToList();
             pageEntities = InOrderOf(pageRtIds, await AggregateToListAsync(octoSession, "enrichment",

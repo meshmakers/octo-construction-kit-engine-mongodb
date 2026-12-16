@@ -109,6 +109,24 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         }
     }
 
+    /// <summary>
+    ///     The exclusion document of the caller's attribute selection (AB#8902, <see cref="AttributeProjection" />)
+    ///     over the target type and its derived types, or null to read every attribute.
+    /// </summary>
+    internal BsonDocument? AttributeExclusion { get; private set; }
+
+    /// <summary>
+    ///     Applies the caller's attribute selection (AB#8902, <see cref="RtEntityQueryOptions.SelectedAttributes" />):
+    ///     the lookup sub-pipeline over the target collection ends with its <c>$project</c>, after every
+    ///     <c>$geoNear</c>, <c>$match</c> and <c>$sort</c>. The count-only form reduces the targets to their
+    ///     <c>_id</c> anyway and stays unchanged. Without a selection nothing changes.
+    /// </summary>
+    internal void AddAttributeSelection(RtEntityQueryOptions queryOptions)
+    {
+        AttributeExclusion = AttributeProjection.Create(queryOptions, _ckCacheService, _tenantId,
+            [_targetCkTypeGraph]);
+    }
+
     internal async Task<MultipleOriginResultSet<TTargetEntity>> ExecuteQuery(IOctoSession session, int? skip,
         int? take)
     {
@@ -161,6 +179,12 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
             pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Project<TTargetEntity, TTargetEntity>(
                 new BsonDocument("_id", 1)));
         }
+        else if (AttributeExclusion != null)
+        {
+            // AB#8902: the attribute selection, after every stage that chooses and orders the targets.
+            pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Project<TTargetEntity, TTargetEntity>(
+                (BsonDocument)AttributeExclusion.DeepClone()));
+        }
 
         LookupPipelineObserver?.Invoke(RenderLookupStages(pipelineStageDefinitions));
 
@@ -182,7 +206,9 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
                                                 new BsonArray
                                                 {
                                                     "$$this." + connectToCkTypeIdField,
-                                                    _targetCkTypeGraph.CkTypeId.SemanticVersionedFullName
+                                                    // Associations store the type id without the model
+                                                    // version (RtCkId); a CkId above major version 1 carries it.
+                                                    _targetCkTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName
                                                 })
                                         }
                                     })
@@ -226,6 +252,21 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
                 { @as, new BsonDocument("$addToSet", "$" + @as) }
             });
 
+        // $addToSet keeps no order, and the caller's sort inside the lookup orders one target per association only.
+        // So the targets of each origin are sorted here, before $slice cuts the page: by the caller's keys and then by
+        // _id, or by _id ascending without a sort. Only a total order gives the same page for the same query and lets
+        // the pages together return every target exactly once. The count-only form returns no target and skips it.
+        if (!countOnly)
+        {
+            aggregate = aggregate.AppendStage(
+                new BsonDocumentPipelineStageDefinition<BsonDocument, BsonDocument>(new BsonDocument("$set",
+                    new BsonDocument(@as, new BsonDocument("$sortArray", new BsonDocument
+                    {
+                        { "input", "$" + @as },
+                        { "sortBy", CreateTargetSortBy() }
+                    })))));
+        }
+
         var aggregate2 = aggregate.ReplaceWith(
             (AggregateExpressionDefinition<BsonDocument, QueryMultipleResult<TTargetEntity>>)
             "{ _id: '$_id', totalCount: {$size: '$_associations' }, 'targets': '$_associations'}");
@@ -267,6 +308,31 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
     }
 
     /// <summary>
+    ///     The <c>sortBy</c> of the targets of one origin: the page sort keys with the <c>_id</c> tiebreak in the
+    ///     direction of the last caller key (<see cref="Query{TEntity}.PageSortKeys" />), or <c>_id</c> ascending
+    ///     without a caller sort. A key the caller names twice counts once, at its first position.
+    /// </summary>
+    internal BsonDocument CreateTargetSortBy()
+    {
+        var keys = PageSortKeys(idTiebreak: true);
+        var sortBy = new BsonDocument();
+        foreach (var (path, descending) in keys)
+        {
+            if (!sortBy.Contains(path))
+            {
+                sortBy.Add(path, descending ? -1 : 1);
+            }
+        }
+
+        if (sortBy.ElementCount == 0)
+        {
+            sortBy.Add(Constants.IdField, 1);
+        }
+
+        return sortBy;
+    }
+
+    /// <summary>
     ///     Test hook: receives the rendered stages of the lookup sub-pipeline over the target collection, once per
     ///     <see cref="ExecuteQuery" />.
     /// </summary>
@@ -293,5 +359,7 @@ internal class MultipleOriginIndirectAssociationsRtQuery<TTargetEntity> : Query<
         // per-type Secret shape is then computed once instead of once per origin.
         _secretAttributeReadNormalizer ??= new SecretAttributeReadNormalizer(_ckCacheService, _tenantId);
         _secretAttributeReadNormalizer.Normalize(resultList);
+        // AB#8902: entities read with an attribute selection refuse a replace or insert.
+        AttributeProjection.MarkProjected(AttributeExclusion, resultList);
     }
 }

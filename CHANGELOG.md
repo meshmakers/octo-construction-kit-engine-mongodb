@@ -18,6 +18,58 @@
   used at every invalidation in this repository. Covered by `CkCacheLoadDuringImportTests`,
   `TenantRepositoryCacheLoadDuringImportTests` and `ModelLoaderServiceCompatibilityTests`.
 
+- AB#8902 New: runtime queries read only the attributes the caller selects (`RtEntityQueryOptions.SelectedAttributes`
+  of the engine). The by-type, by-id, graph-by-type and graph-by-id queries end every pipeline that returns entities
+  (page, items, enrichment, the enrichment of cached ids) with a `$project` that excludes the CK attributes of the
+  queried types the caller did not select and the query does not name itself (field filters, attribute search, sort,
+  geospatial filters, aggregations). The stage comes after every `$match`, `$sort`, `$skip` and `$limit`; the number and
+  kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a top-level
+  data-permission field or `_associations`; an attribute stored outside the CK model is still read. A CK owner attribute
+  (AB#4978) is a CK attribute: the data-permission `$match` compares it before the `$project`, and the returned entity
+  holds it only when it is selected. Without a selection
+  nothing changes. Navigation targets embedded by a graph query are not narrowed. No CK model change.
+  The direct association targets (sorted, standard and reversed path of dense origins), the indirect targets and the
+  interface query (over the attributes of every implementer) project the selection too, again after every `$match`
+  (the data-permission filter included), `$sort` and `$limit` - the standard direct path as its last stage, not inside
+  its per-edge target lookup; their count-only forms are unchanged. Projected entities are read models: saved as an update
+  they keep the unselected attributes. Every query that applied an exclusion marks its entities, and the engine
+  refuses a replace or insert of a marked entity with a `RuntimeRepositoryException` before anything is written
+  (fail closed); a replace needs an entity read without a selection.
+
+- AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
+  that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above
+  `MaxResultTake`, else `MaxTake`) now logs a warning (event 41005, `RuntimeReadGuard.WouldRefuseRead`: tenant, node
+  type and path, CK type, take, Enforce limit) once per execution and node, outside an execution once per tenant, CK
+  type and hour, and counts `octo.engine.runtime_read.unbounded` with `mode=would_refuse`. A read that `Warn` caps
+  (event 41003) and `Enforce` would refuse reports both. No read changes in `Off`, `Warn` or `Enforce`;
+  `RuntimeReadCapDecision` gets `WouldRefuseInEnforce` and `EnforceLimit` (`docs/runtime-read-guard.md`, "Dry run
+  of Enforce", with the Dash0 query of the 7-day gate). No CK model change.
+
+- AB#11129 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
+  `includeIndirect: true`) returned its targets in an order that could change between identical calls, also with a
+  sort order, so pages repeated or skipped targets. `MultipleOriginIndirectAssociationsRtQuery` grouped the targets
+  with `$addToSet` (no order) and applied the caller's sort only inside the `$lookup`, where it orders one target per
+  association. The targets of each origin are now sorted after the group and before `$slice`: by the caller's keys and
+  then by rtId, or by rtId ascending without a sort (`docs/runtime-query-paging.md`, "Order of an indirect
+  association navigation"). Count-only, a page past the end, totals and the direct navigations are unchanged; no
+  further read. `$sortArray` needs MongoDB 5.2 or later (FCV 5.2+), which the query already required. No CK model
+  change.
+
+- AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
+  `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2
+  or higher. `MultipleOriginIndirectAssociationsRtQuery` compared the stored association type id (`RtCkId`, no model
+  version) with the versioned `CkId` (`Basic-2/TreeNode`); it now compares with `ToRtCkId()`. Models at major
+  version 1 matched by chance and keep their results. No other query in `Repositories/Query` compares an association
+  type id with a `CkId`. No CK model change.
+
+- AB#10588 Test: `ImportDuringUpgrade_GetsTheLockAfterTheCurrentCollection_AndTheUpgradeFinishesTheRest` is
+  deterministic. It awaited the imports only at the release of a later section, so the section before it could read
+  the metadata while the import's model was still Importing (the import sets it Available after it released the lock);
+  then the remaining collections of that model were left for the next run and the same-run assertion failed under load.
+  The barrier now sits at the yield of the section the import waited for, outside the lock and before the next section
+  reads the metadata; every assertion is unchanged. `docs/runtime-query-paging.md` no longer says that a collection an
+  import created meanwhile is always upgraded in the same run. No engine change.
+
 - AB#10955 New: the CK method caller keys `authorization.allowParentTenantAdministration` and
   `authorization.anyTenantCaller` (engine) are persisted in the method's embedded authorization document only when set
   (`SetIgnoreIfDefault`), so documents of models without them stay byte-identical, and a document written before the

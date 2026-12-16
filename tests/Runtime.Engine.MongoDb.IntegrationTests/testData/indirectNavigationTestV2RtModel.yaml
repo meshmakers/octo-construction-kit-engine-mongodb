@@ -1,0 +1,77 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# A small location tree in the Test model at major version 2 (stored type ids carry no model version).
+# The same tree is written through the repository API by IndirectAssociationMajorVersionTests; both
+# write paths must answer the indirect navigation identically.
+dependencies:
+  - Test-2.0.0
+entities:
+  - rtId: 6a1000000000000000000c01
+    ckTypeId: Test/Country
+    attributes:
+      - id: Test/DisplayName
+        value: Country
+      - id: Test/ISOCode
+        value: XX
+  - rtId: 6a1000000000000000000501
+    ckTypeId: Test/StateOrProvince
+    attributes:
+      - id: Test/DisplayName
+        value: State
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000c01
+        targetCkTypeId: Test/Country
+  - rtId: 6a1000000000000000000d01
+    ckTypeId: Test/District
+    attributes:
+      - id: Test/DisplayName
+        value: District 1
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000501
+        targetCkTypeId: Test/StateOrProvince
+  - rtId: 6a1000000000000000000d02
+    ckTypeId: Test/District
+    attributes:
+      - id: Test/DisplayName
+        value: District 2
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000501
+        targetCkTypeId: Test/StateOrProvince
+  - rtId: 6a1000000000000000000e01
+    ckTypeId: Test/Municipality
+    attributes:
+      - id: Test/DisplayName
+        value: Municipality 1
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000d01
+        targetCkTypeId: Test/District
+  - rtId: 6a1000000000000000000e02
+    ckTypeId: Test/Municipality
+    attributes:
+      - id: Test/DisplayName
+        value: Municipality 2
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000d01
+        targetCkTypeId: Test/District
+  - rtId: 6a1000000000000000000e03
+    ckTypeId: Test/Municipality
+    attributes:
+      - id: Test/DisplayName
+        value: Municipality 3
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000d02
+        targetCkTypeId: Test/District
+  - rtId: 6a1000000000000000000f01
+    ckTypeId: Test/HouseHold
+    attributes:
+      - id: Test/DisplayName
+        value: Household 1
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1000000000000000000e01
+        targetCkTypeId: Test/Municipality

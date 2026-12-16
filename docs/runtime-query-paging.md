@@ -222,7 +222,9 @@ as 300 items of which only 35 were distinct. Rules:
   change, add or remove collection roots and index definitions - a stale definition would drop an index the import just
   built), takes the next collection root not processed in this run (by collection name: an import may raise the model
   version), upgrades it and releases the lock; a last section creates the model-independent indexes (RtAssociations,
-  GridFS owner). A collection an import created meanwhile is upgraded in the same run. The index state tracking scope
+  GridFS owner). A collection an import created meanwhile is upgraded in the same run only when the import has finished
+  (its model is Available) before a later section reads the metadata; otherwise it is handled as a root of an Importing
+  model below and usually left for the next run. The index state tracking scope
   (`BeginTracking` .. persist .. `EndTracking`) lies inside `UpdateIndexesForCollectionRoot`, so inside one section.
   - **Never on a collection of a model being imported.** A CK import releases the lock after its index update and only
     then sets its model Available (`DatabaseCkModelRepository`). A section in that window would not see the model's index
@@ -283,8 +285,9 @@ as 300 items of which only 35 were distinct. Rules:
   gets the lock after the current collection and the upgrade finishes the rest from re-read metadata, a collection with
   a type of an Importing model left for the next run without a drop, a dead waiter, cancellation, lock loss after the
   tracking began), `RepositoryDistributedLockServiceTests` (waiter marker opt-in, refreshed, deleted).
-- **Not changed:** unpaged queries keep the caller's sort; the association navigations (`MultipleOrigin*`), whose
-  entity-driven path relies on an index-backed `$sort` with a `$lookup` between `$sort` and `$limit`; the cached
+- **Not changed:** unpaged queries keep the caller's sort; the direct association navigations (`MultipleOrigin*`), whose
+  entity-driven path relies on an index-backed `$sort` with a `$lookup` between `$sort` and `$limit` (the indirect
+  navigation sorts its targets in memory, see "Order of an indirect association navigation"); the cached
   navigation path (page membership comes from the cached id list). Interface queries already break ties by rtId in their
   merge (`RowComparer`, tie re-fetch).
 - **Measured** with `PagedQueryTiebreakPerformanceTests` (`Category=Performance`; 100,000 entities, 100 distinct names,
@@ -306,6 +309,30 @@ as 300 items of which only 35 were distinct. Rules:
   attribute, Unique and UniqueNotDeleted sort attributes, compound unique, unique index with a further predicate, failed
   build of a slot under its alternate name), `TiebreakIndexShapeTests` (unit), `PagedQueryTiebreakTests`
   (also the `$geoNear` page).
+
+## Order of an indirect association navigation
+
+`MultipleOriginIndirectAssociationsRtQuery` (`GetIndirectRtAssociationTargetsAsync`, GraphQL `includeIndirect: true`)
+follows the role from every origin with `$graphLookup`, joins each found association with its target (`$lookup` with the
+filters, the security filter and the archived-state match in its sub-pipeline) and groups the targets per origin with
+`$addToSet`. `$addToSet` keeps no order, and a `$sort` inside the `$lookup` orders one target per association only, so
+the order of a page used to change between identical calls: pages repeated or skipped targets.
+
+- **Order rule:** after the group, the targets of each origin are sorted with `$sortArray` before `$slice` cuts the page
+  (`CreateTargetSortBy`): by the caller's sort keys and then by `_id` (rtId) in the direction of the last key, as a paged
+  type query does (`PageSortKeys`), or by `_id` ascending without a sort. A sort that names `rtId` itself needs no
+  tiebreak. The same query returns the same order every time, and the pages together return every target exactly once
+  with the total of the unpaged form. A near filter on the targets filters only; the order is the caller's sort or rtId.
+- **Unchanged:** the count-only form (`take: 0`, no sort stage), a page past the end (empty, total kept), the direct
+  navigations and the totals.
+- **Cost:** the `$group` already holds every target of an origin in one document before the page cut; the sort runs on
+  that array in memory and adds no read. That the whole indirect set is materialised per origin is a known cost of
+  this query, not of the sort.
+- **Server:** `$sortArray` needs MongoDB 5.2 or later (feature compatibility version 5.2 or later); the query already
+  used it to order the found associations by depth.
+- Tests: `IndirectAssociationPageOrderTests` (no sort, name ascending and descending over tied names, rtId descending;
+  repeated calls; every page of size 1, 2 and 3 against the unpaged list, a page past the end, the count-only total),
+  `IndirectAssociationCountOnlyTests`, `IndirectAssociationMajorVersionTests`.
 
 ## Counting the targets of an association navigation
 

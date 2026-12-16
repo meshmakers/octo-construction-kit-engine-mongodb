@@ -170,6 +170,8 @@ internal sealed class RtInterfaceQueryExecutor(
             query.AddSecurityFilter(securityFilter);
             query.AddFieldFilterCriteria(queryOptions);
             query.AddPostStagesToPipeline(queryOptions.SortOrders);
+            // AB#8902: the selection over the attributes of every visible implementer of this collection.
+            query.AddAttributeSelection(queryOptions);
             plans.Add(new CollectionPlan(query, group.Key, visible));
         }
 
@@ -296,8 +298,11 @@ internal sealed class RtInterfaceQueryExecutor(
 
         stages.Add(PipelineStageDefinitionBuilder.Sort(sort));
         stages.Add(LimitStage(fetchLimit));
+        AddAttributeProjectionStage(query, stages);
 
-        var rows = ToRows(await AggregateAsync(query, handle, stages).ConfigureAwait(false), query.SortKeys);
+        var projected = query.AttributeExclusion != null;
+        var rows = ToRows(await AggregateAsync(query, handle, stages, "page").ConfigureAwait(false), query.SortKeys,
+            projected);
         if (rows.Count == fetchLimit && query.SortKeys.Count > 0 && KeysEqual(rows[windowEnd - 1], rows[windowEnd]))
         {
             var tiedKeys = rows[windowEnd].Keys;
@@ -319,7 +324,9 @@ internal sealed class RtInterfaceQueryExecutor(
                 PipelineStageDefinitionBuilder.Sort(Builders<RtEntity>.Sort.Ascending(Constants.IdField)),
                 LimitStage(windowEnd)
             };
-            var tied = ToRows(await AggregateAsync(query, handle, tieStages).ConfigureAwait(false), query.SortKeys);
+            AddAttributeProjectionStage(query, tieStages);
+            var tied = ToRows(await AggregateAsync(query, handle, tieStages, "tie").ConfigureAwait(false), query.SortKeys,
+                projected);
             // An equality filter on a multi-valued path matches every document whose array CONTAINS the value, also
             // those whose sort key (the smallest / largest element) is another one and that are already in the page:
             // only rows whose key really is the tie key replace the tied rows.
@@ -335,14 +342,42 @@ internal sealed class RtInterfaceQueryExecutor(
         return rows.Count > windowEnd ? rows.GetRange(0, windowEnd) : rows;
     }
 
+    /// <summary>
+    ///     Appends the <c>$project</c> of the caller's attribute selection (AB#8902) after the closing
+    ///     <c>$limit</c>, if there is one: it changes neither which rows are fetched nor their order, and the sort
+    ///     keys the merge reads are attributes the projection keeps.
+    /// </summary>
+    private static void AddAttributeProjectionStage(SingleOriginRtQuery<RtEntity> query,
+        List<IPipelineStageDefinition> stages)
+    {
+        var stage = AttributeProjection.CreateStage(query.AttributeExclusion);
+        if (stage != null)
+        {
+            stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, BsonDocument>(stage));
+        }
+    }
+
+    /// <summary>
+    ///     Test hook: receives the rendered stages of every collection fetch (<c>page</c>, and <c>tie</c> for the
+    ///     tie completion) once per run.
+    /// </summary>
+    internal Action<string, IReadOnlyList<BsonDocument>>? PipelineObserver { get; set; }
+
     /// <summary>The closing $limit, declared with the raw document as output: the pipeline hands the documents on unmapped.</summary>
     private static IPipelineStageDefinition LimitStage(int limit) =>
         new BsonDocumentPipelineStageDefinition<RtEntity, BsonDocument>(new BsonDocument("$limit", limit));
 
     private Task<List<BsonDocument>> AggregateAsync(SingleOriginRtQuery<RtEntity> query,
-        IClientSessionHandle? handle, List<IPipelineStageDefinition> stages)
+        IClientSessionHandle? handle, List<IPipelineStageDefinition> stages, string purpose)
     {
         var pipeline = PipelineDefinition<RtEntity, BsonDocument>.Create(stages);
+        if (PipelineObserver != null)
+        {
+            var renderArgs = new RenderArgs<RtEntity>(BsonSerializer.SerializerRegistry.GetSerializer<RtEntity>(),
+                BsonSerializer.SerializerRegistry);
+            PipelineObserver(purpose, pipeline.Render(renderArgs).Documents.ToList());
+        }
+
         var collection = query.GetMongoCollection();
         return RunLimitedAsync("page", async maxTime =>
         {
@@ -365,7 +400,7 @@ internal sealed class RtInterfaceQueryExecutor(
         TimeLimiter == null ? run(null) : TimeLimiter.RunAsync(operation, run);
 
     private static List<InterfaceRow> ToRows(List<BsonDocument> documents,
-        IReadOnlyList<(string Path, bool Descending)> sortKeys)
+        IReadOnlyList<(string Path, bool Descending)> sortKeys, bool projected)
     {
         var rows = new List<InterfaceRow>(documents.Count);
         foreach (var document in documents)
@@ -376,7 +411,7 @@ internal sealed class RtInterfaceQueryExecutor(
                 keys[i] = ExtractKey(document, sortKeys[i].Path, sortKeys[i].Descending);
             }
 
-            rows.Add(new InterfaceRow(document, keys, document[Constants.IdField]));
+            rows.Add(new InterfaceRow(document, keys, document[Constants.IdField], projected));
         }
 
         return rows;
@@ -434,7 +469,13 @@ internal sealed class RtInterfaceQueryExecutor(
 
     private List<RtEntity> Materialize(List<InterfaceRow> window)
     {
-        var entities = window.Select(r => BsonSerializer.Deserialize<RtEntity>(r.Document)).ToList();
+        var entities = window.Select(r =>
+        {
+            var entity = BsonSerializer.Deserialize<RtEntity>(r.Document);
+            // AB#8902: a row of a collection read with an attribute selection refuses a replace or insert.
+            entity.IsAttributeProjection = r.Projected;
+            return entity;
+        }).ToList();
         // AB#5533: legacy strings in Secret slots are handed out as RtSecretValue.LegacyPlaintext, as in every
         // other query.
         new SecretAttributeReadNormalizer(ckCacheService, tenantId).Normalize(entities);
@@ -557,7 +598,7 @@ internal sealed class RtInterfaceQueryExecutor(
         string CollectionRoot,
         IReadOnlyList<RtCkId<CkTypeId>> CkTypeIds);
 
-    private sealed record InterfaceRow(BsonDocument Document, BsonValue[] Keys, BsonValue Id);
+    private sealed record InterfaceRow(BsonDocument Document, BsonValue[] Keys, BsonValue Id, bool Projected);
 
     private sealed class RowComparer(IReadOnlyList<(string Path, bool Descending)> sortKeys)
         : IComparer<InterfaceRow>
