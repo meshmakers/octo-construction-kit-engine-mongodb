@@ -13,7 +13,9 @@
   The direct association targets (sorted, standard and reversed path of dense origins), the indirect targets and the
   interface query (over the attributes of every implementer) project the selection too, again after every `$match`,
   `$sort` and `$limit`; their count-only forms are unchanged. Projected entities are read models: saved as an update
-  they keep the unselected attributes; a replace writes the entity as given and needs a full read.
+  they keep the unselected attributes. Every query that applied an exclusion marks its entities, and the engine
+  refuses a replace or insert of a marked entity with a `RuntimeRepositoryException` before anything is written
+  (fail closed); a replace needs an entity read without a selection.
 
 - AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
   that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above

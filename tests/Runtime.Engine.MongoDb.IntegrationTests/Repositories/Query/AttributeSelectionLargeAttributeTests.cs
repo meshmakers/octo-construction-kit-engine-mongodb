@@ -241,6 +241,76 @@ public class AttributeSelectionLargeAttributeTests(ImportTestCkModelFixture fixt
         Assert.Equal(LargeValue(0), stored.Attributes["ISOCode"]);
     }
 
+    [Theory]
+    [InlineData("byId")]
+    [InlineData("byIdWithExpectedVersion")]
+    [InlineData("byFilter")]
+    public async Task ReplaceAfterProjectedRead_IsRefused_AndWritesNothing(string replace)
+    {
+        // AC6 (fail closed): a replace writes the whole entity, so a projected entity would drop ISOCode. Every
+        // replace of the engine is refused before anything is written.
+        var (repository, _, countryRtIds) = await SeedAsync();
+        var rtId = countryRtIds[0];
+        var projected = await ReadOneAsync(repository, rtId, select: true);
+        Assert.False(projected.Attributes.ContainsKey("ISOCode"));
+        projected.SetAttributeValue("Name", AttributeValueTypesDto.String, "renamed");
+
+        using (var writeSession = await repository.GetSessionAsync())
+        {
+            await Assert.ThrowsAsync<RuntimeRepositoryException>(() => ReplaceAsync(repository, writeSession,
+                replace, rtId, projected));
+        }
+
+        var stored = await ReadOneAsync(repository, rtId, select: false);
+        Assert.Equal("Country-00", stored.Attributes["Name"]);
+        Assert.Equal(LargeValue(0), stored.Attributes["ISOCode"]);
+        Assert.Equal(projected.RtVersion, stored.RtVersion);
+    }
+
+    [Theory]
+    [InlineData("byId")]
+    [InlineData("byIdWithExpectedVersion")]
+    [InlineData("byFilter")]
+    public async Task ReplaceAfterUnprojectedRead_Writes(string replace)
+    {
+        // The guard refuses only projected entities: an entity read without a selection is replaced as before.
+        var (repository, _, countryRtIds) = await SeedAsync();
+        var rtId = countryRtIds[0];
+        var full = await ReadOneAsync(repository, rtId, select: false);
+        full.SetAttributeValue("Name", AttributeValueTypesDto.String, "renamed");
+
+        using (var writeSession = await repository.GetSessionAsync())
+        {
+            await ReplaceAsync(repository, writeSession, replace, rtId, full);
+        }
+
+        var stored = await ReadOneAsync(repository, rtId, select: false);
+        Assert.Equal("renamed", stored.Attributes["Name"]);
+        Assert.Equal(LargeValue(0), stored.Attributes["ISOCode"]);
+    }
+
+    private static async Task<RtEntity> ReadOneAsync(ITenantRepository repository, OctoObjectId rtId, bool select)
+    {
+        using var session = await repository.GetSessionAsync();
+        return Assert.Single((await repository.GetRtEntitiesByIdAsync(session, TestCkIds.RtCkCountryTypeId, [rtId],
+            Options(select))).Items);
+    }
+
+    private static Task ReplaceAsync(ITenantRepository repository, IOctoSession session, string replace,
+        OctoObjectId rtId, RtEntity entity)
+    {
+        return replace switch
+        {
+            "byId" => repository.ReplaceOneRtEntityByIdAsync(session, TestCkIds.RtCkCountryTypeId, rtId, entity),
+            "byIdWithExpectedVersion" => repository.ReplaceOneRtEntityByIdAsync(session, TestCkIds.RtCkCountryTypeId,
+                rtId, entity, entity.RtVersion),
+            // Seeded names are unique: the filter matches exactly the stored country.
+            "byFilter" => repository.ReplaceOneRtEntityAsync(session,
+                FieldFilterCriteria.Create().FieldEquals("Name", "Country-00"), entity),
+            _ => throw new ArgumentOutOfRangeException(nameof(replace), replace, null)
+        };
+    }
+
     [Fact]
     public async Task SelectedSecret_KeepsItsState_AndAnUnselectedSecretIsNotRead()
     {
@@ -306,7 +376,19 @@ public class AttributeSelectionLargeAttributeTests(ImportTestCkModelFixture fixt
             Assert.Equal(full[i].RtDisplayName, projected[i].RtDisplayName);
             Assert.Equal(full[i].RtVersion, projected[i].RtVersion);
             Assert.Equal(full[i].RtCreatedBy, projected[i].RtCreatedBy);
+            AssertOnlyTheProjectionRefusesAFullWrite(full[i], projected[i]);
         }
+    }
+
+    /// <summary>
+    ///     AC6 (fail closed) on every read path: the projected entity is marked and its replace is refused where the
+    ///     write is created; the same entity read without a selection is not.
+    /// </summary>
+    internal static void AssertOnlyTheProjectionRefusesAFullWrite(RtEntity full, RtEntity projected)
+    {
+        Assert.Throws<RuntimeRepositoryException>(() =>
+            EntityUpdateInfo<RtEntity>.CreateReplace(projected.ToRtEntityId(), projected));
+        Assert.Same(full, EntityUpdateInfo<RtEntity>.CreateReplace(full.ToRtEntityId(), full).RtEntity);
     }
 
     /// <summary>Every pipeline that returns entities ends with an exclusion of the large attribute, never of Name.</summary>

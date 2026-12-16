@@ -300,7 +300,9 @@ internal sealed class RtInterfaceQueryExecutor(
         stages.Add(LimitStage(fetchLimit));
         AddAttributeProjectionStage(query, stages);
 
-        var rows = ToRows(await AggregateAsync(query, handle, stages, "page").ConfigureAwait(false), query.SortKeys);
+        var projected = query.AttributeExclusion != null;
+        var rows = ToRows(await AggregateAsync(query, handle, stages, "page").ConfigureAwait(false), query.SortKeys,
+            projected);
         if (rows.Count == fetchLimit && query.SortKeys.Count > 0 && KeysEqual(rows[windowEnd - 1], rows[windowEnd]))
         {
             var tiedKeys = rows[windowEnd].Keys;
@@ -323,7 +325,8 @@ internal sealed class RtInterfaceQueryExecutor(
                 LimitStage(windowEnd)
             };
             AddAttributeProjectionStage(query, tieStages);
-            var tied = ToRows(await AggregateAsync(query, handle, tieStages, "tie").ConfigureAwait(false), query.SortKeys);
+            var tied = ToRows(await AggregateAsync(query, handle, tieStages, "tie").ConfigureAwait(false), query.SortKeys,
+                projected);
             // An equality filter on a multi-valued path matches every document whose array CONTAINS the value, also
             // those whose sort key (the smallest / largest element) is another one and that are already in the page:
             // only rows whose key really is the tie key replace the tied rows.
@@ -397,7 +400,7 @@ internal sealed class RtInterfaceQueryExecutor(
         TimeLimiter == null ? run(null) : TimeLimiter.RunAsync(operation, run);
 
     private static List<InterfaceRow> ToRows(List<BsonDocument> documents,
-        IReadOnlyList<(string Path, bool Descending)> sortKeys)
+        IReadOnlyList<(string Path, bool Descending)> sortKeys, bool projected)
     {
         var rows = new List<InterfaceRow>(documents.Count);
         foreach (var document in documents)
@@ -408,7 +411,7 @@ internal sealed class RtInterfaceQueryExecutor(
                 keys[i] = ExtractKey(document, sortKeys[i].Path, sortKeys[i].Descending);
             }
 
-            rows.Add(new InterfaceRow(document, keys, document[Constants.IdField]));
+            rows.Add(new InterfaceRow(document, keys, document[Constants.IdField], projected));
         }
 
         return rows;
@@ -466,7 +469,13 @@ internal sealed class RtInterfaceQueryExecutor(
 
     private List<RtEntity> Materialize(List<InterfaceRow> window)
     {
-        var entities = window.Select(r => BsonSerializer.Deserialize<RtEntity>(r.Document)).ToList();
+        var entities = window.Select(r =>
+        {
+            var entity = BsonSerializer.Deserialize<RtEntity>(r.Document);
+            // AB#8902: a row of a collection read with an attribute selection refuses a replace or insert.
+            entity.IsAttributeProjection = r.Projected;
+            return entity;
+        }).ToList();
         // AB#5533: legacy strings in Secret slots are handed out as RtSecretValue.LegacyPlaintext, as in every
         // other query.
         new SecretAttributeReadNormalizer(ckCacheService, tenantId).Normalize(entities);
@@ -589,7 +598,7 @@ internal sealed class RtInterfaceQueryExecutor(
         string CollectionRoot,
         IReadOnlyList<RtCkId<CkTypeId>> CkTypeIds);
 
-    private sealed record InterfaceRow(BsonDocument Document, BsonValue[] Keys, BsonValue Id);
+    private sealed record InterfaceRow(BsonDocument Document, BsonValue[] Keys, BsonValue Id, bool Projected);
 
     private sealed class RowComparer(IReadOnlyList<(string Path, bool Descending)> sortKeys)
         : IComparer<InterfaceRow>

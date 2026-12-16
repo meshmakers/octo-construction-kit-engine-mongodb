@@ -3,6 +3,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 using MongoDB.Bson;
 
@@ -125,6 +126,26 @@ internal static class AttributeProjection
     /// </summary>
     internal static BsonDocument? CreateStage(BsonDocument? projection) =>
         projection == null ? null : new BsonDocument("$project", projection.DeepClone());
+
+    /// <summary>
+    ///     Marks the entities read with <paramref name="projection" /> as attribute projections
+    ///     (<see cref="RtEntity.IsAttributeProjection" />), so that the engine refuses a replace or insert of them
+    ///     before anything is written: they hold only part of their attributes. Without a projection nothing is left
+    ///     out and nothing is marked.
+    /// </summary>
+    internal static void MarkProjected<TEntity>(BsonDocument? projection, IEnumerable<TEntity> entities)
+        where TEntity : RtEntity
+    {
+        if (projection == null)
+        {
+            return;
+        }
+
+        foreach (var entity in entities)
+        {
+            entity.IsAttributeProjection = true;
+        }
+    }
 
     /// <summary>
     ///     Every attribute path the options name: the selection and the paths the query needs itself.

@@ -60,6 +60,9 @@ public class InterfaceQueryAttributeSelectionTests(InterfaceQueryFixture fixture
             Assert.False(projected.Items[i].Attributes.ContainsKey("Tags"));
             Assert.Equal(full.Items[i].CkTypeId, projected.Items[i].CkTypeId);
             Assert.Equal(full.Items[i].RtVersion, projected.Items[i].RtVersion);
+            // Every implementer has an unselected attribute (Tags): each projected row refuses a replace.
+            AttributeSelectionLargeAttributeTests.AssertOnlyTheProjectionRefusesAFullWrite(full.Items[i],
+                projected.Items[i]);
         }
 
         // AC7: the same fetches with the same stages; with a selection each one ends with exactly one more stage,

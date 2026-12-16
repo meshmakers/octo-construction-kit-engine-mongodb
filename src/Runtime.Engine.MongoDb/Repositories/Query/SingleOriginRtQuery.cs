@@ -975,6 +975,8 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         // per-type Secret shape is then computed once instead of once per origin.
         _secretAttributeReadNormalizer ??= new SecretAttributeReadNormalizer(_ckCacheService, _tenantId);
         _secretAttributeReadNormalizer.Normalize(resultList);
+        // AB#8902: entities read with an attribute selection refuse a replace or insert.
+        AttributeProjection.MarkProjected(AttributeExclusion, resultList);
     }
 
     protected override (AggregationResult?, IEnumerable<FieldAggregationResult>?) CalculateAggregations(
