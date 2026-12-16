@@ -17,6 +17,7 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
 {
     private readonly List<string> _tenantIds = [];
     private readonly List<string> _archivePaths = [];
+    private MongoClient? _adminClient;
 
     internal ISystemContext SystemContext => fixture.GetSystemContext();
 
@@ -62,8 +63,15 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
         return archivePath;
     }
 
-    internal IMongoDatabase Database(string databaseName)
+    internal IMongoDatabase Database(string databaseName) => AdminClient().GetDatabase(databaseName);
+
+    private MongoClient AdminClient()
     {
+        if (_adminClient != null)
+        {
+            return _adminClient;
+        }
+
         var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
         var urlBuilder = new MongoUrlBuilder
         {
@@ -74,8 +82,8 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
             DatabaseName = config.AuthenticationDatabaseName,
             DirectConnection = config.UseDirectConnection
         };
-
-        return new MongoClient(urlBuilder.ToMongoUrl()).GetDatabase(databaseName);
+        _adminClient = new MongoClient(urlBuilder.ToMongoUrl());
+        return _adminClient;
     }
 
     internal async Task<long> CountAsync(string databaseName, string collectionName,
@@ -112,6 +120,8 @@ internal sealed class RestoreScenario(SystemFixture fixture) : IAsyncDisposable
         {
             File.Delete(archivePath);
         }
+
+        _adminClient?.Dispose();
     }
 
     private async Task DropTenantQuietlyAsync(string tenantId)

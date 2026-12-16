@@ -102,6 +102,53 @@ public class RestoreClientMirrorRowTests(SystemFixture systemFixture)
             await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, pascalKeyRowId));
     }
 
+    private static BsonDocument MirrorRowWithChildKey(ObjectId rowId, string childKey, BsonValue childTenantValue) =>
+        new()
+        {
+            { "_id", rowId },
+            { "ckTypeId", "System.Identity/ClientMirror" },
+            { "attributes", new BsonDocument { { "parentClientId", "svc" }, { childKey, childTenantValue } } }
+        };
+
+    private static BsonDocument Wrapped(string value) => new() { { "_v", value } };
+
+    [Fact]
+    public async Task Restore_RemovesEveryMirrorRowWhoseChildTenantIsWrapped_AlsoOneNamingARegisteredChild()
+    {
+        await using var scenario = new RestoreScenario(systemFixture);
+        var tenantId = RestoreScenario.NewTenantId("rsmirw_");
+        var databaseName = await scenario.CreateTenantAsync(tenantId);
+        var childTenantId = RestoreScenario.NewTenantId("rsmirwc_");
+        await scenario.CreateChildTenantAsync(tenantId, childTenantId);
+        var unrelatedTenantId = RestoreScenario.NewTenantId("rsmirwu_");
+        await scenario.CreateTenantAsync(unrelatedTenantId);
+        var wrappedCamelForeignRowId = ObjectId.GenerateNewId();
+        var wrappedPascalForeignRowId = ObjectId.GenerateNewId();
+        var wrappedRegisteredChildRowId = ObjectId.GenerateNewId();
+        var plainRegisteredChildRowId = ObjectId.GenerateNewId();
+        await scenario.Database(databaseName).GetCollection<BsonDocument>(ClientMirrorCollection).InsertManyAsync(
+        [
+            MirrorRowWithChildKey(wrappedCamelForeignRowId, "childTenantId", Wrapped(unrelatedTenantId)),
+            MirrorRowWithChildKey(wrappedPascalForeignRowId, "ChildTenantId", Wrapped(unrelatedTenantId)),
+            MirrorRowWithChildKey(wrappedRegisteredChildRowId, "childTenantId", Wrapped(childTenantId)),
+            MirrorRowWithChildKey(plainRegisteredChildRowId, "childTenantId", childTenantId)
+        ], cancellationToken: TestContext.Current.CancellationToken);
+        var archive = await scenario.DumpWholeDatabaseAsync(databaseName);
+
+        var result = await scenario.SystemContext.RestoreTenantAsync(tenantId, databaseName, archive);
+
+        Assert.True(result.Success, $"The restore should succeed. Error: {result.Error}");
+        var restoredDatabaseName = await scenario.DatabaseNameOfAsync(tenantId);
+        Assert.Equal(0,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, wrappedCamelForeignRowId));
+        Assert.Equal(0,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, wrappedPascalForeignRowId));
+        Assert.Equal(0,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, wrappedRegisteredChildRowId));
+        Assert.Equal(1,
+            await scenario.CountByIdAsync(restoredDatabaseName, ClientMirrorCollection, plainRegisteredChildRowId));
+    }
+
     [Fact]
     public async Task Restore_KeepIdentityIntoNewTenant_RemovesEveryMirrorRow()
     {

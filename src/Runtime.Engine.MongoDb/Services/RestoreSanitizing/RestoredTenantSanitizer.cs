@@ -229,12 +229,12 @@ internal class RestoredTenantSanitizer(
 
     /// <summary>The attribute serializer unwraps <c>{ "_v": … }</c> on read, so a name in any other shape could hide a shadow principal.</summary>
     private static FilterDefinition<BsonDocument> NotAPlainStringFilter(string path) =>
-        Builders<BsonDocument>.Filter.And(
-            Builders<BsonDocument>.Filter.Exists(path),
-            Builders<BsonDocument>.Filter.Ne(path, BsonNull.Value),
-            Builders<BsonDocument>.Filter.Or(
-                Builders<BsonDocument>.Filter.Not(Builders<BsonDocument>.Filter.Type(path, BsonType.String)),
-                Builders<BsonDocument>.Filter.Type(path, BsonType.Array)));
+        Builders<BsonDocument>.Filter.Or(
+            Builders<BsonDocument>.Filter.Type(path, BsonType.Array),
+            Builders<BsonDocument>.Filter.And(
+                Builders<BsonDocument>.Filter.Exists(path),
+                Builders<BsonDocument>.Filter.Not(Builders<BsonDocument>.Filter.Type(path, BsonType.Null)),
+                Builders<BsonDocument>.Filter.Not(Builders<BsonDocument>.Filter.Type(path, BsonType.String))));
 
     private static FilterDefinition<BsonDocument> MirrorCopyFilter() =>
         Builders<BsonDocument>.Filter.Or(AttributePaths("provisionedByParentTenantId").Select(path =>

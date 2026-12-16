@@ -44,6 +44,11 @@ internal sealed class PlantedTenantData
     internal ObjectId WrappedShadowUserId { get; } = ObjectId.GenerateNewId();
     internal ObjectId WrappedShadowClientId { get; } = ObjectId.GenerateNewId();
     internal ObjectId WrappedKeyMirrorClientId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId ShadowOnlyInNormalizedNameUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId ShadowOnlyInPascalNormalizedNameUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId OnlyUserNameWrappedUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId OnlyNormalizedNameWrappedUserId { get; } = ObjectId.GenerateNewId();
+    internal ObjectId NullAndWrappedNameArrayUserId { get; } = ObjectId.GenerateNewId();
     internal ObjectId DataProtectionKeyId { get; } = ObjectId.GenerateNewId();
     internal ObjectId VerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
     internal ObjectId OrphanVerifiedIdentifierId { get; } = ObjectId.GenerateNewId();
@@ -66,7 +71,18 @@ internal sealed class PlantedTenantData
             Entity(PascalKeyShadowUserId, "System.Identity/User", ("UserName", "xt_parenttenant_other"),
                 ("normalizedUserName", "ALICE")),
             Entity(WrappedShadowUserId, "System.Identity/User", ("userName", Wrapped("xt_parenttenant_hidden")),
-                ("normalizedUserName", Wrapped("XT_PARENTTENANT_HIDDEN"))));
+                ("normalizedUserName", Wrapped("XT_PARENTTENANT_HIDDEN"))),
+            Entity(ShadowOnlyInNormalizedNameUserId, "System.Identity/User", ("userName", "bob"),
+                ("normalizedUserName", "XT_PARENTTENANT_BOB")),
+            Entity(ShadowOnlyInPascalNormalizedNameUserId, "System.Identity/User", ("userName", "carol"),
+                ("NormalizedUserName", "XT_PARENTTENANT_CAROL")),
+            Entity(OnlyUserNameWrappedUserId, "System.Identity/User", ("userName", Wrapped("xt_parenttenant_dave")),
+                ("normalizedUserName", "DAVE")),
+            Entity(OnlyNormalizedNameWrappedUserId, "System.Identity/User", ("userName", "erin"),
+                ("normalizedUserName", Wrapped("XT_PARENTTENANT_ERIN"))),
+            Entity(NullAndWrappedNameArrayUserId, "System.Identity/User",
+                ("userName", new BsonArray { BsonNull.Value, Wrapped("xt_parenttenant_victim") }),
+                ("normalizedUserName", "FRANK")));
         await Insert(database, RoleCollection, Entity(RoleId, "System.Identity/Role", ("name", "Admins")));
         await Insert(database, ClientCollection,
             Entity(OwnClientId, "System.Identity/Client", ("clientId", "tenant-app")),
@@ -86,7 +102,12 @@ internal sealed class PlantedTenantData
             RoleAssignment(MirrorClientId, "System.Identity/Client"),
             RoleAssignment(PascalKeyShadowUserId, "System.Identity/User"),
             RoleAssignment(WrappedShadowUserId, "System.Identity/User"),
-            RoleAssignment(WrappedShadowClientId, "System.Identity/Client"));
+            RoleAssignment(WrappedShadowClientId, "System.Identity/Client"),
+            RoleAssignment(ShadowOnlyInNormalizedNameUserId, "System.Identity/User"),
+            RoleAssignment(ShadowOnlyInPascalNormalizedNameUserId, "System.Identity/User"),
+            RoleAssignment(OnlyUserNameWrappedUserId, "System.Identity/User"),
+            RoleAssignment(OnlyNormalizedNameWrappedUserId, "System.Identity/User"),
+            RoleAssignment(NullAndWrappedNameArrayUserId, "System.Identity/User"));
         foreach (var sessionCollection in SessionCollections)
         {
             await Insert(database, sessionCollection,

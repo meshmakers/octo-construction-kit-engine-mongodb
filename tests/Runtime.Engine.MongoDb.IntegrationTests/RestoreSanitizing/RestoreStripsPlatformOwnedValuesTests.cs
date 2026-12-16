@@ -53,6 +53,11 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
     [InlineData("ShadowUserWithWrappedName")]
     [InlineData("ShadowClientWithWrappedClientId")]
     [InlineData("ClientMirrorCopyWithWrappedParentKey")]
+    [InlineData("ShadowUserOnlyInNormalizedName")]
+    [InlineData("ShadowUserOnlyInPascalCaseNormalizedNameKey")]
+    [InlineData("ShadowUserWithOnlyUserNameWrapped")]
+    [InlineData("ShadowUserWithOnlyNormalizedNameWrapped")]
+    [InlineData("ShadowUserWithNullAndWrappedNameInAnArray")]
     public async Task Restore_RemovesPrincipalOnlyThePlatformCreatesWithItsAssociations(string plantedPrincipal)
     {
         await using var scenario = new RestoreScenario(systemFixture);
@@ -75,6 +80,16 @@ public class RestoreStripsPlatformOwnedValuesTests(SystemFixture systemFixture)
                 (PlantedTenantData.ClientCollection, restored.Planted.WrappedShadowClientId),
             "ClientMirrorCopyWithWrappedParentKey" =>
                 (PlantedTenantData.ClientCollection, restored.Planted.WrappedKeyMirrorClientId),
+            "ShadowUserOnlyInNormalizedName" =>
+                (PlantedTenantData.UserCollection, restored.Planted.ShadowOnlyInNormalizedNameUserId),
+            "ShadowUserOnlyInPascalCaseNormalizedNameKey" =>
+                (PlantedTenantData.UserCollection, restored.Planted.ShadowOnlyInPascalNormalizedNameUserId),
+            "ShadowUserWithOnlyUserNameWrapped" =>
+                (PlantedTenantData.UserCollection, restored.Planted.OnlyUserNameWrappedUserId),
+            "ShadowUserWithOnlyNormalizedNameWrapped" =>
+                (PlantedTenantData.UserCollection, restored.Planted.OnlyNormalizedNameWrappedUserId),
+            "ShadowUserWithNullAndWrappedNameInAnArray" =>
+                (PlantedTenantData.UserCollection, restored.Planted.NullAndWrappedNameArrayUserId),
             _ => throw new ArgumentOutOfRangeException(nameof(plantedPrincipal), plantedPrincipal, null)
         };
         Assert.Equal(0, await scenario.CountByIdAsync(restored.DatabaseName, collectionName, principalId));
