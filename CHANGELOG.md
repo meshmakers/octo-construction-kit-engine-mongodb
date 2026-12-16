@@ -20,11 +20,11 @@
   sync origin not kept from the own archive. An archive whose ownership marker does not name the restoring tenant of
   this installation is foreign: its `System.Identity` data is dropped unless the new optional `keepIdentity` is set
   (`ITenantBackupService`/`ISystemContext.RestoreTenantAsync`; clones use it, so a clone and any archive dumped from it
-  carry no sync origins, `System.Ai` credentials, client mirror rows, data protection keys or verified external
-  identifiers). New `CommandResult.IdentityHandling`. Known limitations, fixed in the follow-up change: `System.Ai`
+  carry no sync origins, `AiTokenLease`, `AiCredentialBinding` or `AiCredentialTicket` entities, client mirror rows,
+  data protection keys or verified external identifiers). New `CommandResult.IdentityHandling`. Known limitations, fixed in the follow-up change: `System.Ai`
   credentials are removed by the types `AiTokenLease`, `AiCredentialBinding` and `AiCredentialTicket` themselves, not
-  by a type a tenant model derives from them; the sealed caller and caller access token of a pipeline execution and the
-  AutoIncrement counters are taken over as-is. Also the restore side of AB#10773. No CK model change.
+  by a type a tenant model derives from them; the sealed caller and caller access token of a pipeline execution, the
+  MCP server address of an AI configuration (`McpServerUrl`) and the AutoIncrement counters are taken over as-is. Also the restore side of AB#10773. No CK model change.
 
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2

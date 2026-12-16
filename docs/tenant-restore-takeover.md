@@ -78,8 +78,10 @@ The result carries the handling in `CommandResult.IdentityHandling` and a senten
 References from data to identities of a dropped archive (`createdBy`, recipients) stay as they are and point nowhere.
 `CloneTenantToTempAsync` dumps a live tenant of this installation and restores it under another id with `keepIdentity`,
 so the clone keeps the source's users, roles and clients (`TakenOverByKeepIdentity`). The clone, and any archive
-dumped from it, carries no sync origins, `System.Ai` credentials, client mirror rows, data protection keys or verified
-external identifiers: they are stripped like every other value under "Never taken over".
+dumped from it, carries no sync origins, `AiTokenLease`, `AiCredentialBinding` or `AiCredentialTicket` entities,
+client mirror rows, data protection keys or verified external identifiers: they are stripped like every other value
+under "Never taken over" (entities of a type derived from the AI credential types are the known limitation named
+there).
 
 The recorded source is part of the archive and can be edited. Claiming to be the tenant's own archive, or restoring
 with `keepIdentity`, brings identity data an administrator of the tenant could also create through the API (users,
@@ -102,6 +104,7 @@ Every value a restored tenant database carries that the platform reads without r
 | Parent of an `OctoTenantIdentityProvider` | Taken over with the identity data; identity re-checks it against the platform registry at sign-in. | octo-identity-services `CrossTenantAuthenticationService` |
 | Blueprint installations and blueprint backups | Owned by the tenant: taken over as-is. The restore brings back the installed state; the controller checks the deployments again. | `RestoreKeepsTenantOwnedValuesTests` |
 | `System.Ai` agent configurations, tool policies, quota limits, knowledge sources, prompt templates, history (jobs, sessions, session events, usage records, audit events) and knowledge pages | Owned by the tenant: taken over as-is. | `RestoreStripsAiCredentialsTests` |
+| MCP server address of an AI configuration (`System.Communication/AiConfiguration`, `attributes.mcpServerUrl`) | Not yet enforced: taken over as-is, so an archive can name the address that tool calls send a service-account token and the user's delegated token to. Cleared on every restore in the follow-up change (branch `arek/AB#9381_restore-counters`). | follow-up of AB#9381 |
 | Sealed caller and caller access token of a pipeline execution (`attributes.sealedCaller`, `attributes.callerAccessToken`) | Not yet enforced: taken over as-is. Decided 2026-12-15: removed on every restore, with the stored key matched after the same normalization the read side applies (`ToPascalCase` of the first character, so a key such as `ſealedCaller` cannot pass); delivered in the follow-up change (branch `arek/AB#9381_restore-counters`). | follow-up of AB#9381 |
 | AutoIncrement counters | Decided 2026-12-15: recomputed on every restore (own archive, foreign archive, `keepIdentity`) from the highest number in use, so an archive cannot set a counter behind numbers that already exist. Delivered in the follow-up change (branch `arek/AB#9381_restore-counters`); until it is merged they are taken over as-is. | follow-up of AB#9381 |
 
