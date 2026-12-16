@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AB#9629 New: optional `OctoSystemConfiguration.HeartbeatIntervalMs` (environment variable
+  `OCTO_System__HeartbeatIntervalMs`, 500..3,600,000 ms) sets the heartbeat interval of the MongoDB driver for both
+  repository clients (admin and user). Absent (the default), the driver's own default (10 s) applies, so production
+  behaviour is unchanged. Test hosts set 500 ms: the driver arms the next heartbeat delay as a timer that is not
+  cancelled when the client is disposed, and that timer keeps the execution context it was created in - and with it a
+  disposed test host - alive until it fires (up to 10 s). Covered by `MongoRepositoryClientHeartbeatIntervalTests`.
+
 - AB#10878 Fix: a CK cache load that meets an import or in-place upgrade of a CK model (its row replaced by an
   `Importing` row, not yet flipped to `Available`) no longer publishes a cache without that model. Before, a model no
   other Available model depends on (a leaf such as `System.Identity`) was silently left out, and every lookup of its
