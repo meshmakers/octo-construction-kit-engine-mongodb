@@ -83,14 +83,14 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
     }
 
     private static async Task<IResultSet<RtContinent>> ReadAllAsync(ITenantRepository tenantRepository,
-        RtSecurityContext? securityContext)
+        RtSecurityContext? securityContext, RtEntityQueryOptions? queryOptions = null)
     {
         using var session = securityContext == null
             ? await tenantRepository.GetSessionAsync()
             : await tenantRepository.GetSessionAsync(securityContext);
         session.StartTransaction();
         var result = await tenantRepository.GetRtEntitiesByTypeAsync<RtContinent>(session,
-            RtEntityQueryOptions.Create());
+            queryOptions ?? RtEntityQueryOptions.Create());
         await session.CommitTransactionAsync();
         return result;
     }
@@ -114,6 +114,43 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
 
             var systemResult = await ReadAllAsync(repository, null);
             Assert.Equal(3, systemResult.Items.Count());
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    [Fact]
+    public async Task Read_WithAttributeSelection_ClassifiesPerCallerAsWithout()
+    {
+        // AB#8902 AC5: the attribute selection narrows only the attributes; the data-permission $match is unchanged,
+        // so every caller sees the same entities with the same permission fields as without a selection.
+        var (repository, _, _, _) = await SeedAsync();
+        fixture.Resolver.Table = BuildTable();
+        try
+        {
+            foreach (var caller in new[] { Management, Employee1, Employee2, Outsider })
+            {
+                var full = await ReadAllAsync(repository, caller);
+                var projected = await ReadAllAsync(repository, caller, RtEntityQueryOptions.Create().SelectAttributes());
+
+                Assert.Equal(full.TotalCount, projected.TotalCount);
+                Assert.Equal(full.Items.Select(e => e.RtId).Order(), projected.Items.Select(e => e.RtId).Order());
+                foreach (var entity in projected.Items)
+                {
+                    var counterpart = full.Items.Single(e => e.RtId == entity.RtId);
+                    Assert.Equal(counterpart.RtCreatedBy, entity.RtCreatedBy);
+                    Assert.Equal(counterpart.RtDisplayName, entity.RtDisplayName);
+                    Assert.Contains("Name", counterpart.Attributes.Keys);
+                    Assert.DoesNotContain("Name", entity.Attributes.Keys);
+                }
+            }
+
+            Assert.Equal(2, (await ReadAllAsync(repository, Employee1, RtEntityQueryOptions.Create().SelectAttributes()))
+                .Items.Count());
+            Assert.Empty((await ReadAllAsync(repository, Outsider, RtEntityQueryOptions.Create().SelectAttributes()))
+                .Items);
         }
         finally
         {

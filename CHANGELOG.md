@@ -10,6 +10,10 @@
   kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a
   data-permission field or `_associations`; an attribute stored outside the CK model is still read. Without a selection
   nothing changes. Navigation targets embedded by a graph query are not narrowed. No CK model change.
+  The direct association targets (sorted, standard and reversed path of dense origins), the indirect targets and the
+  interface query (over the attributes of every implementer) project the selection too, again after every `$match`,
+  `$sort` and `$limit`; their count-only forms are unchanged. Projected entities are read models: saved as an update
+  they keep the unselected attributes; a replace writes the entity as given and needs a full read.
 
 - AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
   that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above

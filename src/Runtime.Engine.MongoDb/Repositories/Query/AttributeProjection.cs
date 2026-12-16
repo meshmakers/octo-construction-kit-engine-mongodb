@@ -102,6 +102,25 @@ internal static class AttributeProjection
     }
 
     /// <summary>
+    ///     The exclusion document for entities of <paramref name="declaredCkTypeGraphs" /> and their derived types -
+    ///     the target types of an association navigation.
+    /// </summary>
+    internal static BsonDocument? Create(RtEntityQueryOptions queryOptions, ICkCacheService ckCacheService,
+        string tenantId, IEnumerable<CkTypeGraph> declaredCkTypeGraphs)
+    {
+        if (queryOptions.SelectedAttributes == null)
+        {
+            return null;
+        }
+
+        var ckTypeGraphs = declaredCkTypeGraphs
+            .SelectMany(ckTypeGraph => ckTypeGraph.GetAllDerivedTypes(true))
+            .Distinct()
+            .Select(ckTypeId => ckCacheService.GetCkType(tenantId, ckTypeId));
+        return Create(queryOptions, ckTypeGraphs);
+    }
+
+    /// <summary>
     ///     The <c>$project</c> stage of <paramref name="projection" />, or null for none.
     /// </summary>
     internal static BsonDocument? CreateStage(BsonDocument? projection) =>
