@@ -127,10 +127,14 @@ public class AttributeSelectionPipelineTests(SampleRtModelDataFixture fixture)
 
         await session.CommitTransactionAsync();
 
-        // A shape whose query names every attribute of its type (sorted, filtered or searched by Name) keeps them all.
-        var namesEveryAttribute = AttributeProjection.ReferencedAttributePaths(c.Options())
-            .Any(path => AttributeProjection.RootOf(path).Equals("Name", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(!namesEveryAttribute, exclusion != null);
+        // Every sample shape has attributes it does not name; the exclusion never names one the query needs.
+        Assert.NotNull(exclusion);
+        foreach (var root in AttributeProjection.ReferencedAttributePaths(c.Options()).Select(AttributeProjection.RootOf))
+        {
+            Assert.DoesNotContain(exclusion!.Names,
+                name => name.Equals("attributes." + root, StringComparison.OrdinalIgnoreCase));
+        }
+
         AssertSameReadsPlusTrailingExclusion(without, with, exclusion != null);
         AssertSameEntities(plain.Items, plain.TotalCount, projected.Items, projected.TotalCount, c.Options());
     }
