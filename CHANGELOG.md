@@ -7,12 +7,15 @@
   (page, items, enrichment, the enrichment of cached ids) with a `$project` that excludes the CK attributes of the
   queried types the caller did not select and the query does not name itself (field filters, attribute search, sort,
   geospatial filters, aggregations). The stage comes after every `$match`, `$sort`, `$skip` and `$limit`; the number and
-  kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a
-  data-permission field or `_associations`; an attribute stored outside the CK model is still read. Without a selection
+  kind of the pipelines and the count pipelines are unchanged. An exclusion cannot drop a system field, a top-level
+  data-permission field or `_associations`; an attribute stored outside the CK model is still read. A CK owner attribute
+  (AB#4978) is a CK attribute: the data-permission `$match` compares it before the `$project`, and the returned entity
+  holds it only when it is selected. Without a selection
   nothing changes. Navigation targets embedded by a graph query are not narrowed. No CK model change.
   The direct association targets (sorted, standard and reversed path of dense origins), the indirect targets and the
-  interface query (over the attributes of every implementer) project the selection too, again after every `$match`,
-  `$sort` and `$limit`; their count-only forms are unchanged. Projected entities are read models: saved as an update
+  interface query (over the attributes of every implementer) project the selection too, again after every `$match`
+  (the data-permission filter included), `$sort` and `$limit` - the standard direct path as its last stage, not inside
+  its per-edge target lookup; their count-only forms are unchanged. Projected entities are read models: saved as an update
   they keep the unselected attributes. Every query that applied an exclusion marks its entities, and the engine
   refuses a replace or insert of a marked entity with a `RuntimeRepositoryException` before anything is written
   (fail closed); a replace needs an entity read without a selection.

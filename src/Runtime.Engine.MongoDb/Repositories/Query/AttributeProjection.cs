@@ -16,8 +16,10 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 ///     <para>
 ///         The projection excludes the CK attributes the caller did not select - <c>{ "attributes.big": 0, ... }</c> -
 ///         instead of including the selected ones. An exclusion cannot lose a top-level field (system fields, the
-///         stored display values, data-permission fields, <c>_associations</c>, fields a later engine version adds) or a
-///         field of a derived CK class: only the attributes it names are dropped. The attributes it names are those of
+///         stored display values, top-level data-permission fields, <c>_associations</c>, fields a later engine version
+///         adds) or a field of a derived CK class: only the attributes it names are dropped. A CK owner attribute
+///         (AB#4978) is a CK attribute and is dropped unless selected; the data-permission <c>$match</c> that compares it
+///         always runs before the stage. The attributes it names are those of
 ///         the CK model of the queried types (the type and its derived types, or an explicit type list), so an attribute
 ///         stored outside the model is still read - more data, never a missing value.
 ///     </para>
@@ -29,7 +31,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 ///         queried types (a navigation path, a system field) keeps nothing and drops nothing.
 ///     </para>
 ///     <para>
-///         The stage is always appended after every <c>$match</c>, <c>$sort</c>, <c>$skip</c> and <c>$limit</c> of a
+///         The stage is always appended after every <c>$match</c> (the data-permission filter included), <c>$sort</c>,
+///         <c>$skip</c> and <c>$limit</c> of a
 ///         pipeline, so it changes neither which entities are read nor their order (AC7 of AB#8902). Without a
 ///         selection there is no stage and every pipeline stays as before.
 ///     </para>

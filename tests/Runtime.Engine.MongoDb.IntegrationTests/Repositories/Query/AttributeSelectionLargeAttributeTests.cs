@@ -166,7 +166,8 @@ public class AttributeSelectionLargeAttributeTests(ImportTestCkModelFixture fixt
             Assert.Contains(observed, o => o.Purpose == expectedPurpose);
             for (var i = 0; i < observed.Count; i++)
             {
-                AssertDirectStages(observedWithout[i].Stages, observed[i].Stages, observed[i].Purpose);
+                AssertDirectStages(observedWithout[i].Stages, observed[i].Stages,
+                    path == "standard" ? "standard" : observed[i].Purpose);
             }
         }
         finally
@@ -411,12 +412,13 @@ public class AttributeSelectionLargeAttributeTests(ImportTestCkModelFixture fixt
     /// <summary>
     ///     AC7 for the direct association targets: the stages are those without a selection except that every target
     ///     read ends with the exclusion - the reversed pipeline after its <c>$limit</c>, the sorted per-collection
-    ///     lookup after its inner <c>$limit</c>, the standard per-edge lookup in a sub-pipeline of its own.
+    ///     lookup after its inner <c>$limit</c>, the standard path as its last stage (after the outer filters, the
+    ///     data-permission filter included, its sort and its <c>$limit</c>).
     /// </summary>
     private static void AssertDirectStages(IReadOnlyList<BsonDocument> without, IReadOnlyList<BsonDocument> with,
         string purpose)
     {
-        if (purpose == "reversed")
+        if (purpose is "reversed" or "standard")
         {
             Assert.Equal(without.Count + 1, with.Count);
             Assert.Equal(without, with.Take(without.Count));

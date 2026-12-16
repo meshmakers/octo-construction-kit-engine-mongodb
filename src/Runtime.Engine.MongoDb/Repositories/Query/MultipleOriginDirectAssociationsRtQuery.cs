@@ -152,10 +152,10 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
     /// <summary>
     ///     Applies the caller's attribute selection (AB#8902, <see cref="RtEntityQueryOptions.SelectedAttributes" />)
     ///     to the target entities. Every target read ends with its <c>$project</c>: the sorted path after the
-    ///     <c>$limit</c> of its per-collection lookup, the standard path inside the per-edge target lookup (which has
-    ///     no <c>$match</c>, <c>$sort</c> or <c>$limit</c> of its own) and the reversed path of dense origins after
-    ///     its <c>$limit</c>. The count-only path returns no target and stays unchanged. Without a selection nothing
-    ///     changes.
+    ///     <c>$limit</c> of its per-collection lookup, the standard path as its last stage (after its filters - the
+    ///     data-permission filter included, which may compare an owner attribute the selection does not name -, sort
+    ///     and <c>$limit</c>) and the reversed path of dense origins after its <c>$limit</c>. The count-only path
+    ///     returns no target and stays unchanged. Without a selection nothing changes.
     /// </summary>
     internal void AddAttributeSelection(RtEntityQueryOptions queryOptions)
     {
@@ -699,15 +699,9 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
                     { "foreignField", "_id" }
                 };
 
-                // AB#8902: the target lookup reads one document per edge by _id; with a selection it hands on only
-                // the selected attributes (and those the query names), so the unselected ones never leave the
-                // collection. The filters, sort and limit below run on the projected targets and keep their paths.
-                var projectStage = AttributeProjection.CreateStage(AttributeExclusion);
-                if (projectStage != null)
-                {
-                    targetLookup.Add("pipeline", new BsonArray { projectStage });
-                }
-
+                // AB#8902: no attribute selection inside this lookup - the filters below include the data-permission
+                // filter, which may compare a CK owner attribute (AB#4978) the selection does not name. The
+                // selection runs as the last stage of this path instead.
                 targetLookup.Add("as", targetFieldName);
                 pipelineStages.Add(new BsonDocument("$lookup", targetLookup));
 
@@ -782,6 +776,14 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
                     }))));
 
                 pipelineStages.Add(new BsonDocument("$limit", limitValue));
+            }
+
+            // AB#8902: the attribute selection, after every stage that chooses, filters (data permission included),
+            // orders and limits the targets.
+            var standardProjectStage = AttributeProjection.CreateStage(AttributeExclusion);
+            if (standardProjectStage != null)
+            {
+                pipelineStages.Add(standardProjectStage);
             }
         }
 
