@@ -217,15 +217,19 @@ public class AttributeSelectionPipelineTests(SampleRtModelDataFixture fixture)
     /// <summary>
     ///     AC2/AC4: the same entities in the same order with the same total; every system field equal; the attributes
     ///     of the projected entity are those of the full one that the selection or the query names, with equal values.
+    ///     <paramref name="computedAttributes" /> are attributes the query computes instead of reading (the
+    ///     <c>&lt;attribute&gt;_distance</c> of a near filter); they are compared like the kept ones.
     /// </summary>
     internal static void AssertSameEntities(IReadOnlyList<RtEntity> full, long fullTotal,
-        IReadOnlyList<RtEntity> projected, long projectedTotal, RtEntityQueryOptions queryOptions)
+        IReadOnlyList<RtEntity> projected, long projectedTotal, RtEntityQueryOptions queryOptions,
+        IEnumerable<string>? computedAttributes = null)
     {
         Assert.Equal(fullTotal, projectedTotal);
         Assert.Equal(full.Select(e => e.RtId), projected.Select(e => e.RtId));
 
         var kept = new HashSet<string>(AttributeProjection.ReferencedAttributePaths(queryOptions)
-            .Concat(queryOptions.SelectedAttributes ?? []).Select(AttributeProjection.RootOf), StringComparer.OrdinalIgnoreCase);
+            .Concat(queryOptions.SelectedAttributes ?? []).Select(AttributeProjection.RootOf)
+            .Concat(computedAttributes ?? []), StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < full.Count; i++)
         {
