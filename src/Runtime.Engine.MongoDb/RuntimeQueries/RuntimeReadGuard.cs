@@ -50,6 +50,9 @@ internal sealed class RuntimeReadGuard
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerReported = new();
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerCapped = new();
+
+    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerWouldRefuse =
+        new();
     private readonly ConcurrentDictionary<string, byte> _reportedConfigurationErrors = new();
 
     /// <summary>
@@ -462,6 +465,14 @@ internal sealed class RuntimeReadGuard
     internal bool ShouldReportCappedWithoutExecution(string tenantId, string ckTypeId) =>
         TryMarkUnknownCaller(_unknownCallerCapped, tenantId, ckTypeId);
 
+    /// <summary>
+    ///     True when a node read outside an execution that Enforce would refuse may be reported (event 41005, metric
+    ///     <c>mode=would_refuse</c>): once per tenant, CK type and <see cref="UnknownCallerInterval" />, as a capped
+    ///     read, in a table of its own (a read can be capped and would be refused at the same time).
+    /// </summary>
+    internal bool ShouldReportWouldRefuseWithoutExecution(string tenantId, string ckTypeId) =>
+        TryMarkUnknownCaller(_unknownCallerWouldRefuse, tenantId, ckTypeId);
+
     private bool TryMarkUnknownCaller(ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> table,
         string tenantId, string ckTypeId)
     {
@@ -504,7 +515,7 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     Forgets the unknown-caller throttles of a tenant (unbounded reads and capped reads), the guard's
+    ///     Forgets the unknown-caller throttles of a tenant (unbounded, capped and would-be-refused reads), the guard's
     ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion.
     ///     Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
     ///     without execution is reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
@@ -517,7 +528,7 @@ internal sealed class RuntimeReadGuard
             return;
         }
 
-        foreach (var table in new[] { _unknownCallerReported, _unknownCallerCapped })
+        foreach (var table in new[] { _unknownCallerReported, _unknownCallerCapped, _unknownCallerWouldRefuse })
         {
             foreach (var key in table.Keys)
             {

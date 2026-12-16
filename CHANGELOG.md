@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#10748 New: dry run of the node read cap in mode `Warn`. A `GetRtEntitiesByType@1` or `GetQueryById@1` read
+  that mode `Enforce` would refuse with the same settings (no take and no `DefaultTake`, or a take above
+  `MaxResultTake`, else `MaxTake`) now logs a warning (event 41005, `RuntimeReadGuard.WouldRefuseRead`: tenant, node
+  type and path, CK type, take, Enforce limit) once per execution and node, outside an execution once per tenant, CK
+  type and hour, and counts `octo.engine.runtime_read.unbounded` with `mode=would_refuse`. A read that `Warn` caps
+  (event 41003) and `Enforce` would refuse reports both. No read changes in `Off`, `Warn` or `Enforce`;
+  `RuntimeReadCapDecision` gets `WouldRefuseInEnforce` and `EnforceLimit` (`docs/runtime-read-guard.md`, "Dry run
+  of Enforce", with the Dash0 query of the 7-day gate). No CK model change.
+
 - AB#11129 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned its targets in an order that could change between identical calls, also with a
   sort order, so pages repeated or skipped targets. `MultipleOriginIndirectAssociationsRtQuery` grouped the targets

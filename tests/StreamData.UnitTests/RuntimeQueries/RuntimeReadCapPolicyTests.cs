@@ -61,7 +61,8 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
 
         Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
         Assert.Equal(take, decision.Take);
-        Assert.Empty(_logger.Warnings);
+        // The only warning the defaults may log is the dry-run signal (Warn without caps changes no read).
+        Assert.All(_logger.Warnings, w => Assert.Equal(RuntimeReadCapEvents.WouldRefuseRead, w.EventId));
     }
 
     [Theory]
@@ -589,7 +590,246 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Equal(2, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.CappedRead));
     }
 
-    private long CollectCount(string mode)
+    // ---- Dry run of Enforce in Warn: reads Enforce would refuse (event 41005, mode=would_refuse) ----
+
+    [Theory]
+    // take, maxResult, enforce limit: no take and no DefaultTake
+    [InlineData(null, null, 1000)]
+    [InlineData(-1, null, 1000)]
+    [InlineData(int.MaxValue, null, 1000)]
+    [InlineData(null, 5000, 5000)]
+    public void DryRun_NoTakeNoDefault_WouldBeRefused_ReadUnchanged(int? take, int? maxResult, int enforceLimit)
+    {
+        var decision = Decide(RuntimeReadGuardMode.Warn, take, maxResult: maxResult);
+
+        Assert.True(decision.WouldRefuseInEnforce);
+        Assert.Equal(enforceLimit, decision.EnforceLimit);
+        Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+        Assert.Equal(take, decision.Take);
+        Assert.Equal(RuntimeReadCapOutcome.Refused,
+            Decide(RuntimeReadGuardMode.Enforce, take, maxResult: maxResult).Outcome);
+    }
+
+    [Theory]
+    // take, defaultTake, maxResult, Warn outcome, Warn take, enforce limit
+    [InlineData(1001, null, null, RuntimeReadCapOutcome.Unchanged, 1001, 1000)]
+    [InlineData(50000, null, null, RuntimeReadCapOutcome.Unchanged, 50000, 1000)]
+    [InlineData(5001, 1000, 5000, RuntimeReadCapOutcome.Capped, 5000, 5000)]
+    [InlineData(50000, 1000, 5000, RuntimeReadCapOutcome.Capped, 5000, 5000)]
+    [InlineData(101, null, 100, RuntimeReadCapOutcome.Capped, 100, 100)]
+    public void DryRun_TakeAboveTheEnforceLimit_WouldBeRefused_ReadAsToday(int take, int? defaultTake,
+        int? maxResult, RuntimeReadCapOutcome warnOutcome, int warnTake, int enforceLimit)
+    {
+        var decision = Decide(RuntimeReadGuardMode.Warn, take, defaultTake, maxResult);
+
+        Assert.True(decision.WouldRefuseInEnforce);
+        Assert.Equal(enforceLimit, decision.EnforceLimit);
+        Assert.Equal(warnOutcome, decision.Outcome);
+        Assert.Equal(warnTake, decision.Take);
+        Assert.Equal(RuntimeReadCapOutcome.Refused,
+            Decide(RuntimeReadGuardMode.Enforce, take, defaultTake, maxResult).Outcome);
+    }
+
+    [Theory]
+    // mode, take, defaultTake, maxResult: Enforce would not refuse, or the mode is not Warn
+    [InlineData(RuntimeReadGuardMode.Off, null, null, null)]
+    [InlineData(RuntimeReadGuardMode.Off, 50000, null, 5000)]
+    [InlineData(RuntimeReadGuardMode.Enforce, null, null, null)]
+    [InlineData(RuntimeReadGuardMode.Enforce, 50000, 1000, 5000)]
+    [InlineData(RuntimeReadGuardMode.Warn, null, 1000, 5000)]
+    [InlineData(RuntimeReadGuardMode.Warn, null, 5000, null)]
+    [InlineData(RuntimeReadGuardMode.Warn, -1, 1000, null)]
+    [InlineData(RuntimeReadGuardMode.Warn, 5000, 1000, 5000)]
+    [InlineData(RuntimeReadGuardMode.Warn, 1000, null, null)]
+    [InlineData(RuntimeReadGuardMode.Warn, 0, null, null)]
+    [InlineData(RuntimeReadGuardMode.Warn, 0, null, 5000)]
+    public void DryRun_NoSignal_WhereEnforceWouldNotRefuse(RuntimeReadGuardMode mode, int? take, int? defaultTake,
+        int? maxResult)
+    {
+        var decision = Decide(mode, take, defaultTake, maxResult);
+
+        Assert.False(decision.WouldRefuseInEnforce);
+        Assert.Null(decision.EnforceLimit);
+        if (mode == RuntimeReadGuardMode.Warn)
+        {
+            Assert.NotEqual(RuntimeReadCapOutcome.Refused,
+                Decide(RuntimeReadGuardMode.Enforce, take, defaultTake, maxResult).Outcome);
+        }
+    }
+
+    [Theory]
+    [InlineData("GetRtEntitiesByType@1", "PipelineExecution/GetRtEntitiesByType@1")]
+    [InlineData("GetQueryById@1", "PipelineExecution/ForEach@1/GetQueryById@1")]
+    public void DryRun_NoTake_WarnsOncePerExecutionAndNode_NamesTheRead_CountsWouldRefuse(string node, string path)
+    {
+        using var execution = RuntimeReadScope.BeginExecution(
+            new RuntimeReadExecution(Tenant, "pipeline-1", null, "flow-1", "exec-1"));
+        using (RuntimeReadScope.BeginNode(node, path, "0:" + path))
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                var decision = _policy.Apply(Tenant, CkType, node, path, null);
+                Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+                Assert.Null(decision.Take);
+            }
+        }
+
+        var warning = Assert.Single(_logger.Warnings);
+        Assert.Equal(RuntimeReadCapEvents.WouldRefuseRead, warning.EventId);
+        Assert.Equal(41005, warning.EventId.Id);
+        Assert.Equal("RuntimeReadGuard.WouldRefuseRead", warning.EventId.Name);
+        Assert.Equal(Tenant, warning.State["TenantId"]);
+        Assert.Equal(node, warning.State["NodeType"]);
+        Assert.Equal(path, warning.State["NodePath"]);
+        Assert.Equal(CkType, warning.State["CkTypeId"]);
+        Assert.Equal("null", warning.State["Take"]);
+        Assert.Equal(1000, warning.State["EnforceLimit"]);
+        Assert.Equal("pipeline-1", warning.State["PipelineId"]);
+        Assert.Equal("exec-1", warning.State["ExecutionId"]);
+        Assert.Equal(1, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel, node));
+        Assert.Equal(0, CollectCount(RuntimeReadCapPolicy.CappedModeLabel, node));
+        Assert.Equal(0, CollectCount(RuntimeReadCapPolicy.RefusedModeLabel, node));
+    }
+
+    [Theory]
+    [InlineData(5001)]
+    [InlineData(50000)]
+    public void DryRun_DecidedSettings_TakeAboveMaxResultTake_IsCappedAndWouldBeRefused_BothReported(int take)
+    {
+        _options.DefaultTake = 1000;
+        _options.MaxResultTake = 5000;
+        using var execution = RuntimeReadScope.BeginExecution(
+            new RuntimeReadExecution(Tenant, "pipeline-1", null, "flow-1", "exec-1"));
+        using (RuntimeReadScope.BeginNode(Node, Path, "0:PipelineExecution/0:GetRtEntitiesByType@1"))
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                var decision = _policy.Apply(Tenant, CkType, Node, Path, take);
+                Assert.Equal(RuntimeReadCapOutcome.Capped, decision.Outcome);
+                Assert.Equal(5000, decision.Take);
+            }
+        }
+
+        Assert.Single(_logger.Warnings, w => w.EventId == RuntimeReadCapEvents.CappedRead);
+        var dryRun = Assert.Single(_logger.Warnings, w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead);
+        Assert.Equal(take.ToString(System.Globalization.CultureInfo.InvariantCulture), dryRun.State["Take"]);
+        Assert.Equal(5000, dryRun.State["EnforceLimit"]);
+        Assert.Equal("5000", dryRun.State["EffectiveTake"]);
+        Assert.Equal(1, CollectCount(RuntimeReadCapPolicy.CappedModeLabel));
+        Assert.Equal(1, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+    }
+
+    [Fact]
+    public void DryRun_WithoutMaxResultTake_TakeAboveMaxTake_ReadUnchanged_Reported()
+    {
+        using var execution = RuntimeReadScope.BeginExecution(
+            new RuntimeReadExecution(Tenant, "pipeline-1", null, "flow-1", "exec-1"));
+        using (RuntimeReadScope.BeginNode(Node, Path, "0:PipelineExecution/0:GetRtEntitiesByType@1"))
+        {
+            var decision = _policy.Apply(Tenant, CkType, Node, Path, 1001);
+            Assert.Equal(RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+            Assert.Equal(1001, decision.Take);
+        }
+
+        var warning = Assert.Single(_logger.Warnings);
+        Assert.Equal(RuntimeReadCapEvents.WouldRefuseRead, warning.EventId);
+        Assert.Equal("1001", warning.State["Take"]);
+        Assert.Equal(1000, warning.State["EnforceLimit"]);
+    }
+
+    [Fact]
+    public void DryRun_TwoNodesOfOneExecution_AreReportedEachOnce()
+    {
+        using var execution = RuntimeReadScope.BeginExecution(
+            new RuntimeReadExecution(Tenant, "pipeline-1", null, "flow-1", "exec-1"));
+        using (RuntimeReadScope.BeginNode(Node, Path, "0:PipelineExecution/0:GetRtEntitiesByType@1"))
+        {
+            _policy.Apply(Tenant, CkType, Node, Path, null);
+            _policy.Apply(Tenant, CkType, Node, Path, null);
+        }
+
+        using (RuntimeReadScope.BeginNode(Node, Path + "/2", "0:PipelineExecution/1:GetRtEntitiesByType@1"))
+        {
+            _policy.Apply(Tenant, CkType, Node, Path + "/2", null);
+        }
+
+        Assert.Equal(2, _logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead));
+        Assert.Equal(2, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+    }
+
+    [Theory]
+    [InlineData("Off", null)]
+    [InlineData("Off", 50000)]
+    [InlineData("Enforce", null)]
+    [InlineData("Enforce", 50000)]
+    public void DryRun_NoEventInOffOrEnforce(string mode, int? take)
+    {
+        _options.Mode = mode;
+        _options.MaxResultTake = 5000;
+        _policy.Apply(Tenant, CkType, Node, Path, take);
+
+        Assert.DoesNotContain(_logger.Warnings, w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead);
+        Assert.Equal(0, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+    }
+
+    [Theory]
+    // take, defaultTake, maxResult
+    [InlineData(null, 1000, 5000)]
+    [InlineData(5000, 1000, 5000)]
+    [InlineData(1000, null, null)]
+    [InlineData(0, null, null)]
+    public void DryRun_NoEvent_WhereEnforceWouldNotRefuse(int? take, int? defaultTake, int? maxResult)
+    {
+        _options.DefaultTake = defaultTake;
+        _options.MaxResultTake = maxResult;
+        _policy.Apply(Tenant, CkType, Node, Path, take);
+
+        Assert.DoesNotContain(_logger.Warnings, w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead);
+        Assert.Equal(0, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+    }
+
+    [Fact]
+    public void DryRun_OutsideAnExecution_OncePerTenantCkTypeAndHour_OwnThrottle_ForgottenPerTenant()
+    {
+        var time = new ManualTimeProvider();
+        var logger = new CapturingLogger();
+        var options = new RuntimeReadGuardOptions { DefaultTake = 1000, MaxResultTake = 5000 };
+        var guard = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger, time);
+        var policy = new RuntimeReadCapPolicy(guard);
+
+        // Capped and would be refused: both reported once, neither throttle swallows the other.
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(5000, policy.Apply(Tenant, CkType, Node, Path, 50000).Take);
+        }
+
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadCapEvents.CappedRead);
+        Assert.Single(logger.Warnings, w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead);
+        Assert.Equal(1, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+
+        // Another CK type and another tenant are reported on their own.
+        policy.Apply(Tenant, "Test-1.0.0/Other", Node, Path, 50000);
+        policy.Apply("tenant-b", CkType, Node, Path, 50000);
+        Assert.Equal(3, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead));
+
+        // Within the hour nothing more, after it once again.
+        time.Advance(TimeSpan.FromMinutes(59));
+        policy.Apply(Tenant, CkType, Node, Path, 50000);
+        Assert.Equal(3, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead));
+        time.Advance(TimeSpan.FromMinutes(1));
+        policy.Apply(Tenant, CkType, Node, Path, 50000);
+        Assert.Equal(4, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead));
+        Assert.Equal(2, CollectCount(RuntimeReadCapPolicy.WouldRefuseModeLabel));
+
+        // The tenant's throttle is forgotten with the others.
+        guard.ForgetTenant(Tenant);
+        policy.Apply(Tenant, CkType, Node, Path, 50000);
+        Assert.Equal(5, logger.Warnings.Count(w => w.EventId == RuntimeReadCapEvents.WouldRefuseRead));
+    }
+
+    private long CollectCount(string mode) => CollectCount(mode, Node);
+
+    private long CollectCount(string mode, string nodeType)
     {
         // The counter is observable: the first collection publishes new series as 0, the second the real value.
         var collections = new List<List<(long Value, Dictionary<string, object?> Tags)>>();
@@ -622,7 +862,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
 
         return collections[1]
             .Where(m => Equals(m.Tags["tenant"], Tenant) && Equals(m.Tags["ck_type"], CkType) &&
-                        Equals(m.Tags["node_type"], Node) && Equals(m.Tags["mode"], mode))
+                        Equals(m.Tags["node_type"], nodeType) && Equals(m.Tags["mode"], mode))
             .Sum(m => m.Value);
     }
 
