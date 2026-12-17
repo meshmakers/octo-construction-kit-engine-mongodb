@@ -20,6 +20,10 @@
     bot's attribute value aggregator stored empty values.
   - Tests `DefaultReaderRuleSubscriptionTests`: role-less client and unrelated role refused / no value, reader role and
     system subscribe and get every value, AuditOnly subscribes and reports.
+  - Known limitation: the mesh adapter's `FromWatchRtEntity` trigger stays on the sessionless overload as a
+    system-owned watch, so the read rule does not judge it. Pipelines are configured only with privileged roles
+    (communication management), which read every open type anyway (decision for AB#11219, tracked on S6). Details in
+    octo-construction-kit-engine `docs/data-permissions.md`.
 
 - AB#10501 Fix (breaking in Enforce): the read filter applies the default reader rule of the engine
   (`DataPermissions:DefaultReaders`, AuditOnly by default). With a default deny (`RtDataSecurityQueryFilter.DefaultDeny`,
