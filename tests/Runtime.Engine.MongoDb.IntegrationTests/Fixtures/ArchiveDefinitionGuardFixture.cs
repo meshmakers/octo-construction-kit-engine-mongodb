@@ -3,6 +3,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.StreamData.Generated.System.StreamData.v1;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,7 +33,13 @@ public class ArchiveDefinitionGuardFixture : BlueprintServiceFixture
         A.CallTo(() => factory.Create(A<string>._, A<IArchiveRuntimeStore>._, A<IRollupArchiveRuntimeStore?>._,
             A<IArchiveRecomputeStateStore?>._)).Returns(StreamDataRepository);
         Services.AddSingleton(factory);
+        // AB#11227: a swappable resolver, so a test can switch the default reader rule to Enforce for one caller.
+        // Last registration wins over the TryAddSingleton in AddRuntimeEngine.
+        Services.AddSingleton<IDataPermissionResolver>(Resolver);
     }
+
+    /// <summary>The data-permission resolver; tests that change it reset it afterwards.</summary>
+    public TestDataPermissionResolver Resolver { get; } = new();
 
     /// <summary>The fake stream data repository of every tenant of this fixture.</summary>
     public IStreamDataRepository StreamDataRepository { get; } = A.Fake<IStreamDataRepository>();

@@ -6,6 +6,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
@@ -503,6 +504,52 @@ public class ArchiveDefinitionGuardIntegrationTests(ArchiveDefinitionGuardFixtur
 
         (await act.Should().ThrowAsync<RollupSchemaImmutableException>()).Which.Field.Should().Be("BucketSizeMs");
         await ApplyAsync(UpdateOf(rollup, RollupType, "WatermarkLagMs", 600_000L));
+    }
+
+    // AB#11227: GetRtEntityByRtIdAsync applies the caller's read filter. A caller who may write the archive but not
+    // read it (role-less, default reader rule in Enforce, no write policy) must still be judged against the stored
+    // definition - the guard reads raw. With the filtered read the stored archive would read as null and the frozen
+    // change would pass.
+    [Fact]
+    public async Task TheEntityApi_ACallerWhoMayWriteButNotRead_IsStillRefusedTheFrozenChange()
+    {
+        var rollup = await CreateAsync(id => Rollup(id));
+        var caller = new RtSecurityContext
+        {
+            SubjectId = "client-archive-writer", Roles = [], PrincipalKind = RtPrincipalKind.Client
+        }.WithClientId("archive-writer-client");
+
+        fixture.Resolver.DefaultReadPolicy = new RtDefaultReadPolicy(RtDefaultReadMode.Enforce,
+            RtDefaultReadPolicy.DefaultRoles, RtDefaultReadPolicy.DefaultRolesByModel,
+            RtDefaultReadPolicy.DefaultReplacementRolesByModel);
+        try
+        {
+            using (var readSession = await Repository.GetSessionAsync(caller))
+            {
+                (await Repository.GetRtEntityByRtIdAsync(readSession, new RtEntityId(RollupType, rollup)))
+                    .Should().BeNull("the precondition: the caller cannot read the archive by id");
+            }
+
+            async Task ApplyAsCallerAsync(EntityUpdateInfo<RtEntity> update)
+            {
+                using var session = await Repository.GetSessionAsync(caller);
+                session.StartTransaction();
+                await Repository.ApplyChangesAsync(session, [update], [], new OperationResult());
+                await session.CommitTransactionAsync();
+            }
+
+            var act = () => ApplyAsCallerAsync(UpdateOf(rollup, RollupType, "BucketSizeMs", 7_200_000L));
+
+            (await act.Should().ThrowAsync<RollupSchemaImmutableException>()).Which.Field.Should().Be("BucketSizeMs");
+            // What may change still passes for that caller: the write itself is allowed.
+            await ApplyAsCallerAsync(UpdateOf(rollup, RollupType, "WatermarkLagMs", 600_000L));
+        }
+        finally
+        {
+            fixture.Resolver.DefaultReadPolicy = null;
+        }
+
+        (await BucketSizeOfAsync(rollup)).Should().Be(3_600_000L);
     }
 
     [Fact]
