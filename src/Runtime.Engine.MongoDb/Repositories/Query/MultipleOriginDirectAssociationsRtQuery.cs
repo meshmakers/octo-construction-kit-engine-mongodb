@@ -9,6 +9,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic.Builders;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 
 using MongoDB.Bson;
@@ -1098,6 +1099,9 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
         AttributeProjection.MarkProjected(AttributeExclusion, resultList);
     }
 
+    /// <summary>The target CK types of the navigation, for the aggregation bound's report (AB#8917).</summary>
+    private string AggregationCkTypeId => string.Join(",", _targetCkTypeGraphs.Select(g => g.CkTypeId.ToString()));
+
     protected override (AggregationResult?, IEnumerable<FieldAggregationResult>?) CalculateAggregations(
         IEnumerable<TTargetEntity> resultList)
     {
@@ -1108,7 +1112,10 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
         var statisticFunctions =
             new RtStatisticFunctions<TTargetEntity>(_ckCacheService, _tenantId, ResultAggregation, FieldAggregation);
-        IEnumerable<TTargetEntity> targetEntities = resultList as TTargetEntity[] ?? resultList.ToArray();
+        var targetEntities = resultList as TTargetEntity[] ?? resultList.ToArray();
+        // AB#8917: refused (or reported) above the bounds before any group or value is computed.
+        RuntimeAggregationBound.Check(AggregationLimits, AggregationCkTypeId, targetEntities, FieldAggregation, _ckCacheService,
+            _tenantId);
         var fieldAggregationResults = statisticFunctions.CalculateFieldAggregation(targetEntities);
         var resultAggregation = statisticFunctions.CalculateResultAggregation(targetEntities);
         return (resultAggregation, fieldAggregationResults);

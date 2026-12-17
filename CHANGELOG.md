@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AB#8917 New: aggregation bound of the runtime queries (Feature AB#10603). `RuntimeAggregationBound.Use(new
+  RuntimeAggregationLimits(maxEntities, maxGroups, enforce) { OnExceeded = ... })` sets the bounds of an asynchronous
+  flow (AsyncLocal; the asset repository sets them per GraphQL request); a query captures them when it is built. A
+  scalar or grouping aggregation (also on association targets) above `MaxEntities` or `MaxGroups` is reported to
+  `OnExceeded` and, with `enforce`, refused with `RuntimeAggregationLimitExceededException` before any value or group
+  is computed; an unpaged single-origin aggregation then reads at most `MaxEntities + 1` documents. Groups are counted
+  with the grouping's own key equality and the count stops at `MaxGroups + 1`. Without a scope the host's runtime
+  read guard (`AddRuntimeReadGuard`, mesh adapter) supplies the bounds: entities `RuntimeReadGuard:MaxResultTake`
+  (unset: not bounded), groups the new `RuntimeReadGuard:MaxGroups` (default 1000); Warn reports (event 41006, metric
+  `octo.engine.runtime_aggregation.above_limit`), Enforce refuses, Off is unbounded. **No scope and no read guard: no
+  bound, as before** (e.g. octo-mcp-service, which keeps its interim check of AB#10356). Results below the bounds are
+  unchanged. The grouping is not pushed into MongoDB (`$group`); that is a follow-up.
+
 - AB#9629 New: optional `OctoSystemConfiguration.HeartbeatIntervalMs` (environment variable
   `OCTO_System__HeartbeatIntervalMs`, 500..3,600,000 ms) sets the heartbeat interval of the MongoDB driver for both
   repository clients (admin and user). Absent (the default), the driver's own default (10 s) applies, so production

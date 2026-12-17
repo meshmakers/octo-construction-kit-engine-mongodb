@@ -98,6 +98,50 @@ internal sealed class RuntimeReadGuard
         ResolveCapSettings();
     }
 
+    /// <summary>
+    ///     AB#8917: the aggregation bounds of an engine-direct caller (a host with <c>AddRuntimeReadGuard</c>) when no
+    ///     caller set <see cref="RuntimeAggregationBound" />: the entities bounded by
+    ///     <see cref="RuntimeReadGuardOptions.MaxResultTake" /> (unset: not bounded), the groups by
+    ///     <see cref="RuntimeReadGuardOptions.MaxGroups" />. Warn reports, Enforce refuses, Off returns null (unbounded).
+    ///     An aggregation above a bound logs a warning (event 41006) and counts
+    ///     <see cref="RuntimeReadGuardMetrics.AggregationAboveLimitMetricName" />. A section that cannot be bound uses the
+    ///     defaults of <see cref="ResolveCapSettings" /> (Enforce fails closed with the default group limit).
+    /// </summary>
+    internal RuntimeAggregationLimits? ResolveAggregationLimits(string tenantId)
+    {
+        var settings = ResolveCapSettings();
+        if (settings.Mode == RuntimeReadGuardMode.Off)
+        {
+            return null;
+        }
+
+        int maxGroups;
+        try
+        {
+            maxGroups = _options().EffectiveMaxGroups;
+        }
+        catch (Exception)
+        {
+            // Reported once by ResolveCapSettings; the default bound applies.
+            maxGroups = RuntimeReadGuardOptions.DefaultMaxGroups;
+        }
+
+        var mode = settings.Mode == RuntimeReadGuardMode.Enforce ? "enforce" : "warn";
+        return new RuntimeAggregationLimits(settings.MaxResultTake, maxGroups,
+            settings.Mode == RuntimeReadGuardMode.Enforce)
+        {
+            OnExceeded = exceeded =>
+            {
+                _metrics.RecordAggregationAboveLimit(exceeded.Kind, mode);
+                _logger.LogWarning(RuntimeReadGuardEvents.AggregationAboveLimit,
+                    "Runtime aggregation on CK type {CkTypeId} in tenant {TenantId} is above its {LimitKind} limit " +
+                    "{Limit} (found at least {Found}), mode {Mode}, refused {Refused} (AB#8917)",
+                    exceeded.CkTypeId, tenantId, exceeded.Kind, exceeded.Limit, exceeded.Found, mode,
+                    exceeded.Refused);
+            }
+        };
+    }
+
     /// <summary>The metrics of the guard, shared with <see cref="RuntimeReadCapPolicy" />.</summary>
     internal RuntimeReadGuardMetrics Metrics => _metrics;
 
@@ -571,6 +615,9 @@ internal static class RuntimeReadGuardEvents
     ///     a cap is below 1, or DefaultTake is above the effective maximum.
     /// </summary>
     public static readonly EventId InvalidConfiguration = new(41002, "RuntimeReadGuard.InvalidConfiguration");
+
+    /// <summary>AB#8917: an aggregation was above its entity or group bound (reported or refused).</summary>
+    public static readonly EventId AggregationAboveLimit = new(41006, "RuntimeReadGuard.AggregationAboveLimit");
 }
 
 /// <summary>The read kinds the tenant repositories report (<c>ReadKind</c> of the warning).</summary>
