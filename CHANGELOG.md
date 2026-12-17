@@ -18,6 +18,12 @@
     sessions and unrestricted callers keep the unfiltered pipeline. It also maps the grouped result onto
     `AutoCompleteText` (`text`, `occurrenceCount`): before, `Text` was always null and `OccurrenceCount` 0, so the
     bot's attribute value aggregator stored empty values.
+  - Point reads by id: `GetRtEntityByRtIdAsync` (both overloads) applies the caller's read filter like every query
+    (enforced data policies and the default reader rule in Enforce). An entity the caller may not read is returned as
+    `null`, exactly as a missing id; services that answer `null` with NotFound now do so for a hidden entity. Before, the
+    document was read by its id alone, so any caller who knew an id read it (Tyr's finding on AB#10501, CVSS 6.5). In
+    AuditOnly the entity is returned and the would-deny read is published. System sessions are not judged. Write checks
+    read raw with `GetRawRtEntitiesByRtIdAsync` (engine).
   - Tests `DefaultReaderRuleSubscriptionTests`: role-less client and unrelated role refused / no value, reader role and
     system subscribe and get every value, AuditOnly subscribes and reports.
   - Known limitation: the mesh adapter's `FromWatchRtEntity` trigger stays on the sessionless overload as a

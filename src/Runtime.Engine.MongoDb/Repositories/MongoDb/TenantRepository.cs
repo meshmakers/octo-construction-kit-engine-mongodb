@@ -15,6 +15,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Secrets;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.PreDocumentModifications;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
@@ -1419,6 +1420,45 @@ internal class TenantRepository(
         };
         var plans = executor.BuildPlans(ckInterfaceId, interfaceGraph, queryOptions, securityFilter);
         return await executor.ExecuteAsync(session, plans, skip, take, includeTotalCount).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     AB#11227: the read by id applies the caller's read filter (enforced data policies and the default reader rule)
+    ///     like every query; before, it read the document by its id alone, so any caller read any entity whose id it
+    ///     knew. A denied entity reads as not found (null), as a query returns no row for it. System sessions and callers
+    ///     without an enforced restriction keep the plain id read (archived entities included, as before).
+    /// </remarks>
+    public override async Task<RtEntity?> GetRtEntityByRtIdAsync(IOctoSession session, RtEntityId rtEntityId)
+    {
+        return await GetRtEntityByRtIdFilteredAsync<RtEntity>(session, rtEntityId.CkTypeId, rtEntityId.RtId)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>AB#11227: applies the caller's read filter, see the non-generic overload.</remarks>
+    public override async Task<TEntity?> GetRtEntityByRtIdAsync<TEntity>(IOctoSession session, OctoObjectId rtId)
+        where TEntity : class
+    {
+        return await GetRtEntityByRtIdFilteredAsync<TEntity>(session, RtEntityExtensions.GetRtCkTypeId<TEntity>(),
+            rtId).ConfigureAwait(false);
+    }
+
+    private async Task<TEntity?> GetRtEntityByRtIdFilteredAsync<TEntity>(IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId) where TEntity : RtEntity, new()
+    {
+        var ckTypeGraph = await GetCkTypeGraphAsync(ckTypeId).ConfigureAwait(false);
+        var collection = mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(ckTypeGraph);
+        var securityFilter = DataSecurityFilterRenderer.Build<TEntity>(
+            await CreateSecurityFilterAsync(session, ckTypeGraph).ConfigureAwait(false));
+        if (securityFilter == null)
+        {
+            return await collection.DocumentAsync(session, rtId).ConfigureAwait(false);
+        }
+
+        var filter = Builders<TEntity>.Filter.And(Builders<TEntity>.Filter.BuildIdFilter(rtId), securityFilter);
+        var documents = await collection.FindManyAsync(session, filter, take: 1).ConfigureAwait(false);
+        return documents.FirstOrDefault();
     }
 
     protected override async Task<IResultSet<TEntity>> GetRtEntitiesByIdAsync<TEntity>(IOctoSession session,
