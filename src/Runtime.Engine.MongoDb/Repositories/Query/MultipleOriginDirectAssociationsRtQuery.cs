@@ -1100,7 +1100,7 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
     }
 
     /// <summary>The target CK types of the navigation, for the aggregation bound's report (AB#8917).</summary>
-    private string AggregationCkTypeId => string.Join(",", _targetCkTypeGraphs.Select(g => g.CkTypeId.ToString()));
+    private string AggregationCkTypeId => string.Join(",", _targetCkTypeGraphs.Select(g => g.CkTypeId.ToRtCkId().ToString()));
 
     protected override (AggregationResult?, IEnumerable<FieldAggregationResult>?) CalculateAggregations(
         IEnumerable<TTargetEntity> resultList)

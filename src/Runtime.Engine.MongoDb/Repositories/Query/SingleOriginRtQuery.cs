@@ -993,7 +993,7 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
             new RtStatisticFunctions<TEntity>(_ckCacheService, _tenantId, ResultAggregation, FieldAggregation);
         var targetEntities = resultList as TEntity[] ?? resultList.ToArray();
         // AB#8917: refused (or reported) above the bounds before any group or value is computed.
-        RuntimeAggregationBound.Check(AggregationLimits, _ckTypeGraph.CkTypeId.ToString(), targetEntities, FieldAggregation, _ckCacheService,
+        RuntimeAggregationBound.Check(AggregationLimits, _ckTypeGraph.CkTypeId.ToRtCkId().ToString(), targetEntities, FieldAggregation, _ckCacheService,
             _tenantId);
         var fieldAggregationResults = statisticFunctions.CalculateFieldAggregation(targetEntities);
         var resultAggregation = statisticFunctions.CalculateResultAggregation(targetEntities);
