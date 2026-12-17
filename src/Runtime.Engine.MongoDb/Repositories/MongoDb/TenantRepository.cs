@@ -180,14 +180,17 @@ internal class TenantRepository(
         // AB#10878: the same window without an Available version hides a model nothing depends on (a leaf such as
         // System.Identity) without any failure - the load would publish a cache without it, and every lookup of its
         // types would fail until the next reload. The loader therefore refuses a snapshot that holds Importing models;
-        // while their import runs (its lock is held) the load waits for it within the same budget and loads again. An
-        // Importing row without a running import is a failed import's leftover (or one that just finished): it is
-        // loaded once more, and then as before, without that model. When the budget runs out, the load falls back to
-        // the old behaviour as well, so a long import never fails the tenant.
+        // while their import runs (its lock is held) the load waits for it within the same budget and loads again. When
+        // the budget runs out with the import still running, or the wait fails, the load throws the refusal marked as
+        // CkModelImportInProgress (a clear error; callers such as tenant setup retry), and never publishes a cache
+        // without the model. When the running imports cannot be read, the load looks once more and then throws the
+        // refusal unmarked. Only an Importing row confirmed to have no running import is a failed import's leftover
+        // (or one that just finished): it is loaded once more, and then as before, without that model.
         var deadline = DateTime.UtcNow + CkModelImportInProgress.DefaultWaitTimeout;
         var retriedWithoutImport = false;
         var refuseWhileModelsImport = true;
         var retriedWithoutRunningImport = false;
+        var lookupRetried = false;
         while (true)
         {
             try
@@ -205,7 +208,20 @@ internal class TenantRepository(
             {
                 var importing = ex.ModelNames;
                 var running = await TryGetModelsBeingImportedAsync();
-                if (running != null && running.Any(importing.Contains))
+                if (running is null)
+                {
+                    if (!lookupRetried)
+                    {
+                        // The lookup failed: load (and look) once more before giving up.
+                        lookupRetried = true;
+                        continue;
+                    }
+
+                    // Without knowing whether the import still runs, a cache without the model is never published.
+                    throw;
+                }
+
+                if (running.Any(importing.Contains))
                 {
                     var remaining = deadline - DateTime.UtcNow;
                     if (remaining > TimeSpan.Zero &&
@@ -216,9 +232,9 @@ internal class TenantRepository(
 
                     _logger?.LogWarning(
                         "The CK models {ModelNames} of tenant {TenantId} were still being imported after the wait; " +
-                        "loading the CK cache without them (AB#10878)", string.Join(", ", importing), TenantId);
-                    refuseWhileModelsImport = false;
-                    continue;
+                        "the CK cache is not loaded (AB#10878)", string.Join(", ", importing), TenantId);
+                    CkModelImportInProgress.Mark(ex, importing);
+                    throw;
                 }
 
                 if (!retriedWithoutRunningImport)

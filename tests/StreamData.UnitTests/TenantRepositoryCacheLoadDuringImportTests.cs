@@ -11,8 +11,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.UnitTests;
 
 /// <summary>
 ///     AB#10878: the CK cache load refuses a snapshot with models in state Importing. While their import runs the load
-///     waits and loads again (still refusing); a leftover Importing row without a running import is looked at once more
-///     and then loaded without the model.
+///     waits and loads again (still refusing); when the import is still running after the wait, or the running imports
+///     cannot be read, the load throws instead of publishing a cache without the model; only a leftover Importing row
+///     confirmed to have no running import is looked at once more and then loaded without the model.
 /// </summary>
 public class TenantRepositoryCacheLoadDuringImportTests
 {
@@ -68,14 +69,31 @@ public class TenantRepositoryCacheLoadDuringImportTests
     }
 
     [Fact]
-    public async Task RunningImportsCannotBeRead_ALeftoverImportingRowIsLoadedWithoutTheModel()
+    public async Task RunningImportsCannotBeRead_TheLoadThrowsInsteadOfPublishingWithoutTheModel()
     {
         LoaderRefusesWhileImporting(refusals: int.MaxValue);
         A.CallTo(() => _dataSource.GetModelsBeingImportedAsync(A<CancellationToken>._))
             .ThrowsAsync(new InvalidOperationException("MongoDB is not reachable."));
 
-        await LoadAsync();
+        var ex = await Assert.ThrowsAsync<CkModelsImportingException>(LoadAsync);
 
-        Assert.Equal([true, true, false], _refusals);
+        Assert.Equal([true, true], _refusals);
+        Assert.False(CkModelImportInProgress.IsMarked(ex));
+    }
+
+    [Fact]
+    public async Task ImportOfTheModelStillRunsWhenTheWaitEnds_TheLoadThrowsMarked_AndNeverLoadsWithoutTheModel()
+    {
+        LoaderRefusesWhileImporting(refusals: int.MaxValue);
+        // The first read classifies the refusal (the import of Leaf runs); the wait then fails, as a wait that runs out
+        // of its budget with the import still running does.
+        A.CallTo(() => _dataSource.GetModelsBeingImportedAsync(A<CancellationToken>._))
+            .Returns(Task.FromResult<IReadOnlyList<string>>(["Leaf"])).Once()
+            .Then.ThrowsAsync(new InvalidOperationException("MongoDB is not reachable."));
+
+        var ex = await Assert.ThrowsAsync<CkModelsImportingException>(LoadAsync);
+
+        Assert.Equal([true], _refusals);
+        Assert.True(CkModelImportInProgress.IsMarked(ex));
     }
 }

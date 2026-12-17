@@ -18,9 +18,12 @@
   (`CkModelsImportingException`) when asked to by the new overload `IModelLoaderService.LoadAsync(...,
   refuseWhileModelsImport)`; it is a default interface member that calls the unchanged three-parameter `LoadAsync`, so
   existing implementers of `IModelLoaderService` need no change (they never refuse). `TenantRepository` waits for the
-  running import of those models within the AB#8677 budget (2 min) and loads again; an `Importing` row without a running
-  import (a failed import's leftover) is looked at once more and then loaded as before, without the model, and so is a
-  model still importing when the budget runs out. New `ICkCacheService.TryUnloadTenant` extension: drops a tenant's
+  running import of those models within the AB#8677 budget (2 min) and loads again. When the import still runs at the
+  end of the budget (or the wait fails), the load throws the `CkModelsImportingException` marked as
+  `CkModelImportInProgress` (callers such as tenant setup retry); when the running imports cannot be read, it looks once
+  more and then throws it unmarked - a cache without the model is never published while its import may run. Only an
+  `Importing` row confirmed to have no running import (a failed import's leftover) is looked at once more and then
+  loaded as before, without the model. New `ICkCacheService.TryUnloadTenant` extension: drops a tenant's
   cache without the "CkCache for tenant not found" race of two concurrent invalidations (`IsTenantLoaded` + `Unload`);
   used at every invalidation in this repository. Covered by `CkCacheLoadDuringImportTests`,
   `TenantRepositoryCacheLoadDuringImportTests` and `ModelLoaderServiceCompatibilityTests`.
