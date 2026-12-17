@@ -227,6 +227,49 @@ public sealed class RuntimeReadGuardTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Off", null, 1000, false, false)]
+    [InlineData("Warn", null, 1000, false, true)]
+    [InlineData("Enforce", 50, 1000, true, true)]
+    [InlineData("Enforce", 50, 0, true, true)]
+    [InlineData("Enforce", 50, 7, true, true)]
+    public void AggregationLimits_FollowTheModeMaxResultTakeAndMaxGroups(string mode, int? maxResultTake,
+        int maxGroups, bool enforce, bool bounded)
+    {
+        // AB#8917: entities bounded by MaxResultTake (no new key), groups by MaxGroups (below 1: default 1000).
+        _options.Mode = mode;
+        _options.MaxResultTake = maxResultTake;
+        _options.MaxGroups = maxGroups;
+
+        var limits = _guard.ResolveAggregationLimits(Tenant);
+
+        if (!bounded)
+        {
+            Assert.Null(limits);
+            return;
+        }
+
+        Assert.NotNull(limits);
+        Assert.Equal(maxResultTake, limits.MaxEntities);
+        Assert.Equal(maxGroups > 0 ? maxGroups : RuntimeReadGuardOptions.DefaultMaxGroups, limits.MaxGroups);
+        Assert.Equal(enforce, limits.Enforce);
+    }
+
+    [Fact]
+    public void AggregationAboveLimit_IsLoggedWithEvent41006()
+    {
+        _options.Mode = "Warn";
+        var limits = _guard.ResolveAggregationLimits(Tenant)!;
+
+        limits.OnExceeded!(new RuntimeAggregationLimitExceeded(CkType, RuntimeAggregationLimitKind.Groups, 1000, 1001,
+            false));
+
+        var warning = Assert.Single(_logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.AggregationAboveLimit);
+        Assert.Equal(41006, warning.EventId.Id);
+        Assert.Equal(CkType, warning.State["CkTypeId"]);
+        Assert.Equal(Tenant, warning.State["TenantId"]);
+    }
+
+    [Theory]
     [InlineData("Off", RuntimeReadGuardMode.Off)]
     [InlineData(" warn ", RuntimeReadGuardMode.Warn)]
     [InlineData("OFF", RuntimeReadGuardMode.Off)]

@@ -105,4 +105,19 @@ public sealed class RuntimeReadGuardOptions
     ///     <see cref="MaxTake" />: that is the guard's bound of one read and the page size of the paged node reads.
     /// </summary>
     public int? MaxResultTake { get; set; }
+
+    /// <summary>The default of <see cref="MaxGroups" /> (AB#8917).</summary>
+    public const int DefaultMaxGroups = 1000;
+
+    /// <summary>
+    ///     AB#8917: the largest number of groups a grouping aggregation through the engine may yield. Above it the
+    ///     aggregation is reported in <see cref="RuntimeReadGuardMode.Warn" /> and refused in
+    ///     <see cref="RuntimeReadGuardMode.Enforce" /> (<c>RuntimeAggregationLimitExceededException</c>). Default
+    ///     <see cref="DefaultMaxGroups" />; a value below 1 is treated as the default. The entities an aggregation may
+    ///     load are bounded by <see cref="MaxResultTake" /> (unset: not bounded).
+    /// </summary>
+    public int MaxGroups { get; set; } = DefaultMaxGroups;
+
+    /// <summary>The effective group limit.</summary>
+    internal int EffectiveMaxGroups => MaxGroups > 0 ? MaxGroups : DefaultMaxGroups;
 }

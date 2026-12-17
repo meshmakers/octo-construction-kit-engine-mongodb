@@ -11,6 +11,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 
 using MongoDB.Bson;
 using TestCkModel.Generated.Test.v1;
@@ -514,6 +515,117 @@ public class DataPermissionEnforcementTests(DataPermissionTestFixture fixture)
         {
             fixture.Resolver.Table = RtDataPolicyTable.Empty;
         }
+    }
+
+    /// <summary>
+    ///     AB#8917: the aggregation bound counts what the caller may see. Four countries of Employee2 (inserted first)
+    ///     and two of Employee1 below one continent; Country is owned-only for TestEmployee. Under an enforced bound of
+    ///     2 entities (load limit 3) Employee1 gets the same filtered aggregate as without a bound - by type and through
+    ///     the association navigation, whose bounded load ($limit) runs after the data-permission filter - while the
+    ///     unrestricted system caller, who sees all six, is refused.
+    /// </summary>
+    [Fact]
+    public async Task BoundedAggregation_OfARestrictedCaller_IsTheFilteredAggregate()
+    {
+        fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        await fixture.ClearCollectionAsync();
+        var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
+
+        OctoObjectId continentId;
+        using (var session = await repository.GetSessionAsync())
+        {
+            session.StartTransaction();
+            var continent = await repository.CreateTransientRtEntityAsync<RtContinent>();
+            continent.RtId = OctoObjectId.GenerateNewId();
+            continent.Name = "Bound-Continent";
+            await repository.InsertOneRtEntityAsync(session, continent);
+            await session.CommitTransactionAsync();
+            continentId = continent.RtId;
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            await InsertCountryAsync(repository, Employee2, $"E2-{i}", continentId);
+        }
+
+        await InsertCountryAsync(repository, Employee1, "E1-a", continentId);
+        await InsertCountryAsync(repository, Employee1, "E1-b", continentId);
+
+        fixture.Resolver.Table = new RtDataPolicyTable(
+        [
+            new RtDataPolicyRule("test.countries",
+                new HashSet<string> { TestCkIds.RtCkCountryTypeId.SemanticVersionedFullName },
+                [RtDataAction.Read], OwnedOnly: true, AuditOnly: false, new HashSet<string> { "TestEmployee" })
+        ]);
+        var bound = new RuntimeAggregationLimits(2, 2, true);
+        try
+        {
+            // By type: the bounded aggregate equals the unbounded one of the same caller.
+            var plain = await AggregateCountriesByTypeAsync(repository, Employee1, null);
+            var bounded = await AggregateCountriesByTypeAsync(repository, Employee1, bound);
+            Assert.Equal(2, plain.Count);
+            Assert.Equal(plain, bounded);
+
+            // Association navigation: the same, although the first three loaded edges belong to Employee2.
+            var plainNav = await AggregateCountriesOfContinentAsync(repository, Employee1, continentId, null);
+            var boundedNav = await AggregateCountriesOfContinentAsync(repository, Employee1, continentId, bound);
+            Assert.Equal(2, plainNav.Count);
+            Assert.Equal(plainNav, boundedNav);
+
+            // The unrestricted caller sees six countries and is refused under the same bound on both paths.
+            await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
+                AggregateCountriesByTypeAsync(repository, null, bound));
+            await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
+                AggregateCountriesOfContinentAsync(repository, null, continentId, bound));
+        }
+        finally
+        {
+            fixture.Resolver.Table = RtDataPolicyTable.Empty;
+        }
+    }
+
+    private static RtEntityQueryOptions CountCountriesByIsoCode()
+    {
+        var options = RtEntityQueryOptions.Create();
+        options.AggregateFieldGroupBy("ISOCode").CountAttributePaths("Name");
+        options.AggregateResult().CountAttributePaths("Name");
+        return options;
+    }
+
+    private static string DescribeAggregate(long count, AggregationResult? result,
+        IEnumerable<FieldAggregationResult>? groups) =>
+        count + "|" + result?.Count + "|" + string.Join(";", (groups ?? []).Select(g =>
+            string.Join(",", g.Keys.Select(k => Convert.ToString(k, System.Globalization.CultureInfo.InvariantCulture))) +
+            "=" + g.Count));
+
+    private static async Task<(int Count, string Aggregate)> AggregateCountriesByTypeAsync(
+        TenantRepository repository, RtSecurityContext? caller, RuntimeAggregationLimits? limits)
+    {
+        using var scope = RuntimeAggregationBound.Use(limits);
+        using var session = caller == null
+            ? await repository.GetSessionAsync()
+            : await repository.GetSessionAsync(caller);
+        var query = await repository.CreateRtEntitiesByTypeQueryAsync<RtEntity>(session, TestCkIds.RtCkCountryTypeId,
+            CountCountriesByIsoCode());
+        var result = await query.ExecuteQuery(session);
+        return ((int)result.TotalCount,
+            DescribeAggregate(result.TotalCount, result.AggregationResult, result.FieldAggregationResult));
+    }
+
+    private static async Task<(int Count, string Aggregate)> AggregateCountriesOfContinentAsync(
+        TenantRepository repository, RtSecurityContext? caller, OctoObjectId continentId,
+        RuntimeAggregationLimits? limits)
+    {
+        using var scope = RuntimeAggregationBound.Use(limits);
+        using var session = caller == null
+            ? await repository.GetSessionAsync()
+            : await repository.GetSessionAsync(caller);
+        var query = await repository.CreateRtAssociationTargetsQueryAsync<RtEntity>(session, [continentId],
+            TestCkIds.RtCkContinentTypeId, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, null,
+            [TestCkIds.RtCkCountryTypeId], CountCountriesByIsoCode());
+        var result = (await query.ExecuteQuery(session, null, null)).Single().Value;
+        return ((int)result.TotalCount,
+            DescribeAggregate(result.TotalCount, result.AggregationResult, result.FieldAggregationResult));
     }
 
     private static async Task InsertCountryAsync(ITenantRepository repository,

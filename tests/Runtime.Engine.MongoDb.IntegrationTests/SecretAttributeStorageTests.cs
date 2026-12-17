@@ -15,6 +15,7 @@ using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Engine.CrateDb;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -289,6 +290,26 @@ public class SecretAttributeStorageTests(ImportTestCkModelFixture fixture)
         await QueryIdsAsync(repository, RtEntityQueryOptions.Create()
             .FieldFilter("Name", FieldFilterOperator.Equals, "x")
             .SortOrder("Name", SortOrders.Ascending));
+    }
+
+    [Fact]
+    public async Task Aggregations_OverSecrets_AreRefused_AlsoUnderAnAggregationBound()
+    {
+        // AB#8917: the bounded aggregation path keeps the Secret checks of AB#5533; they run first, before any bound.
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+        using var scope = RuntimeAggregationBound.Use(new RuntimeAggregationLimits(1, 1, true));
+
+        var groupBy = RtEntityQueryOptions.Create();
+        groupBy.AggregateFieldGroupBy("ApiKey");
+        await Assert.ThrowsAsync<SecretAttributeNotQueryableException>(() => QueryIdsAsync(repository, groupBy));
+
+        var sum = RtEntityQueryOptions.Create();
+        sum.AggregateFieldGroupBy("Name").CountAttributePaths("ApiKey");
+        await Assert.ThrowsAsync<SecretAttributeNotQueryableException>(() => QueryIdsAsync(repository, sum));
+
+        var count = RtEntityQueryOptions.Create();
+        count.AggregateResult().CountAttributePaths("PrimaryCredential.Value");
+        await Assert.ThrowsAsync<SecretAttributeNotQueryableException>(() => QueryIdsAsync(repository, count));
     }
 
     [Fact]

@@ -536,6 +536,13 @@ internal abstract class SingleOriginQuery<TKey, TEntity> : Query<TEntity>
             }
 
             AddPostStagesToPipeline(pipelineStageDefinitions);
+            if (AggregationLoadLimit is { } loadLimit)
+            {
+                // AB#8917: an enforced aggregation bound reads at most its limit + 1 documents; the excess is refused
+                // in FinalizeResults before anything is computed from them.
+                pipelineStageDefinitions.Add(PipelineStageDefinitionBuilder.Limit<TEntity>(loadLimit));
+            }
+
             pipelineStageDefinitions.AddRange(enrichmentStages);
             AddAttributeProjectionStage(pipelineStageDefinitions);
 

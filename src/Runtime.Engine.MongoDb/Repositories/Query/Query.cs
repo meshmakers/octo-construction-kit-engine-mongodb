@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
@@ -26,6 +27,19 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
 
     protected FieldAggregationInput? FieldAggregation { get; private set; }
     protected AggregationInput? ResultAggregation { get; private set; }
+
+    /// <summary>
+    ///     AB#8917: the bounds of this query's aggregation, captured when the query is built
+    ///     (<see cref="RuntimeAggregationBound.Current" />, else the host's read guard). Null: not bounded.
+    /// </summary>
+    internal RuntimeAggregationLimits? AggregationLimits { get; set; }
+
+    /// <summary>
+    ///     AB#8917: with an aggregation and enforced <see cref="AggregationLimits" />, the most documents an unpaged load
+    ///     reads (<see cref="RuntimeAggregationLimits.MaxEntities" /> + 1, enough to detect the excess); else null.
+    /// </summary>
+    protected int? AggregationLoadLimit =>
+        ResultAggregation != null || FieldAggregation != null ? AggregationLimits?.LoadLimit : null;
 
     protected override void AddPreFieldFilters(List<FilterDefinition<TEntity>> filters)
     {
