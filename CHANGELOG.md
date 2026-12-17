@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- AB#11227 Fix (breaking in Enforce): the two read paths outside the query filter honour the caller's read rule (data
+  policies and the default reader rule of AB#10501), a precondition for switching any cluster to Enforce.
+  - Subscriptions: new `ITenantRepository` overloads `WatchRtEntitiesAsync(IOctoSession, …)` and
+    `WatchToRtAssociationsAsync(IOctoSession, …)` judge the caller once, at subscribe time (change events bypass the
+    read filter). The caller must fully read the watched type and every type derived from it (an association: its
+    origin and its target type); otherwise the subscription is refused with the new `ReadAccessDeniedException`
+    (`DeniedCkTypeId` names the type). A type a policy grants only owned-only refuses too. In AuditOnly the subscription
+    starts and the would-deny read is published as `DataPermissions.DefaultReadViolation`. System sessions are not
+    judged. The overloads without a session stay for system-owned watches (mesh adapter triggers); every caller-requested
+    subscription must use the session overload. The decision is taken at subscribe time: a role removed later does not
+    end a running subscription.
+  - Autocomplete: `ExtractAutoCompleteValuesAsync` applies the caller's read filter before it groups the attribute
+    values (each row judged by its stored type), so a caller without a reader role gets no value in Enforce; system
+    sessions and unrestricted callers keep the unfiltered pipeline. It also maps the grouped result onto
+    `AutoCompleteText` (`text`, `occurrenceCount`): before, `Text` was always null and `OccurrenceCount` 0, so the
+    bot's attribute value aggregator stored empty values.
+  - Tests `DefaultReaderRuleSubscriptionTests`: role-less client and unrelated role refused / no value, reader role and
+    system subscribe and get every value, AuditOnly subscribes and reports.
+
 - AB#10501 Fix (breaking in Enforce): the read filter applies the default reader rule of the engine
   (`DataPermissions:DefaultReaders`, AuditOnly by default). With a default deny (`RtDataSecurityQueryFilter.DefaultDeny`,
   a caller outside the broad reader set) `DataSecurityFilterRenderer` leaves out the "unprotected type" branch: a row

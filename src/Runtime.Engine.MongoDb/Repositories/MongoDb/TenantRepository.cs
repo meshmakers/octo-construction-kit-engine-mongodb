@@ -1779,6 +1779,56 @@ internal class TenantRepository(
         return WatchToRtAssociationsAsync(originCkTypeId, targetCkTypeId, updateStreamFilter, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public async Task<IUpdateStream<RtEntity>> WatchRtEntitiesAsync(IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, WatchStreamFilter watchStreamFilter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(ckTypeId)).ConfigureAwait(false);
+        return await WatchRtEntitiesAsync<RtEntity>(ckTypeId, watchStreamFilter, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IUpdateStream<RtAssociation>> WatchToRtAssociationsAsync(IOctoSession session,
+        RtCkId<CkTypeId> originCkTypeId, RtCkId<CkTypeId> targetCkTypeId,
+        UpdateAssociationStreamFilter updateStreamFilter, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(originCkTypeId))
+            .ConfigureAwait(false);
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(targetCkTypeId))
+            .ConfigureAwait(false);
+        return WatchToRtAssociationsAsync(originCkTypeId, targetCkTypeId, updateStreamFilter, cancellationToken);
+    }
+
+    /// <summary>
+    ///     AB#10501: change events bypass the read filter, so a caller's subscription is judged once, at subscribe
+    ///     time. The caller must fully read the watched type and every type derived from it (the events may be of any
+    ///     of them): a type a data policy or the default reader rule (Enforce) denies, or grants owned-only, refuses
+    ///     the subscription. AuditOnly policies and the default reader rule in AuditOnly refuse nothing; the read is
+    ///     reported by <see cref="CreateSecurityFilterAsync(IOctoSession, CkTypeGraph, string)" />. System sessions
+    ///     and tenants without enforcement pass.
+    /// </summary>
+    private async Task EnsureSubscriptionReadableAsync(IOctoSession session, CkTypeGraph watchedTypeGraph)
+    {
+        var securityFilter = await CreateSecurityFilterAsync(session, watchedTypeGraph).ConfigureAwait(false);
+        if (securityFilter is not { HasEnforcement: true })
+        {
+            return;
+        }
+
+        var denied = SelfAndDerivedNames(watchedTypeGraph).FirstOrDefault(t => !securityFilter.IsFullyReadable(t));
+        if (denied != null)
+        {
+            throw ReadAccessDeniedException.Subscription(
+                watchedTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName, denied);
+        }
+    }
+
     #endregion Subscriptions
 
     #region Advanced functionality
@@ -1818,9 +1868,33 @@ internal class TenantRepository(
 
         var limit = new BsonDocument { { "$limit", takeCount } };
 
+        // AB#10501: the values are attribute values of the stored rows, so the caller's read filter applies first
+        // (data policies and the default reader rule; each row is judged by its stored type). Null for system sessions
+        // and callers the filter does not restrict: the pipeline is then the unfiltered one.
+        var securityPredicate = DataSecurityFilterRenderer.Build<RtEntity>(
+            await CreateSecurityFilterAsync(session, ckTypeGraph).ConfigureAwait(false));
+        var stages = new List<IPipelineStageDefinition>();
+        if (securityPredicate != null)
+        {
+            stages.Add(PipelineStageDefinitionBuilder.Match(securityPredicate));
+        }
+
+        stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, RtEntity>(match));
+        stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, BsonDocument>(sortByCount));
+        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, BsonDocument>(limit));
+        // $sortByCount yields { _id: <value>, count: <n> }; map it onto AutoCompleteText's stored names (camelCase
+        // convention), which it never matched before (AB#11227 test: Text was always null, OccurrenceCount 0).
+        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, AutoCompleteText>(new BsonDocument
+        {
+            {
+                "$project",
+                new BsonDocument { { "_id", 0 }, { "text", "$_id" }, { "occurrenceCount", "$count" } }
+            }
+        }));
+
         var collection = mongoDbRepositoryDataSource.GetRtDatabaseCollection<RtEntity>(ckTypeGraph);
         var result = collection.Aggregate(session,
-            PipelineDefinition<RtEntity, AutoCompleteText>.Create(match, sortByCount, limit));
+            new PipelineStagePipelineDefinition<RtEntity, AutoCompleteText>(stages));
         return await result.ToListAsync();
     }
 

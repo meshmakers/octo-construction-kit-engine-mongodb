@@ -520,7 +520,40 @@ public interface ITenantRepository : IRuntimeRepository
         UpdateAssociationStreamFilter updateStreamFilter,
         CancellationToken cancellationToken = default)
         where TOriginEntity : RtEntity, new() where TTargetEntity : RtEntity, new();
-    
+
+    /// <summary>
+    /// Creates a subscription to the update stream for the given construction kit type on behalf of the caller of
+    /// <paramref name="session" /> (AB#10501). Change events bypass the read filter, so the caller's read rule is
+    /// judged once, at subscribe time: the caller must fully read the type and every type derived from it (data
+    /// policies and the default reader rule). Otherwise the subscription is refused with a
+    /// <see cref="ReadAccessDeniedException" />. In AuditOnly the would-deny read is reported and the subscription
+    /// starts. System sessions are not judged. Use this overload for every subscription a caller requests; the
+    /// overloads without a session are for system-owned watches only.
+    /// </summary>
+    /// <param name="session">Session of the caller; its security context is judged</param>
+    /// <param name="ckTypeId">Construction kit type identifier</param>
+    /// <param name="watchStreamFilter">Filter for the update stream</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation</param>
+    /// <returns>Update stream object that can be used to receive updates</returns>
+    Task<IUpdateStream<RtEntity>> WatchRtEntitiesAsync(IOctoSession session, RtCkId<CkTypeId> ckTypeId,
+        WatchStreamFilter watchStreamFilter, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a subscription to the update stream for the given construction kit association on behalf of the caller
+    /// of <paramref name="session" /> (AB#10501). An association event names the ids of both ends, so the caller must
+    /// fully read the origin type and the target type (and the types derived from them); otherwise the subscription is
+    /// refused with a <see cref="ReadAccessDeniedException" />. System sessions are not judged.
+    /// </summary>
+    /// <param name="session">Session of the caller; its security context is judged</param>
+    /// <param name="originCkTypeId">Construction kit type identifier of the origin</param>
+    /// <param name="targetCkTypeId">Construction kit type identifier of the target</param>
+    /// <param name="updateStreamFilter">Filter for the update stream</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation</param>
+    /// <returns>Update stream object that can be used to receive updates</returns>
+    Task<IUpdateStream<RtAssociation>> WatchToRtAssociationsAsync(IOctoSession session,
+        RtCkId<CkTypeId> originCkTypeId, RtCkId<CkTypeId> targetCkTypeId,
+        UpdateAssociationStreamFilter updateStreamFilter, CancellationToken cancellationToken = default);
+
     #endregion Subscriptions
 
     #region Advanced functionality
