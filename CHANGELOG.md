@@ -8,8 +8,9 @@
   scalar or grouping aggregation (also on association targets) above `MaxEntities` or `MaxGroups` is reported to
   `OnExceeded` and, with `enforce`, refused with `RuntimeAggregationLimitExceededException` (`CkTypeId`: the runtime CK
   type id, without version) before any value or group
-  is computed; an unpaged single-origin aggregation then reads at most `MaxEntities + 1` documents. Groups are counted
-  with the grouping's own key equality and the count stops at `MaxGroups + 1`. Without a scope the host's runtime
+  is computed; an unpaged aggregation then reads at most `MaxEntities + 1` documents (an association navigation per
+  origin, after the data-permission filter). Groups are counted with the grouping's own key equality; with `enforce`
+  the count stops at `MaxGroups + 1`. Without a scope the host's runtime
   read guard (`AddRuntimeReadGuard`, mesh adapter) supplies the bounds: entities `RuntimeReadGuard:MaxResultTake`
   (unset: not bounded), groups the new `RuntimeReadGuard:MaxGroups` (default 1000); Warn reports (event 41006, metric
   `octo.engine.runtime_aggregation.above_limit`), Enforce refuses, Off is unbounded. **No scope and no read guard: no

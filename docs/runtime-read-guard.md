@@ -200,13 +200,15 @@ push-down is a follow-up). `RuntimeAggregationBound` bounds it:
 - **Read guard as fallback.** Without a scope, a host with `AddRuntimeReadGuard` (mesh adapter) uses
   `RuntimeReadGuard.ResolveAggregationLimits`: entities bounded by `MaxResultTake` (unset: not bounded), groups by
   `MaxGroups`; `Off` returns no bounds. The bounds are never counted twice: a scope replaces the fallback.
+  `Use(null)` sets no bounds of its own: the fallback applies within it, as without a scope.
 - **Neither:** not bounded, as before (engine-direct callers without a host guard, for example the MCP tools - known
   gap until they use the engine bound; their interim pre-count is AB#10356).
 
 The bounds are captured when `TenantRepository` builds the query (`Query.AggregationLimits`). Before any value is
 computed the loaded entities are counted against `MaxEntities`, the groups (with the grouping's own key equality) against
-`MaxGroups`, stopping at the limit + 1. In `Enforce` the unpaged load of an aggregation reads at most `MaxEntities` + 1
-documents (`$limit`), and an aggregation above a bound throws `RuntimeAggregationLimitExceededException` (`CkTypeId` -
+`MaxGroups` (in `Enforce` the group count stops at the limit + 1; in `Warn` every group is counted). In `Enforce` the
+unpaged load of an aggregation reads at most `MaxEntities` + 1 documents (`$limit`; for an association navigation per
+origin, after the filters including the data-permission filter), and an aggregation above a bound throws `RuntimeAggregationLimitExceededException` (`CkTypeId` -
 the runtime CK type id, for a navigation the target types joined by `,` -, `Kind` `Entities`/`Groups`, `Limit`). In
 `Warn` it runs unchanged. Both call `RuntimeAggregationLimits.OnExceeded`: the read guard logs a warning (event 41006,
 `RuntimeReadGuard.AggregationAboveLimit`, fields `CkTypeId`, `TenantId`, `LimitKind`, `Limit`, `Found`, `Mode`,

@@ -778,6 +778,14 @@ internal class MultipleOriginDirectAssociationsRtQuery<TTargetEntity> : Query<TT
 
                 pipelineStages.Add(new BsonDocument("$limit", limitValue));
             }
+            else if (AggregationLoadLimit is { } loadLimit)
+            {
+                // AB#8917: an unpaged aggregation with an enforced bound reads at most its limit + 1 targets per
+                // origin (after the filters, the data-permission filter included); more is refused in
+                // CalculateAggregations before anything is computed. The total count falls back to the array size,
+                // which is exact whenever the bound holds.
+                pipelineStages.Add(new BsonDocument("$limit", loadLimit));
+            }
 
             // AB#8902: the attribute selection, after every stage that chooses, filters (data permission included),
             // orders and limits the targets.

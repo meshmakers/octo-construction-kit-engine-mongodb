@@ -46,8 +46,8 @@ public sealed record RuntimeAggregationLimitExceeded(
 /// </summary>
 /// <param name="MaxEntities">
 ///     The largest number of entities one aggregation may load, or null for no bound. With
-///     <paramref name="Enforce" /> the unpaged load of a single-origin aggregation reads at most this value + 1
-///     documents.
+///     <paramref name="Enforce" /> the unpaged load of an aggregation (single origin, and per origin of an association
+///     navigation) reads at most this value + 1 documents.
 /// </param>
 /// <param name="MaxGroups">The largest number of groups a grouping aggregation may return, or null for no bound.</param>
 /// <param name="Enforce">
@@ -117,7 +117,8 @@ public static class RuntimeAggregationBound
 
     /// <summary>
     ///     Sets <paramref name="limits" /> for the current flow until the returned scope is disposed; the previous value
-    ///     is restored then. Null clears the bounds within the scope.
+    ///     is restored then. Null sets no bounds of its own: within the scope the host's read guard applies as the fallback,
+    ///     as without a scope (TenantRepository).
     /// </summary>
     public static IDisposable Use(RuntimeAggregationLimits? limits)
     {
@@ -129,7 +130,8 @@ public static class RuntimeAggregationBound
     /// <summary>
     ///     Checks <paramref name="entities" /> against <paramref name="limits" /> before an aggregation is computed: the
     ///     entity count, and for a grouping the number of distinct group keys (counted with the equality of the
-    ///     grouping, stopping at the bound + 1, so no more than that many keys are held). Reports to
+    ///     grouping; with Enforce it stops at the bound + 1, so no more than that many keys are held, in Warn it counts every
+    ///     key so that the report names the number found). Reports to
     ///     <see cref="RuntimeAggregationLimits.OnExceeded" />; throws <see cref="RuntimeAggregationLimitExceededException" />
     ///     with <see cref="RuntimeAggregationLimits.Enforce" />.
     /// </summary>

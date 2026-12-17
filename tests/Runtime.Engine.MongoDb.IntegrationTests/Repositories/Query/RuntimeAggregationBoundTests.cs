@@ -140,7 +140,7 @@ public class RuntimeAggregationBoundTests(ImportTestCkModelFixture fixture)
     }
 
     [Fact]
-    public async Task AssociationConnection_Aggregation_IsBounded_AndUnchangedBelowTheLimit()
+    public async Task AssociationConnection_Aggregation_IsBounded_LoadsAtMostLimitPlusOne_AndUnchangedBelowTheLimit()
     {
         var (repository, continentRtId) = await SeedAsync();
 
@@ -151,10 +151,24 @@ public class RuntimeAggregationBoundTests(ImportTestCkModelFixture fixture)
         Assert.Equal(plain.TotalCount, below.TotalCount);
         Assert.Equal(GroupCount, below.FieldAggregationResult!.Count());
 
+        // The unpaged navigation loads at most limit + 1 targets per origin ($limit in its target sub-pipeline):
+        // with 6 countries and a limit of 2 the bound sees 3 loaded entities, not 6.
+        const int maxEntities = 2;
+        var reports = new List<RuntimeAggregationLimitExceeded>();
         var entities = await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
-            RunAssociationAsync(repository, continentRtId, new RuntimeAggregationLimits(CountryCount - 1, null, true)));
+            RunAssociationAsync(repository, continentRtId,
+                new RuntimeAggregationLimits(maxEntities, null, true) { OnExceeded = reports.Add }));
         Assert.Equal(RuntimeAggregationLimitKind.Entities, entities.Kind);
         Assert.Contains("/Country", entities.CkTypeId, StringComparison.Ordinal);
+        Assert.True(CountryCount > maxEntities + 1);
+        Assert.Equal(maxEntities + 1, Assert.Single(reports).Found);
+
+        // Warn loads everything and reports the real number.
+        reports.Clear();
+        var warned = await RunAssociationAsync(repository, continentRtId,
+            new RuntimeAggregationLimits(maxEntities, null, false) { OnExceeded = reports.Add });
+        Assert.Equal(Describe(plain.FieldAggregationResult), Describe(warned.FieldAggregationResult));
+        Assert.Equal(CountryCount, Assert.Single(reports).Found);
 
         var groups = await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
             RunAssociationAsync(repository, continentRtId, new RuntimeAggregationLimits(null, GroupCount - 1, true)));
