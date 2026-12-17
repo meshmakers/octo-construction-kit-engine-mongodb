@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- AB#10501 Fix (breaking in Enforce): the read filter applies the default reader rule of the engine
+  (`DataPermissions:DefaultReaders`, AuditOnly by default). With a default deny (`RtDataSecurityQueryFilter.DefaultDeny`,
+  a caller outside the broad reader set) `DataSecurityFilterRenderer` leaves out the "unprotected type" branch: a row
+  passes only when its stored type is allowed, or owned-only and owned by the caller; with nothing readable the
+  predicate matches no row. The deep-graph pruning, the association count criteria and the interface query judge
+  types through the filter's `IsFullyReadable`, `IsProtected` and `IsAlwaysDenied`. In AuditOnly
+  `TenantRepository` publishes `DataPermissions.DefaultReadViolation` when the queried type or a derived type would be
+  denied (aggregated per tenant, subject, type and path), and also for the types the query reaches beyond its root:
+  direct association targets (`GetRtAssociationTargetsAsync`, both directions), the navigation targets of graph-by-type
+  queries and counts (`GetRtEntitiesGraphByTypeAsync`, `CountRtEntitiesGraphByTypeAsync`, nested navigations included)
+  and of graph-by-id queries (`GetRtEntitiesGraphByIdAsync`), and every node of a deep graph (both overloads, also
+  when an enforced data policy of the tenant prunes it). Each reached type that would be denied is reported once per
+  read under its own `CkTypeId`; with the rule `Off` or `Enforce` nothing is computed for it. Known limitations of the
+  survey: a legacy inbound navigation names its declared target type, not the origin type the query resolves; a
+  deep-graph association without a target type is not reported (`Enforce` denies it); a `GraphDirections.Any`
+  association read counts each target type twice in `octo.datapermissions.audit.violations` (the aggregated events are
+  not doubled). **Not covered yet:** watch subscriptions (`WatchRtEntitiesAsync`, association watch) apply no read filter; closing them is
+  part of the service wiring (AB#11219 S2) and a precondition for `Enforce` on any cluster. Needs the engine package of
+  the same change; merge the engine PR first. No CK model change.
+
 - AB#9629 New: optional `OctoSystemConfiguration.HeartbeatIntervalMs` (environment variable
   `OCTO_System__HeartbeatIntervalMs`, 500..3,600,000 ms) sets the heartbeat interval of the MongoDB driver for both
   repository clients (admin and user). Absent (the default), the driver's own default (10 s) applies, so production

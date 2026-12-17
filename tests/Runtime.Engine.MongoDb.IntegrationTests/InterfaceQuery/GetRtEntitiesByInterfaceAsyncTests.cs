@@ -350,6 +350,36 @@ public class GetRtEntitiesByInterfaceAsyncTests(InterfaceQueryFixture fixture)
         }
     }
 
+    // AB#10501 / AB#11221 (AC1): the default reader rule in Enforce closes the interface query for a caller without a
+    // reader role (rows and total count), while a reader role sees every implementer.
+    [Fact]
+    public async Task DefaultReaderRule_Enforce_RolelessCallerReadsNoImplementer()
+    {
+        var repository = await SeedAsync();
+        fixture.Resolver.DefaultReadPolicy = new RtDefaultReadPolicy(RtDefaultReadMode.Enforce,
+            RtDefaultReadPolicy.DefaultRoles, RtDefaultReadPolicy.DefaultRolesByModel,
+            RtDefaultReadPolicy.DefaultReplacementRolesByModel);
+        try
+        {
+            foreach (var inTransaction in new[] { true, false })
+            {
+                var outsider = await QueryAsync(repository, Named, RtEntityQueryOptions.Create(), 0, 50, true,
+                    inTransaction, Outsider);
+                Assert.Empty(outsider.Items);
+                Assert.Equal(0, outsider.TotalCount);
+
+                var reader = await QueryAsync(repository, Named, RtEntityQueryOptions.Create(), 0, 50, true,
+                    inTransaction, RtSecurityContext.ForUser("u-reader", ["TenantReader"]));
+                Assert.Equal(NameAscending.Length, reader.Items.Count());
+                Assert.Equal(NameAscending.Length, reader.TotalCount);
+            }
+        }
+        finally
+        {
+            fixture.Resolver.DefaultReadPolicy = null;
+        }
+    }
+
     [Fact]
     public async Task Security_HandComputed_RestrictedUserNeverSeesProtectedTypesOrForeignRecords()
     {

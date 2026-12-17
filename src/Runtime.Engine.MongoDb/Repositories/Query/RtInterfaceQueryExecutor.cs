@@ -185,10 +185,7 @@ internal sealed class RtInterfaceQueryExecutor(
             return false;
         }
 
-        var name = ckTypeId.SemanticVersionedFullName;
-        return filter.ProtectedCkTypeIds.Contains(name) &&
-               !filter.AllowedCkTypeIds.Contains(name) &&
-               !filter.OwnedOnlyCkTypeIds.Contains(name);
+        return filter.IsAlwaysDenied(ckTypeId.SemanticVersionedFullName);
     }
 
     /// <summary>
