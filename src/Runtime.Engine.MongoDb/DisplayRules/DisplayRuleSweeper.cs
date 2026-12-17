@@ -103,7 +103,7 @@ internal sealed class DisplayRuleSweeper(
             return rootTypeGraph;
         }
 
-        ckCacheService.Unload(tenantId);
+        ckCacheService.TryUnloadTenant(tenantId);
         await reloadCacheAsync().ConfigureAwait(false);
 
         if (ckCacheService.TryGetCkType(tenantId, rootCkTypeId, out rootTypeGraph) && rootTypeGraph != null)
