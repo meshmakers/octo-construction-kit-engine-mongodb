@@ -15,6 +15,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Secrets;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.PreDocumentModifications;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
@@ -1435,6 +1436,45 @@ internal class TenantRepository(
         return await executor.ExecuteAsync(session, plans, skip, take, includeTotalCount).ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    ///     AB#11227: the read by id applies the caller's read filter (enforced data policies and the default reader rule)
+    ///     like every query; before, it read the document by its id alone, so any caller read any entity whose id it
+    ///     knew. A denied entity reads as not found (null), as a query returns no row for it. System sessions and callers
+    ///     without an enforced restriction keep the plain id read (archived entities included, as before).
+    /// </remarks>
+    public override async Task<RtEntity?> GetRtEntityByRtIdAsync(IOctoSession session, RtEntityId rtEntityId)
+    {
+        return await GetRtEntityByRtIdFilteredAsync<RtEntity>(session, rtEntityId.CkTypeId, rtEntityId.RtId)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>AB#11227: applies the caller's read filter, see the non-generic overload.</remarks>
+    public override async Task<TEntity?> GetRtEntityByRtIdAsync<TEntity>(IOctoSession session, OctoObjectId rtId)
+        where TEntity : class
+    {
+        return await GetRtEntityByRtIdFilteredAsync<TEntity>(session, RtEntityExtensions.GetRtCkTypeId<TEntity>(),
+            rtId).ConfigureAwait(false);
+    }
+
+    private async Task<TEntity?> GetRtEntityByRtIdFilteredAsync<TEntity>(IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId) where TEntity : RtEntity, new()
+    {
+        var ckTypeGraph = await GetCkTypeGraphAsync(ckTypeId).ConfigureAwait(false);
+        var collection = mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(ckTypeGraph);
+        var securityFilter = DataSecurityFilterRenderer.Build<TEntity>(
+            await CreateSecurityFilterAsync(session, ckTypeGraph).ConfigureAwait(false));
+        if (securityFilter == null)
+        {
+            return await collection.DocumentAsync(session, rtId).ConfigureAwait(false);
+        }
+
+        var filter = Builders<TEntity>.Filter.And(Builders<TEntity>.Filter.BuildIdFilter(rtId), securityFilter);
+        var documents = await collection.FindManyAsync(session, filter, take: 1).ConfigureAwait(false);
+        return documents.FirstOrDefault();
+    }
+
     protected override async Task<IResultSet<TEntity>> GetRtEntitiesByIdAsync<TEntity>(IOctoSession session,
         RtCkId<CkTypeId> ckTypeId,
         IReadOnlyList<OctoObjectId> rtIds, RtEntityQueryOptions queryOptions,
@@ -1796,6 +1836,56 @@ internal class TenantRepository(
         return WatchToRtAssociationsAsync(originCkTypeId, targetCkTypeId, updateStreamFilter, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public async Task<IUpdateStream<RtEntity>> WatchRtEntitiesAsync(IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, WatchStreamFilter watchStreamFilter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(ckTypeId)).ConfigureAwait(false);
+        return await WatchRtEntitiesAsync<RtEntity>(ckTypeId, watchStreamFilter, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IUpdateStream<RtAssociation>> WatchToRtAssociationsAsync(IOctoSession session,
+        RtCkId<CkTypeId> originCkTypeId, RtCkId<CkTypeId> targetCkTypeId,
+        UpdateAssociationStreamFilter updateStreamFilter, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(originCkTypeId))
+            .ConfigureAwait(false);
+        await EnsureSubscriptionReadableAsync(session, await GetCkTypeGraphAsync(targetCkTypeId))
+            .ConfigureAwait(false);
+        return WatchToRtAssociationsAsync(originCkTypeId, targetCkTypeId, updateStreamFilter, cancellationToken);
+    }
+
+    /// <summary>
+    ///     AB#10501: change events bypass the read filter, so a caller's subscription is judged once, at subscribe
+    ///     time. The caller must fully read the watched type and every type derived from it (the events may be of any
+    ///     of them): a type a data policy or the default reader rule (Enforce) denies, or grants owned-only, refuses
+    ///     the subscription. AuditOnly policies and the default reader rule in AuditOnly refuse nothing; the read is
+    ///     reported by <see cref="CreateSecurityFilterAsync(IOctoSession, CkTypeGraph, string)" />. System sessions
+    ///     and tenants without enforcement pass.
+    /// </summary>
+    private async Task EnsureSubscriptionReadableAsync(IOctoSession session, CkTypeGraph watchedTypeGraph)
+    {
+        var securityFilter = await CreateSecurityFilterAsync(session, watchedTypeGraph).ConfigureAwait(false);
+        if (securityFilter is not { HasEnforcement: true })
+        {
+            return;
+        }
+
+        var denied = SelfAndDerivedNames(watchedTypeGraph).FirstOrDefault(t => !securityFilter.IsFullyReadable(t));
+        if (denied != null)
+        {
+            throw ReadAccessDeniedException.Subscription(
+                watchedTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName, denied);
+        }
+    }
+
     #endregion Subscriptions
 
     #region Advanced functionality
@@ -1835,9 +1925,28 @@ internal class TenantRepository(
 
         var limit = new BsonDocument { { "$limit", takeCount } };
 
+        // AB#10501: the values are attribute values of the stored rows, so the caller's read filter applies first
+        // (data policies and the default reader rule; each row is judged by its stored type). Null for system sessions
+        // and callers the filter does not restrict: the pipeline is then the unfiltered one.
+        var securityPredicate = DataSecurityFilterRenderer.Build<RtEntity>(
+            await CreateSecurityFilterAsync(session, ckTypeGraph).ConfigureAwait(false));
+        var stages = new List<IPipelineStageDefinition>();
+        if (securityPredicate != null)
+        {
+            stages.Add(PipelineStageDefinitionBuilder.Match(securityPredicate));
+        }
+
+        stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, RtEntity>(match));
+        stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, BsonDocument>(sortByCount));
+        // The result shape is unchanged on purpose: $sortByCount's { _id, count } is not mapped onto AutoCompleteText
+        // (Text stays null). Mapping it would turn the system-session attribute value aggregator job, which writes the
+        // values into the CK type's AutoCompleteValues that every caller reads, into a read bypass; that job needs a
+        // type-level read check first (known limitation).
+        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, AutoCompleteText>(limit));
+
         var collection = mongoDbRepositoryDataSource.GetRtDatabaseCollection<RtEntity>(ckTypeGraph);
         var result = collection.Aggregate(session,
-            PipelineDefinition<RtEntity, AutoCompleteText>.Create(match, sortByCount, limit));
+            new PipelineStagePipelineDefinition<RtEntity, AutoCompleteText>(stages));
         return await result.ToListAsync();
     }
 

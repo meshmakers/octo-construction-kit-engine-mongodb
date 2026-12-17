@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- AB#11227 Fix (breaking in Enforce): the two read paths outside the query filter honour the caller's read rule (data
+  policies and the default reader rule of AB#10501), a precondition for switching any cluster to Enforce.
+  - Subscriptions: new `ITenantRepository` overloads `WatchRtEntitiesAsync(IOctoSession, …)` and
+    `WatchToRtAssociationsAsync(IOctoSession, …)` judge the caller once, at subscribe time (change events bypass the
+    read filter). The caller must fully read the watched type and every type derived from it (an association: its
+    origin and its target type); otherwise the subscription is refused with the new `ReadAccessDeniedException`
+    (`DeniedCkTypeId` names the type). A type a policy grants only owned-only refuses too. In AuditOnly the subscription
+    starts and the would-deny read is published as `DataPermissions.DefaultReadViolation`. System sessions are not
+    judged. The overloads without a session stay for system-owned watches (mesh adapter triggers); every caller-requested
+    subscription must use the session overload. The decision is taken at subscribe time: a role removed later does not
+    end a running subscription.
+  - Autocomplete: `ExtractAutoCompleteValuesAsync` applies the caller's read filter before it groups the attribute
+    values (each row judged by its stored type), so a caller without a reader role gets no value in Enforce; system
+    sessions and unrestricted callers keep the unfiltered pipeline. Known limitation: the grouped result is still not
+    mapped onto `AutoCompleteText` (`Text` null, `OccurrenceCount` 0). Mapping it waits for a type-level read check in
+    the bot's attribute value aggregator, which runs on a system session and stores the values in the CK model.
+  - Point reads by id: `GetRtEntityByRtIdAsync` (both overloads) applies the caller's read filter like every query
+    (enforced data policies and the default reader rule in Enforce). An entity the caller may not read is returned as
+    `null`, exactly as a missing id; services that answer `null` with NotFound now do so for a hidden entity. Before, the
+    document was read by its id alone, so any caller who knew an id read it (Tyr's finding on AB#10501, CVSS 6.5). In
+    AuditOnly the entity is returned and the would-deny read is published. System sessions are not judged. Write checks
+    read raw with `GetRawRtEntitiesByRtIdAsync` (engine).
+  - Tests `DefaultReaderRuleSubscriptionTests`: role-less client and unrelated role refused / no value, reader role and
+    system subscribe and get every value, AuditOnly subscribes and reports.
+  - Known limitation: the mesh adapter's `FromWatchRtEntity` trigger stays on the sessionless overload as a
+    system-owned watch, so the read rule does not judge it. Pipelines are configured only with privileged roles
+    (communication management), which read every open type anyway (decision for AB#11219, tracked on S6). Details in
+    octo-construction-kit-engine `docs/data-permissions.md`.
+
 - AB#8917 New: aggregation bound of the runtime queries (Feature AB#10603). `RuntimeAggregationBound.Use(new
   RuntimeAggregationLimits(maxEntities, maxGroups, enforce) { OnExceeded = ... })` sets the bounds of an asynchronous
   flow (AsyncLocal; the asset repository sets them per GraphQL request); a query captures them when it is built. A
