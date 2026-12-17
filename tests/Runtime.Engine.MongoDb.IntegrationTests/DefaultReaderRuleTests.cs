@@ -362,10 +362,31 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
             OwnedOnly: false, AuditOnly: true, new HashSet<string> { "TestOther" })
     ]);
 
-    /// <summary>Continents with a navigation to their child Countries (graph by type), optionally with a count criterion.</summary>
+    // The same grant plus an enforced policy on StateOrProvince that grants the Outsider nothing: any enforced policy
+    // makes the deep graph take its prune branch.
+    private static readonly RtDataPolicyTable ContinentOnlyGrantWithEnforcedPolicy = new(
+    [
+        ContinentOnlyGrant.Rules[0],
+        new RtDataPolicyRule("test.states", new HashSet<string>
+            {
+                TestCkIds.RtCkStateOrProvinceTypeId.SemanticVersionedFullName
+            }, [RtDataAction.Read], OwnedOnly: false, AuditOnly: false, new HashSet<string> { "TestEmployee" })
+    ]);
+
+    /// <summary>
+    ///     Continents with a navigation to their child Countries (graph by type, or graph by id of the seeded Continent),
+    ///     optionally with a count criterion. <paramref name="keepRoots" /> uses <see cref="NavigationFilterMode.Include" />,
+    ///     so a Continent without readable children stays in the result (the default mode drops it).
+    /// </summary>
     private async Task<IResultSet<RtEntityGraphItem>> ContinentsWithChildrenAsync(Seed seed, RtSecurityContext caller,
-        AssociationCountFilter? countFilter)
+        AssociationCountFilter? countFilter, bool byId = false, bool keepRoots = false)
     {
+        var options = RtEntityQueryOptions.Create();
+        if (keepRoots)
+        {
+            options.UseNavigationFilterMode(NavigationFilterMode.Include);
+        }
+
         var ckCacheService = fixture.GetService<ICkCacheService>();
         var continentGraph = ckCacheService.GetRtCkType(seed.Repository.TenantId, TestCkIds.RtCkContinentTypeId);
         var children = continentGraph.Associations.In.All.First(a => a.NavigationPropertyName == "Children");
@@ -381,8 +402,11 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
         {
             AssociationCountFilter = countFilter
         };
-        return await AsAsync(seed, caller, s => seed.Repository.GetRtEntitiesGraphByTypeAsync(s,
-            TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create(), [pair]));
+        return byId
+            ? await AsAsync(seed, caller, s => seed.Repository.GetRtEntitiesGraphByIdAsync(s,
+                TestCkIds.RtCkContinentTypeId, [seed.Continent], options, [pair]))
+            : await AsAsync(seed, caller, s => seed.Repository.GetRtEntitiesGraphByTypeAsync(s,
+                TestCkIds.RtCkContinentTypeId, options, [pair]));
     }
 
     private static int ChildrenOf(IResultSet<RtEntityGraphItem> result) =>
@@ -399,6 +423,11 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
         {
             var atLeastOne = new AssociationCountFilter(FieldFilterOperator.GreaterEqualThan, 1);
             Assert.Single((await ContinentsWithChildrenAsync(seed, TenantReader, atLeastOne)).Items);
+            // Positive control: the Outsider reads the Continent itself (the grant works) ...
+            var continent = Assert.Single(
+                (await ContinentsWithChildrenAsync(seed, Outsider, null, keepRoots: true)).Items);
+            Assert.Equal(seed.Continent, continent.RtId);
+            // ... but none of its Countries count.
             Assert.Empty((await ContinentsWithChildrenAsync(seed, Outsider, atLeastOne)).Items);
         });
     }
@@ -411,7 +440,15 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
         await WithAsync(Policy(RtDefaultReadMode.Enforce), ContinentOnlyGrant, async () =>
         {
             Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, TenantReader, null)));
-            Assert.Equal(0, ChildrenOf(await ContinentsWithChildrenAsync(seed, Outsider, null)));
+            // Positive control: the Outsider gets the Continent row, only its navigated Countries are cut.
+            var outsider = await ContinentsWithChildrenAsync(seed, Outsider, null, keepRoots: true);
+            Assert.Equal(seed.Continent, Assert.Single(outsider.Items).RtId);
+            Assert.Equal(0, ChildrenOf(outsider));
+            // Default mode: a Continent without readable children is dropped.
+            Assert.Empty((await ContinentsWithChildrenAsync(seed, Outsider, null)).Items);
+            // Graph by id: the reader sees both Countries, the Outsider none.
+            Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, TenantReader, null, byId: true)));
+            Assert.Equal(0, ChildrenOf(await ContinentsWithChildrenAsync(seed, Outsider, null, byId: true)));
         });
     }
 
@@ -420,12 +457,15 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
     [Theory]
     [InlineData("targets")]
     [InlineData("deepGraph")]
+    [InlineData("deepGraphPruned")]
     [InlineData("navigation")]
+    [InlineData("navigationById")]
     public async Task AuditOnly_PublishesTheReachedTypesItWouldDeny(string path)
     {
         var seed = await SeedAsync();
         var caller = RtSecurityContext.ForUser("user-reach-" + Guid.NewGuid().ToString("N"), ["TestOther"]);
-        await WithAsync(Policy(RtDefaultReadMode.AuditOnly), ContinentOnlyGrant, async () =>
+        var table = path == "deepGraphPruned" ? ContinentOnlyGrantWithEnforcedPolicy : ContinentOnlyGrant;
+        await WithAsync(Policy(RtDefaultReadMode.AuditOnly), table, async () =>
         {
             switch (path)
             {
@@ -439,6 +479,15 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
                     Assert.True((await AsAsync(seed, caller, s => seed.Repository.GetRtDeepGraphAsync(s,
                         [seed.Continent], TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create()))).Items
                         .Count() >= 4);
+                    break;
+                case "deepGraphPruned":
+                    // The enforced policy prunes the State; the Countries stay (AuditOnly of the default rule).
+                    var pruned = await AsAsync(seed, caller, s => seed.Repository.GetRtDeepGraphAsync(s,
+                        [seed.Continent], TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create()));
+                    Assert.Equal(2, pruned.Items.Count(r => r.Id.CkTypeId.SemanticVersionedFullName == CountryTypeId));
+                    break;
+                case "navigationById":
+                    Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, caller, null, byId: true)));
                     break;
                 default:
                     Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, caller, null)));

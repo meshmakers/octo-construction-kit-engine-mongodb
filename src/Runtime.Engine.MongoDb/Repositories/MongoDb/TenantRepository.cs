@@ -394,6 +394,9 @@ internal class TenantRepository(
         }
     }
 
+    private static bool AuditsDefaultRead(RtDataSecurityQueryFilter? securityFilter) =>
+        securityFilter?.DefaultReadAudit != null;
+
     private static IEnumerable<string> SelfAndDerivedNames(CkTypeGraph typeGraph) =>
         typeGraph.GetAllDerivedTypes(true).Select(t => t.ToRtCkId().SemanticVersionedFullName);
 
@@ -1119,6 +1122,8 @@ internal class TenantRepository(
         }
 
         var unpaged = await hierarchicalDeepRtGraphQuery.ExecuteQuery(session);
+        // An enforced data policy in the tenant prunes here; AuditOnly of the default rule still names the nodes.
+        await PublishReachedTypesDefaultReadAuditAsync(session, securityFilter, DeepGraphNodeTypeNames(unpaged.Items));
         return ObserveRead(await PruneDeepGraphAsync(session, securityFilter!, unpaged.Items, skip, take),
             RuntimeReadKinds.DeepGraph, originCkTypeId, take, null);
     }
@@ -1152,6 +1157,8 @@ internal class TenantRepository(
 
         // AB#6734: prune first, page afterwards (see the parameterless overload).
         var unpaged = await directedQuery.ExecuteQuery(session);
+        // An enforced data policy in the tenant prunes here; AuditOnly of the default rule still names the nodes.
+        await PublishReachedTypesDefaultReadAuditAsync(session, securityFilter, DeepGraphNodeTypeNames(unpaged.Items));
         return ObserveRead(await PruneDeepGraphAsync(session, securityFilter, unpaged.Items, skip, take),
             RuntimeReadKinds.DeepGraph, originCkTypeId, take, null);
     }
@@ -1420,8 +1427,11 @@ internal class TenantRepository(
 
         var securityQueryFilter = await CreateSecurityFilterAsync(session, ckTypeGraph);
         // Navigation lookups apply the filter to the reached types: AuditOnly names those it would deny (AC4).
-        await PublishReachedTypesDefaultReadAuditAsync(session, securityQueryFilter,
-            await NavigationTargetTypeNamesAsync(navigationPairs));
+        if (AuditsDefaultRead(securityQueryFilter))
+        {
+            await PublishReachedTypesDefaultReadAuditAsync(session, securityQueryFilter,
+                await NavigationTargetTypeNamesAsync(navigationPairs));
+        }
         var query =
             new SingleOriginRtQuery<RtEntityGraphItem>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
@@ -1506,7 +1516,15 @@ internal class TenantRepository(
             new SingleOriginRtQuery<RtEntityGraphItem>(metricsContext, ckCacheService, TenantId, ckTypeGraph,
                 mongoDbRepositoryDataSource,
                 queryOptions.Language, queryOptions.GlobalFilter?.IncludeArchived ?? false, _logger);
-        query.AddSecurityFilter(await CreateSecurityFilterAsync(session, ckTypeGraph));
+        var securityQueryFilter = await CreateSecurityFilterAsync(session, ckTypeGraph);
+        // Navigation lookups apply the filter to the reached types: AuditOnly names those it would deny (AC4).
+        if (AuditsDefaultRead(securityQueryFilter))
+        {
+            await PublishReachedTypesDefaultReadAuditAsync(session, securityQueryFilter,
+                await NavigationTargetTypeNamesAsync(roleIdDirectionPairs));
+        }
+
+        query.AddSecurityFilter(securityQueryFilter);
         query.AddFieldFilterCriteria(queryOptions);
         query.AddIdFilter(rtIds);
         query.AddTextSearchFilter(queryOptions.TextSearchFilter);

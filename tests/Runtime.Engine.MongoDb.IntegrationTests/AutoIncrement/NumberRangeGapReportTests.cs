@@ -453,7 +453,8 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
 
     /// <summary>
     ///     AB#10501 / AB#11221 (AC1): with the default deny of the default reader rule (a caller outside the reader set,
-    ///     nothing readable) the report reads no document of the range's sources; without a filter it reads all five.
+    ///     only the range itself readable) the report reads no document of the range's sources; without a filter it
+    ///     reads all five.
     /// </summary>
     [Fact]
     public async Task DefaultReaderRule_DefaultDeny_ReportsNoDocument()
@@ -466,8 +467,13 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
             var tenantId = database.DatabaseNamespace.DatabaseName;
             var dataSource = new MongoDbRepositoryDataSource(NullLogger<MongoDbRepositoryDataSource>.Instance,
                 fixture.GetService<IAdminRepositoryAccess>().GetRepositoryClient(tenantId), tenantId, tenantId);
-            var denyAll = new Contracts.DataPermissions.RtDataSecurityQueryFilter([], [], [], "client-roleless", [],
-                DefaultDeny: true);
+            // The caller may read the range itself (System/AutoIncrement allowed), so the report runs and only the
+            // documents of the source type are denied.
+            var counterType = fixture.GetService<ICkCacheService>()
+                .GetRtCkType(tenantId, SystemCkIds.CkAutoIncrementTypeId.ToRtCkId()).CkTypeId.ToRtCkId()
+                .SemanticVersionedFullName;
+            var denySources = new Contracts.DataPermissions.RtDataSecurityQueryFilter([], [counterType], [],
+                "client-roleless", [], DefaultDeny: true);
 
             async Task<NumberRangeGapReport?> RunAsync(Contracts.DataPermissions.RtDataSecurityQueryFilter? filter)
             {
@@ -481,8 +487,9 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
             Assert.NotNull(open);
             Assert.Equal(5, open.DocumentCount);
 
-            var denied = await RunAsync(denyAll);
-            Assert.Equal(0, denied?.DocumentCount ?? 0);
+            var denied = await RunAsync(denySources);
+            Assert.NotNull(denied);
+            Assert.Equal(0, denied.DocumentCount);
         });
     }
 

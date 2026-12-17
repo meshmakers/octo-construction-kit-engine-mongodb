@@ -10,8 +10,15 @@
   types through the filter's `IsFullyReadable`, `IsProtected` and `IsAlwaysDenied`. In AuditOnly
   `TenantRepository` publishes `DataPermissions.DefaultReadViolation` when the queried type or a derived type would be
   denied (aggregated per tenant, subject, type and path), and also for the types the query reaches beyond its root:
-  direct association targets, navigation targets of a graph-by-type query and the nodes of a deep graph. **Not
-  covered yet:** watch subscriptions (`WatchRtEntitiesAsync`, association watch) apply no read filter; closing them is
+  direct association targets (`GetRtAssociationTargetsAsync`, both directions), the navigation targets of graph-by-type
+  queries and counts (`GetRtEntitiesGraphByTypeAsync`, `CountRtEntitiesGraphByTypeAsync`, nested navigations included)
+  and of graph-by-id queries (`GetRtEntitiesGraphByIdAsync`), and every node of a deep graph (both overloads, also
+  when an enforced data policy of the tenant prunes it). Each reached type that would be denied is reported once per
+  read under its own `CkTypeId`; with the rule `Off` or `Enforce` nothing is computed for it. Known limitations of the
+  survey: a legacy inbound navigation names its declared target type, not the origin type the query resolves; a
+  deep-graph association without a target type is not reported (`Enforce` denies it); a `GraphDirections.Any`
+  association read counts each target type twice in `octo.datapermissions.audit.violations` (the aggregated events are
+  not doubled). **Not covered yet:** watch subscriptions (`WatchRtEntitiesAsync`, association watch) apply no read filter; closing them is
   part of the service wiring (AB#11219 S2) and a precondition for `Enforce` on any cluster. Needs the engine package of
   the same change; merge the engine PR first. No CK model change.
 
