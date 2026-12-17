@@ -71,6 +71,15 @@ internal class TenantRepository(
     /// </summary>
     internal RuntimeReadGuard? ReadGuard { get; set; } = runtimeReadGuard;
 
+    /// <summary>
+    ///     AB#8917: the aggregation bounds of a runtime query built now - the caller's
+    ///     (<see cref="RuntimeAggregationBound.Current" />, e.g. the asset repository's per request), else the host's
+    ///     <see cref="ReadGuard" /> (engine-direct callers such as the mesh adapter), else none: without both an
+    ///     aggregation is not bounded, as before.
+    /// </summary>
+    private RuntimeAggregationLimits? CurrentAggregationLimits() =>
+        RuntimeAggregationBound.Current ?? ReadGuard?.ResolveAggregationLimits(TenantId);
+
     /// <summary>Reports a single-origin read to the <see cref="ReadGuard" /> (AB#9824) and returns its result unchanged.</summary>
     private IResultSet<TDocument> ObserveRead<TDocument>(IResultSet<TDocument> result, string readKind,
         RtCkId<CkTypeId> ckTypeId, int? take, int? keyCount)
@@ -940,6 +949,7 @@ internal class TenantRepository(
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
+        query.AggregationLimits = CurrentAggregationLimits();
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddAttributeSelection(queryOptions);
         query.SetSecurityPreFilter(DataSecurityFilterRenderer.Build<TTargetEntity>(securityFilter));
@@ -1091,6 +1101,7 @@ internal class TenantRepository(
         hierarchicalRtQuery.AddPostStagesToPipeline(queryOptions.SortOrders);
         hierarchicalRtQuery.AddFieldAggregation(queryOptions.FieldAggregation);
         hierarchicalRtQuery.AddResultAggregation(queryOptions.ResultAggregation);
+        hierarchicalRtQuery.AggregationLimits = CurrentAggregationLimits();
         hierarchicalRtQuery.AddGeospatialFilters(queryOptions.GeospatialFilters);
         hierarchicalRtQuery.AddAttributeSelection(queryOptions);
         hierarchicalRtQuery.SetSecurityPreFilter(
@@ -1143,6 +1154,7 @@ internal class TenantRepository(
         hierarchicalRtQuery.AddPostStagesToPipeline(queryOptions.SortOrders);
         hierarchicalRtQuery.AddFieldAggregation(queryOptions.FieldAggregation);
         hierarchicalRtQuery.AddResultAggregation(queryOptions.ResultAggregation);
+        hierarchicalRtQuery.AggregationLimits = CurrentAggregationLimits();
         hierarchicalRtQuery.AddGeospatialFilters(queryOptions.GeospatialFilters);
         hierarchicalRtQuery.AddAttributeSelection(queryOptions);
         hierarchicalRtQuery.SetSecurityPreFilter(
@@ -1172,6 +1184,7 @@ internal class TenantRepository(
         hierarchicalDeepRtGraphQuery.AddPostStagesToPipeline(queryOptions.SortOrders);
         hierarchicalDeepRtGraphQuery.AddFieldAggregation(queryOptions.FieldAggregation);
         hierarchicalDeepRtGraphQuery.AddResultAggregation(queryOptions.ResultAggregation);
+        hierarchicalDeepRtGraphQuery.AggregationLimits = CurrentAggregationLimits();
         hierarchicalDeepRtGraphQuery.AddGeospatialFilters(queryOptions.GeospatialFilters);
 
         if (!enforce)
@@ -1374,6 +1387,7 @@ internal class TenantRepository(
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
+        query.AggregationLimits = CurrentAggregationLimits();
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
@@ -1446,6 +1460,7 @@ internal class TenantRepository(
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
+        query.AggregationLimits = CurrentAggregationLimits();
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddAttributeSelection(queryOptions);
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
@@ -1504,6 +1519,7 @@ internal class TenantRepository(
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
+        query.AggregationLimits = CurrentAggregationLimits();
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(navigationPairs, queryOptions.NavigationFilterMode);
         query.AddAttributeSelection(queryOptions);
@@ -1593,6 +1609,7 @@ internal class TenantRepository(
         query.AddPostStagesToPipeline(queryOptions.SortOrders);
         query.AddFieldAggregation(queryOptions.FieldAggregation);
         query.AddResultAggregation(queryOptions.ResultAggregation);
+        query.AggregationLimits = CurrentAggregationLimits();
         query.AddGeospatialFilters(queryOptions.GeospatialFilters);
         query.AddNavigationProperties(roleIdDirectionPairs);
         query.AddAttributeSelection(queryOptions);

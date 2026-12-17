@@ -67,6 +67,12 @@ internal sealed class RuntimeReadGuardMetrics
     /// <summary>Counter name of the unknown-caller reports left out because the table was full.</summary>
     public const string DroppedUnknownCallerMetricName = "octo.engine.runtime_read.unknown_caller_dropped";
 
+    /// <summary>
+    ///     AB#8917: aggregations above <c>RuntimeReadGuard:MaxResultTake</c> (entities) or <c>RuntimeReadGuard:MaxGroups</c>
+    ///     (groups), labelled by <c>limit_kind</c> and <c>mode</c> (warn = reported, enforce = refused).
+    /// </summary>
+    public const string AggregationAboveLimitMetricName = "octo.engine.runtime_aggregation.above_limit";
+
     /// <summary>Label names.</summary>
     public const string TenantLabel = "tenant";
 
@@ -98,6 +104,7 @@ internal sealed class RuntimeReadGuardMetrics
     private readonly SeriesTable<BatchKey, byte> _batches = new();
     private readonly Histogram<long> _effectiveTake;
     private long _droppedUnknownCallerReports;
+    private readonly Counter<long> _aggregationAboveLimit;
 
     public RuntimeReadGuardMetrics(IMeterFactory meterFactory)
     {
@@ -121,7 +128,18 @@ internal sealed class RuntimeReadGuardMetrics
             unit: "{read}",
             description: "Unbounded reads without execution not reported because the unknown-caller table of the " +
                          "runtime read guard was full of active tenant/CK type pairs.");
+        _aggregationAboveLimit = meter.CreateCounter<long>(
+            AggregationAboveLimitMetricName,
+            unit: "{aggregation}",
+            description: "Runtime aggregations through the engine above RuntimeReadGuard:MaxResultTake (entities) or " +
+                         "RuntimeReadGuard:MaxGroups (groups); mode warn = reported, enforce = refused.");
     }
+
+    /// <summary>Counts one aggregation above a bound (<see cref="AggregationAboveLimitMetricName" />).</summary>
+    public void RecordAggregationAboveLimit(RuntimeAggregationLimitKind kind, string mode) =>
+        _aggregationAboveLimit.Add(1,
+            new KeyValuePair<string, object?>("limit_kind", kind == RuntimeAggregationLimitKind.Groups ? "groups" : "entities"),
+            new KeyValuePair<string, object?>("mode", mode));
 
     /// <summary>How many unknown-caller reports were left out (<see cref="DroppedUnknownCallerMetricName" />).</summary>
     public long DroppedUnknownCallerReports => Interlocked.Read(ref _droppedUnknownCallerReports);
