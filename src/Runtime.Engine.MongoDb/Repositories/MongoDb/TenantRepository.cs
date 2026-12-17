@@ -1921,16 +1921,11 @@ internal class TenantRepository(
 
         stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, RtEntity>(match));
         stages.Add(new BsonDocumentPipelineStageDefinition<RtEntity, BsonDocument>(sortByCount));
-        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, BsonDocument>(limit));
-        // $sortByCount yields { _id: <value>, count: <n> }; map it onto AutoCompleteText's stored names (camelCase
-        // convention), which it never matched before (AB#11227 test: Text was always null, OccurrenceCount 0).
-        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, AutoCompleteText>(new BsonDocument
-        {
-            {
-                "$project",
-                new BsonDocument { { "_id", 0 }, { "text", "$_id" }, { "occurrenceCount", "$count" } }
-            }
-        }));
+        // The result shape is unchanged on purpose: $sortByCount's { _id, count } is not mapped onto AutoCompleteText
+        // (Text stays null). Mapping it would turn the system-session attribute value aggregator job, which writes the
+        // values into the CK type's AutoCompleteValues that every caller reads, into a read bypass; that job needs a
+        // type-level read check first (known limitation).
+        stages.Add(new BsonDocumentPipelineStageDefinition<BsonDocument, AutoCompleteText>(limit));
 
         var collection = mongoDbRepositoryDataSource.GetRtDatabaseCollection<RtEntity>(ckTypeGraph);
         var result = collection.Aggregate(session,

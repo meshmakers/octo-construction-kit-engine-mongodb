@@ -15,9 +15,9 @@
     end a running subscription.
   - Autocomplete: `ExtractAutoCompleteValuesAsync` applies the caller's read filter before it groups the attribute
     values (each row judged by its stored type), so a caller without a reader role gets no value in Enforce; system
-    sessions and unrestricted callers keep the unfiltered pipeline. It also maps the grouped result onto
-    `AutoCompleteText` (`text`, `occurrenceCount`): before, `Text` was always null and `OccurrenceCount` 0, so the
-    bot's attribute value aggregator stored empty values.
+    sessions and unrestricted callers keep the unfiltered pipeline. Known limitation: the grouped result is still not
+    mapped onto `AutoCompleteText` (`Text` null, `OccurrenceCount` 0). Mapping it waits for a type-level read check in
+    the bot's attribute value aggregator, which runs on a system session and stores the values in the CK model.
   - Point reads by id: `GetRtEntityByRtIdAsync` (both overloads) applies the caller's read filter like every query
     (enforced data policies and the default reader rule in Enforce). An entity the caller may not read is returned as
     `null`, exactly as a missing id; services that answer `null` with NotFound now do so for a hidden entity. Before, the
