@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#10501 Fix (breaking in Enforce): the read filter applies the default reader rule of the engine
+  (`DataPermissions:DefaultReaders`, AuditOnly by default). With a default deny (`RtDataSecurityQueryFilter.DefaultDeny`,
+  a caller outside the broad reader set) `DataSecurityFilterRenderer` leaves out the "unprotected type" branch: a row
+  passes only when its stored type is allowed, or owned-only and owned by the caller; with nothing readable the
+  predicate matches no row. The deep-graph pruning, the association count criteria and the interface query judge
+  types through the filter's `IsFullyReadable`, `IsProtected` and `IsAlwaysDenied`. In AuditOnly
+  `TenantRepository` publishes `DataPermissions.DefaultReadViolation` when the queried type or a derived type would be
+  denied (aggregated per tenant, subject, type and path). Needs the engine package of the same change; merge the
+  engine PR first. No CK model change.
+
 - AB#8902 New: runtime queries read only the attributes the caller selects (`RtEntityQueryOptions.SelectedAttributes`
   of the engine). The by-type, by-id, graph-by-type and graph-by-id queries end every pipeline that returns entities
   (page, items, enrichment, the enrichment of cached ids) with a `$project` that excludes the CK attributes of the

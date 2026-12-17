@@ -802,7 +802,7 @@ internal class SingleOriginRtQuery<TEntity> : SingleOriginQuery<OctoObjectId, TE
         var countSecurityMatch = DataSecurityFilterRenderer.Build<TEntity>(_securityFilter);
         var visibilityJoinAdded = false;
         if (countSecurityMatch != null &&
-            ckTypeIdsToMatch.Any(t => _securityFilter!.ProtectedCkTypeIds.Contains(t.SemanticVersionedFullName)))
+            ckTypeIdsToMatch.Any(t => _securityFilter!.IsProtected(t.SemanticVersionedFullName)))
         {
             visibilityJoinAdded = true;
             // The counted other end may live in several collections when the target is abstract

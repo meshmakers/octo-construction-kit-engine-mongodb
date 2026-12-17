@@ -16,6 +16,12 @@ public sealed class TestDataPermissionResolver : IDataPermissionResolver
 {
     public RtDataPolicyTable Table { get; set; } = RtDataPolicyTable.Empty;
 
+    /// <summary>
+    ///     The default reader rule (AB#10501); null keeps the host's (AuditOnly by default). Tests that switch it reset it
+    ///     to null afterwards.
+    /// </summary>
+    public RtDefaultReadPolicy? DefaultReadPolicy { get; set; }
+
     public Task<RtDataPolicyTable> GetPolicyTableAsync(IRuntimeRepository runtimeRepository)
     {
         return Task.FromResult(Table);

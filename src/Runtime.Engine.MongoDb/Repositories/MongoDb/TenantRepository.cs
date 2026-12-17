@@ -350,6 +350,17 @@ internal class TenantRepository(
             }
         }
 
+        // AB#10501: the default reader rule in AuditOnly returns every row and reports the would-deny read, judged by
+        // the queried type and its derived types (the rows a query returns may be of any of them). Aggregated per
+        // (tenant, subject, type, path) and window by the AggregatingAuditEventSink; the counter counts every one.
+        if (securityFilter.DefaultReadAudit is { } defaultReadAudit && queriedTypeIds.Any(defaultReadAudit.Denies))
+        {
+            await DataPermissionAudit.PublishDefaultReadViolationAsync(AuditEventSink, TenantId,
+                    securityContext.SubjectId, securityContext.PrincipalKind.ToString(), securityContext.Roles,
+                    queriedName, action, securityContext.ClientId)
+                .ConfigureAwait(false);
+        }
+
         return securityFilter;
     }
 
@@ -1102,8 +1113,6 @@ internal class TenantRepository(
     {
         var all = rows.ToList();
 
-        var protectedTypes = new HashSet<string>(securityFilter.ProtectedCkTypeIds, StringComparer.Ordinal);
-        var allowedTypes = new HashSet<string>(securityFilter.AllowedCkTypeIds, StringComparer.Ordinal);
         var ownedOnlyTypes = new HashSet<string>(securityFilter.OwnedOnlyCkTypeIds, StringComparer.Ordinal);
 
         // Distinct nodes: row ids and association targets.
@@ -1120,7 +1129,9 @@ internal class TenantRepository(
         var ownedCandidates = new Dictionary<string, List<OctoObjectId>>(StringComparer.Ordinal);
         foreach (var node in nodes.Keys.ToList())
         {
-            if (!protectedTypes.Contains(node.CkTypeId) || allowedTypes.Contains(node.CkTypeId))
+            // AB#10501: IsFullyReadable also covers the default deny of the default reader rule (an empty or
+            // unknown type id of an association target is then denied).
+            if (securityFilter.IsFullyReadable(node.CkTypeId))
             {
                 nodes[node] = true;
             }

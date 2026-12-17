@@ -12,8 +12,9 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.Query;
 
 /// <summary>
 ///     Renders the caller-specific data-permission filter (AB#4973) into a MongoDB predicate that
-///     applies to any entity document: a row passes when its type is unprotected, allowed for the
-///     caller, or owned-only and created by the caller.
+///     applies to any entity document by its stored type id: a row passes when its type is unprotected,
+///     allowed for the caller, or owned-only and created by the caller. With the default deny of the
+///     default reader rule (AB#10501) no type is unprotected: only allowed and owned rows pass.
 /// </summary>
 internal static class DataSecurityFilterRenderer
 {
@@ -29,11 +30,11 @@ internal static class DataSecurityFilterRenderer
             return null;
         }
 
-        var protectedIds = ToRtCkIds(securityFilter.ProtectedCkTypeIds);
-        var orFilters = new List<FilterDefinition<TEntity>>
+        var orFilters = new List<FilterDefinition<TEntity>>();
+        if (!securityFilter.DefaultDeny)
         {
-            Builders<TEntity>.Filter.Nin(x => x.CkTypeId, protectedIds)
-        };
+            orFilters.Add(Builders<TEntity>.Filter.Nin(x => x.CkTypeId, ToRtCkIds(securityFilter.ProtectedCkTypeIds)));
+        }
 
         if (securityFilter.AllowedCkTypeIds.Count > 0)
         {
@@ -72,7 +73,13 @@ internal static class DataSecurityFilterRenderer
             }
         }
 
-        return orFilters.Count == 1 ? orFilters[0] : Builders<TEntity>.Filter.Or(orFilters);
+        // AB#10501: with the default deny and nothing readable, no row passes (an empty $in matches nothing).
+        return orFilters.Count switch
+        {
+            0 => Builders<TEntity>.Filter.In(x => x.CkTypeId, new List<RtCkId<CkTypeId>?>()),
+            1 => orFilters[0],
+            _ => Builders<TEntity>.Filter.Or(orFilters)
+        };
     }
 
     /// <summary>
