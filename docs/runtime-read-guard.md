@@ -65,6 +65,7 @@ Section `RuntimeReadGuard` of the host:
 | `MaxTake` | the largest `take` that counts as bounded; below 1 = default | `1000` |
 | `DefaultTake` | Take of a capped node read without `take`; unset or below 1 = none; never above the effective maximum | unset |
 | `MaxResultTake` | AB#8911: largest total a capped node read returns; unset or below 1 = none | unset |
+| `MaxGroups` | AB#8917: most groups a grouping aggregation through the engine may yield; below 1 = default | `1000` |
 
 The guard itself never caps or refuses; in `Enforce` it reports the reads it observes as in `Warn`. Only the node reads
 that ask `RuntimeReadCapPolicy` are capped or refused (next section). A `Mode` that names none of the values (for
@@ -186,6 +187,38 @@ refuses such values when it renders (`helm` fails), which catches them at deploy
   their evidence is the adapter's information event 41101 (`MeshAdapter.PagedRuntimeRead`), which names every node
   read that returned more than `MaxTake` entities - a cap of at least `MaxTake` affects only those; order: `Warn` everywhere, then `DefaultTake`/`MaxResultTake` per environment,
   `Enforce` last. Each switch is a configuration change with the usual go.
+
+## Aggregation bounds (AB#8917)
+
+An aggregation (`ResultAggregation`, `FieldAggregation` / group-by) is computed from the entities the engine loads
+(`CalculateAggregations` of `SingleOriginRtQuery` and `MultipleOriginDirectAssociationsRtQuery`; a MongoDB `$group`
+push-down is a follow-up). `RuntimeAggregationBound` bounds it:
+
+- **Scope first.** A caller sets the bounds of its unit of work with `RuntimeAggregationBound.Use(limits)` (an
+  `AsyncLocal`: child tasks inherit it, parallel requests do not see each other's). The asset repository does this per
+  GraphQL request from `RuntimeQueryGuard:MaxAggregationEntityCount` / `MaxGroups` (error `ASSET1009` there).
+- **Read guard as fallback.** Without a scope, a host with `AddRuntimeReadGuard` (mesh adapter) uses
+  `RuntimeReadGuard.ResolveAggregationLimits`: entities bounded by `MaxResultTake` (unset: not bounded), groups by
+  `MaxGroups`; `Off` returns no bounds. The bounds are never counted twice: a scope replaces the fallback.
+- **Neither:** not bounded, as before (engine-direct callers without a host guard, for example the MCP tools - known
+  gap until they use the engine bound; their interim pre-count is AB#10356).
+
+The bounds are captured when `TenantRepository` builds the query (`Query.AggregationLimits`). Before any value is
+computed the loaded entities are counted against `MaxEntities`, the groups (with the grouping's own key equality) against
+`MaxGroups`, stopping at the limit + 1. In `Enforce` the unpaged load of an aggregation reads at most `MaxEntities` + 1
+documents (`$limit`), and an aggregation above a bound throws `RuntimeAggregationLimitExceededException` (`CkTypeId` -
+the runtime CK type id, for a navigation the target types joined by `,` -, `Kind` `Entities`/`Groups`, `Limit`). In
+`Warn` it runs unchanged. Both call `RuntimeAggregationLimits.OnExceeded`: the read guard logs a warning (event 41006,
+`RuntimeReadGuard.AggregationAboveLimit`, fields `CkTypeId`, `TenantId`, `LimitKind`, `Limit`, `Found`, `Mode`,
+`Refused`) and counts `octo.engine.runtime_aggregation.above_limit` (labels `limit_kind` `entities`/`groups`, `mode`
+`warn`/`enforce`).
+
+Secret attributes (AB#5533) are refused in `Query.AddFieldAggregation` before the query runs, with or without bounds.
+
+Tests: `tests/Runtime.Engine.MongoDb.IntegrationTests/Repositories/Query/RuntimeAggregationBoundTests.cs` (loaded-document
+count = limit + 1, warn/enforce for entities and groups, association navigation, unchanged below the limit, no scope,
+read-guard fallback, parallel scopes and child tasks), `SecretAttributeStorageTests` (Secret under the bound),
+`RuntimeReadGuardTests` (fallback limits).
 
 ## Warning and metric
 
