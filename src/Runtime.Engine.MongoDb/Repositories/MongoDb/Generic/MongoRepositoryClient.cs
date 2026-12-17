@@ -89,10 +89,17 @@ public abstract class MongoRepositoryClient : IRepositoryClient
     ///     Builds the driver settings of a repository client from its connection URL. The consistency
     ///     settings are applied <b>after</b> <see cref="MongoClientSettings.FromUrl" />, so a URL option
     ///     (<c>w</c>, <c>wtimeoutMS</c>, <c>readConcernLevel</c>) can never weaken them.
+    ///     <paramref name="heartbeatIntervalMs" /> (<see cref="OctoSystemConfiguration.HeartbeatIntervalMs" />) sets
+    ///     the driver's heartbeat interval; <c>null</c> keeps the driver's default (AB#9629).
     /// </summary>
-    internal static MongoClientSettings CreateClientSettings(MongoUrl mongoUrl)
+    internal static MongoClientSettings CreateClientSettings(MongoUrl mongoUrl, int? heartbeatIntervalMs = null)
     {
         var settings = MongoClientSettings.FromUrl(mongoUrl);
+        if (heartbeatIntervalMs is { } ms)
+        {
+            settings.HeartbeatInterval = TimeSpan.FromMilliseconds(ms);
+        }
+
         settings.ReadConcern = ReadConcern.Majority;
         settings.WriteConcern = RepositoryWriteConcern;
 
@@ -118,7 +125,8 @@ public abstract class MongoRepositoryClient : IRepositoryClient
         {
             if (_client == null)
             {
-                var settings = CreateClientSettings(CreateConnectionUri());
+                var settings = CreateClientSettings(CreateConnectionUri(),
+                    _systemConfiguration.Value.HeartbeatIntervalMs);
                 var observability = new MongoCommandObservability(
                     _serviceProvider.GetRequiredService<ILogger<MongoCommandObservability>>(),
                     _serviceProvider.GetRequiredService<IOptionsMonitor<OctoSystemConfiguration>>(),

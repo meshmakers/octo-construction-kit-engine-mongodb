@@ -176,8 +176,21 @@ internal class TenantRepository(
         // moment, and the transaction's snapshot never sees the promotion. Retry the load with a new transaction once
         // the running imports are done, instead of failing the tenant (and the host). A failure while no import runs
         // is retried once (the import may have ended between the failure and the check) and then thrown as it is.
+        //
+        // AB#10878: the same window without an Available version hides a model nothing depends on (a leaf such as
+        // System.Identity) without any failure - the load would publish a cache without it, and every lookup of its
+        // types would fail until the next reload. The loader therefore refuses a snapshot that holds Importing models;
+        // while their import runs (its lock is held) the load waits for it within the same budget and loads again. When
+        // the budget runs out with the import still running, or the wait fails, the load throws the refusal marked as
+        // CkModelImportInProgress (a clear error; callers such as tenant setup retry), and never publishes a cache
+        // without the model. When the running imports cannot be read, the load looks once more and then throws the
+        // refusal unmarked. Only an Importing row confirmed to have no running import is a failed import's leftover
+        // (or one that just finished): it is loaded once more, and then as before, without that model.
         var deadline = DateTime.UtcNow + CkModelImportInProgress.DefaultWaitTimeout;
         var retriedWithoutImport = false;
+        var refuseWhileModelsImport = true;
+        var retriedWithoutRunningImport = false;
+        var lookupRetried = false;
         while (true)
         {
             try
@@ -185,10 +198,57 @@ internal class TenantRepository(
                 using var session = await mongoDbRepositoryDataSource.GetSessionAsync();
                 session.StartTransaction();
 
-                await modelLoaderService.LoadAsync(TenantId, session, mongoDbRepositoryDataSource);
+                await modelLoaderService.LoadAsync(TenantId, session, mongoDbRepositoryDataSource,
+                    refuseWhileModelsImport);
 
                 await session.CommitTransactionAsync();
                 return;
+            }
+            catch (CkModelsImportingException ex)
+            {
+                var importing = ex.ModelNames;
+                var running = await TryGetModelsBeingImportedAsync();
+                if (running is null)
+                {
+                    if (!lookupRetried)
+                    {
+                        // The lookup failed: load (and look) once more before giving up.
+                        lookupRetried = true;
+                        continue;
+                    }
+
+                    // Without knowing whether the import still runs, a cache without the model is never published.
+                    throw;
+                }
+
+                if (running.Any(importing.Contains))
+                {
+                    var remaining = deadline - DateTime.UtcNow;
+                    if (remaining > TimeSpan.Zero &&
+                        await TryWaitUntilImportsFinishedAsync(remaining, importing.Contains))
+                    {
+                        continue;
+                    }
+
+                    _logger?.LogWarning(
+                        "The CK models {ModelNames} of tenant {TenantId} were still being imported after the wait; " +
+                        "the CK cache is not loaded (AB#10878)", string.Join(", ", importing), TenantId);
+                    CkModelImportInProgress.Mark(ex, importing);
+                    throw;
+                }
+
+                if (!retriedWithoutRunningImport)
+                {
+                    // The import may have ended between the snapshot and the lookup: look once more.
+                    retriedWithoutRunningImport = true;
+                    continue;
+                }
+
+                _logger?.LogWarning(
+                    "The CK models {ModelNames} of tenant {TenantId} are in state Importing without a running import " +
+                    "(left by a failed import); loading the CK cache without them", string.Join(", ", importing),
+                    TenantId);
+                refuseWhileModelsImport = false;
             }
             catch (ModelValidationException ex)
             {
@@ -239,11 +299,12 @@ internal class TenantRepository(
     }
 
     /// <summary>Whether the running imports finished within <paramref name="timeout" />; <c>false</c> when the wait failed (logged).</summary>
-    private async Task<bool> TryWaitUntilImportsFinishedAsync(TimeSpan timeout)
+    private async Task<bool> TryWaitUntilImportsFinishedAsync(TimeSpan timeout, Func<string, bool>? isRelevant = null)
     {
         try
         {
-            return await CkModelImportInProgress.WaitUntilFinishedAsync(mongoDbRepositoryDataSource, _ => true, timeout);
+            return await CkModelImportInProgress.WaitUntilFinishedAsync(mongoDbRepositoryDataSource,
+                isRelevant ?? (_ => true), timeout);
         }
         catch (Exception waitException)
         {

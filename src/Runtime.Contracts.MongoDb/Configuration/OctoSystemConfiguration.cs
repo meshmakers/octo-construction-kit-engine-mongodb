@@ -127,6 +127,41 @@ public class OctoSystemConfiguration()
         }
     }
 
+    /// <summary>Lowest accepted <see cref="HeartbeatIntervalMs"/>: the MongoDB driver's minimum heartbeat interval.</summary>
+    public const int MinHeartbeatIntervalMs = 500;
+
+    /// <summary>Highest accepted <see cref="HeartbeatIntervalMs"/> (one hour).</summary>
+    public const int MaxHeartbeatIntervalMs = 3_600_000;
+
+    private int? _heartbeatIntervalMs;
+
+    /// <summary>
+    /// Optional interval in milliseconds between the server monitoring heartbeats of the MongoDB driver (AB#9629).
+    /// DEFAULT NULL: the driver's own default (10 s) applies, exactly as before. Environment variable
+    /// <c>OCTO_System__HeartbeatIntervalMs</c>; valid 500..3,600,000, anything else fails when the configuration is
+    /// bound, naming this option.
+    /// </summary>
+    /// <remarks>
+    /// Test hosts set the minimum (500 ms): the driver arms the next heartbeat delay as a timer that is not cancelled
+    /// when the client is disposed, and that timer keeps the execution context it was created in (and everything
+    /// reachable from it, e.g. a disposed test host) alive until it fires. A short interval bounds that time.
+    /// A production host has no reason to set it; a shorter interval means more monitoring traffic.
+    /// </remarks>
+    public int? HeartbeatIntervalMs
+    {
+        get => _heartbeatIntervalMs;
+        set
+        {
+            if (value is { } ms && (ms < MinHeartbeatIntervalMs || ms > MaxHeartbeatIntervalMs))
+            {
+                throw ConfigurationErrorException.OutOfRangeConfigurationValue(nameof(HeartbeatIntervalMs), ms,
+                    MinHeartbeatIntervalMs, MaxHeartbeatIntervalMs);
+            }
+
+            _heartbeatIntervalMs = value;
+        }
+    }
+
     public bool UseTls { get; set; } = false;
 
     public bool AllowInsecureTls { get; set; } = true;
