@@ -9,8 +9,11 @@
   predicate matches no row. The deep-graph pruning, the association count criteria and the interface query judge
   types through the filter's `IsFullyReadable`, `IsProtected` and `IsAlwaysDenied`. In AuditOnly
   `TenantRepository` publishes `DataPermissions.DefaultReadViolation` when the queried type or a derived type would be
-  denied (aggregated per tenant, subject, type and path). Needs the engine package of the same change; merge the
-  engine PR first. No CK model change.
+  denied (aggregated per tenant, subject, type and path), and also for the types the query reaches beyond its root:
+  direct association targets, navigation targets of a graph-by-type query and the nodes of a deep graph. **Not
+  covered yet:** watch subscriptions (`WatchRtEntitiesAsync`, association watch) apply no read filter; closing them is
+  part of the service wiring (AB#11219 S2) and a precondition for `Enforce` on any cluster. Needs the engine package of
+  the same change; merge the engine PR first. No CK model change.
 
 - AB#8902 New: runtime queries read only the attributes the caller selects (`RtEntityQueryOptions.SelectedAttributes`
   of the engine). The by-type, by-id, graph-by-type and graph-by-id queries end every pipeline that returns entities

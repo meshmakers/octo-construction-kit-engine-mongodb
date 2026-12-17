@@ -452,6 +452,41 @@ public class NumberRangeGapReportTests(CkModelImportGuardFixture fixture)
     }
 
     /// <summary>
+    ///     AB#10501 / AB#11221 (AC1): with the default deny of the default reader rule (a caller outside the reader set,
+    ///     nothing readable) the report reads no document of the range's sources; without a filter it reads all five.
+    /// </summary>
+    [Fact]
+    public async Task DefaultReaderRule_DefaultDeny_ReportsNoDocument()
+    {
+        await WithTenantAsync("gapdeny", async (repository, database) =>
+        {
+            await InsertInvoiceRangeAsync(repository, database, (2027, 5));
+            await SeedInvoicesAsync(database, Enumerable.Range(1, 5).Select(i => Number(2027, i)));
+
+            var tenantId = database.DatabaseNamespace.DatabaseName;
+            var dataSource = new MongoDbRepositoryDataSource(NullLogger<MongoDbRepositoryDataSource>.Instance,
+                fixture.GetService<IAdminRepositoryAccess>().GetRepositoryClient(tenantId), tenantId, tenantId);
+            var denyAll = new Contracts.DataPermissions.RtDataSecurityQueryFilter([], [], [], "client-roleless", [],
+                DefaultDeny: true);
+
+            async Task<NumberRangeGapReport?> RunAsync(Contracts.DataPermissions.RtDataSecurityQueryFilter? filter)
+            {
+                var query = new NumberRangeGapReportQuery(repository.TenantId,
+                    fixture.GetService<ICkCacheService>(), dataSource, _ => Task.FromResult(filter));
+                using var session = await repository.GetSessionAsync();
+                return await query.RunAsync(session, InvoiceRange, 2027, TestContext.Current.CancellationToken);
+            }
+
+            var open = await RunAsync(null);
+            Assert.NotNull(open);
+            Assert.Equal(5, open.DocumentCount);
+
+            var denied = await RunAsync(denyAll);
+            Assert.Equal(0, denied?.DocumentCount ?? 0);
+        });
+    }
+
+    /// <summary>
     ///     The documents of many duplicate values are read in batches of <c>$in</c> (here 2 values per read, so five
     ///     values take three reads per source): every duplicate value is listed with both its documents.
     /// </summary>

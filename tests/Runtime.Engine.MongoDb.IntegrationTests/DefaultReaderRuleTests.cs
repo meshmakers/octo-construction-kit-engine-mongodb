@@ -1,4 +1,5 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
@@ -67,6 +68,19 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
     {
         fixture.Resolver.Table = RtDataPolicyTable.Empty;
         fixture.Resolver.DefaultReadPolicy = RtDefaultReadPolicy.Off;
+        try
+        {
+            return await SeedCoreAsync();
+        }
+        finally
+        {
+            // Never leave Off behind for the rest of the collection, also when the seed fails.
+            fixture.Resolver.DefaultReadPolicy = null;
+        }
+    }
+
+    private async Task<Seed> SeedCoreAsync()
+    {
         await fixture.ClearCollectionAsync();
         var repository = fixture.GetSystemContext().GetTenantRepository();
 
@@ -184,8 +198,8 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
 
         await WithAsync(Policy(RtDefaultReadMode.Enforce), RtDataPolicyTable.Empty, async () =>
         {
-            // A reader first: its cached query results must not reach the role-less caller (the filter cache key
-            // carries the decision).
+            // A reader first, then the role-less caller through the same repository (the query result cache key and
+            // the scope cache are covered by the engine's DefaultReadRuleTests).
             Assert.Equal(everything, await ReadEverythingAsync(seed, TenantReader));
             Assert.Equal(ReadCounts.Nothing, await ReadEverythingAsync(seed, RolelessClient));
         });
@@ -340,5 +354,104 @@ public class DefaultReaderRuleTests(DataPermissionTestFixture fixture)
         await WithAsync(RtDefaultReadPolicy.Off, RtDataPolicyTable.Empty,
             async () => Assert.Equal(everything, await ReadEverythingAsync(seed, caller)));
         Assert.DoesNotContain(fixture.AuditSink.Events, e => Equals(e.Metadata?["SubjectId"], caller.SubjectId));
+    }
+
+    private static readonly RtDataPolicyTable ContinentOnlyGrant = new(
+    [
+        new RtDataPolicyRule("test.continents.audit", new HashSet<string> { ContinentTypeId }, [RtDataAction.Read],
+            OwnedOnly: false, AuditOnly: true, new HashSet<string> { "TestOther" })
+    ]);
+
+    /// <summary>Continents with a navigation to their child Countries (graph by type), optionally with a count criterion.</summary>
+    private async Task<IResultSet<RtEntityGraphItem>> ContinentsWithChildrenAsync(Seed seed, RtSecurityContext caller,
+        AssociationCountFilter? countFilter)
+    {
+        var ckCacheService = fixture.GetService<ICkCacheService>();
+        var continentGraph = ckCacheService.GetRtCkType(seed.Repository.TenantId, TestCkIds.RtCkContinentTypeId);
+        var children = continentGraph.Associations.In.All.First(a => a.NavigationPropertyName == "Children");
+        var pair = new NavigationPair(
+            [
+                new PathTerm("Children", PathType.Navigation),
+                new PathTerm(TestCkIds.RtCkCountryTypeId.GetTypeName(), PathType.TargetCkTypeId)
+            ],
+            [],
+            children.CkRoleId.ToRtCkId(),
+            GraphDirections.Inbound,
+            TestCkIds.RtCkCountryTypeId)
+        {
+            AssociationCountFilter = countFilter
+        };
+        return await AsAsync(seed, caller, s => seed.Repository.GetRtEntitiesGraphByTypeAsync(s,
+            TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create(), [pair]));
+    }
+
+    private static int ChildrenOf(IResultSet<RtEntityGraphItem> result) =>
+        result.Items.SelectMany(i => i.Associations.Where(a => a.NavigationPropertyName == "Children"))
+            .SelectMany(a => a.Targets).Count();
+
+    // AC1: a ::totalCount count criterion counts only association targets the caller may read. The Outsider reads the
+    // Continent (AuditOnly grant) but no Country, so "at least one child" matches no Continent.
+    [Fact]
+    public async Task Enforce_CountCriterion_CountsOnlyReadableTargets()
+    {
+        var seed = await SeedAsync();
+        await WithAsync(Policy(RtDefaultReadMode.Enforce), ContinentOnlyGrant, async () =>
+        {
+            var atLeastOne = new AssociationCountFilter(FieldFilterOperator.GreaterEqualThan, 1);
+            Assert.Single((await ContinentsWithChildrenAsync(seed, TenantReader, atLeastOne)).Items);
+            Assert.Empty((await ContinentsWithChildrenAsync(seed, Outsider, atLeastOne)).Items);
+        });
+    }
+
+    // AC1: graph by type with a navigation returns no navigated row of a denied type.
+    [Fact]
+    public async Task Enforce_GraphByTypeNavigation_ReturnsNoDeniedTarget()
+    {
+        var seed = await SeedAsync();
+        await WithAsync(Policy(RtDefaultReadMode.Enforce), ContinentOnlyGrant, async () =>
+        {
+            Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, TenantReader, null)));
+            Assert.Equal(0, ChildrenOf(await ContinentsWithChildrenAsync(seed, Outsider, null)));
+        });
+    }
+
+    // AC4: in AuditOnly the would-deny reads of reached types are published too, not only of the queried root: the
+    // Outsider may read the Continent (AuditOnly grant), the Countries and the State it reaches would be denied.
+    [Theory]
+    [InlineData("targets")]
+    [InlineData("deepGraph")]
+    [InlineData("navigation")]
+    public async Task AuditOnly_PublishesTheReachedTypesItWouldDeny(string path)
+    {
+        var seed = await SeedAsync();
+        var caller = RtSecurityContext.ForUser("user-reach-" + Guid.NewGuid().ToString("N"), ["TestOther"]);
+        await WithAsync(Policy(RtDefaultReadMode.AuditOnly), ContinentOnlyGrant, async () =>
+        {
+            switch (path)
+            {
+                case "targets":
+                    Assert.Equal(2, (await AsAsync(seed, caller, s =>
+                        seed.Repository.GetRtAssociationTargetsAsync<RtCountry>(s, seed.Continent,
+                            TestCkIds.RtCkContinentTypeId, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+                            null, RtEntityQueryOptions.Create()))).Items.Count());
+                    break;
+                case "deepGraph":
+                    Assert.True((await AsAsync(seed, caller, s => seed.Repository.GetRtDeepGraphAsync(s,
+                        [seed.Continent], TestCkIds.RtCkContinentTypeId, RtEntityQueryOptions.Create()))).Items
+                        .Count() >= 4);
+                    break;
+                default:
+                    Assert.Equal(2, ChildrenOf(await ContinentsWithChildrenAsync(seed, caller, null)));
+                    break;
+            }
+        });
+
+        var reported = fixture.AuditSink.Events
+            .Where(e => e.Category == "DataPermissions.DefaultReadViolation" &&
+                        Equals(e.Metadata?["SubjectId"], caller.SubjectId))
+            .Select(e => e.Metadata!["CkTypeId"])
+            .ToList();
+        Assert.Contains(CountryTypeId, reported);
+        Assert.DoesNotContain(ContinentTypeId, reported);
     }
 }
