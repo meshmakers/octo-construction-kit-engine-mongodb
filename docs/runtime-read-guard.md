@@ -123,12 +123,17 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 | `ok`, `paged` | `Warn`, `Enforce` | 41009 `WithinLimits`, information, logged once per pipeline node, tenant, CK type and hour |
 | `would_fail` | `Warn` | 41007 `WouldFailRead`, warning |
 | `would_refuse` | `Warn` | 41005 `WouldRefuseRead`, warning |
-| `not_configured` | `Warn` | 41008 `LimitsNotConfigured`, information |
+| `not_configured` | `Warn` | 41008 `LimitsNotConfigured`, information, logged as often as 41009 |
 | `failed` | `Enforce` | 41003 `LimitExceeded`, warning |
 | `refused` | `Enforce` | 41004 `RefusedRead`, warning |
 
 - Every event has `NodeType`, `NodePath`, `CkTypeId`, `TenantId`, `PipelineId` and `ExecutionId`; all but 41004 also
   `Case` and `Hits`; the limit is `Limit` (41003, 41004) or `EnforceLimit` (41005, 41007, 41009).
+- **Log volume:** 41008 and 41009 together are at most 5000 lines per adapter process and hour, however many pipelines,
+  executions and `ForEach@1` iterations it has. When that is reached, the warning 41010 `InformationIncomplete` (once per
+  hour) says that the log no longer proves every node; the metric still counts every read, and the other events are not
+  affected.
+- The events carry identifiers, the take, the limit and counts, never attribute values or filter values.
 - Metric: counter `octo.engine.runtime_read.node_reads` (Prometheus `octo_engine_runtime_read_node_reads_total`), labels
   `tenant`, `ck_type`, `node_type` and `case`, observable and at most 2000 series like the unbounded counter. The
   pipeline is only in the log, so the number of series stays small. `refused` and `would_refuse` also count
@@ -150,7 +155,8 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 2. Set the planned `DefaultTake` and `MaxResultTake` in `Warn`.
 3. Judge the log, per `PipelineId` and `NodePath`: no 41005, 41007 and 41006 (aggregations) in the observed time, **and** a
    41009 for the same pipeline node, which proves that it ran. A pipeline without any event did not run and is not
-   proven. A 41008 means that the adapter has no limits.
+   proven. A 41008 means that the adapter has no limits. After a
+   41010 a missing 41009 says nothing.
 4. Give the named nodes a `take` (and page) or a narrower filter, then switch. The way back is `Warn`; the limits may stay.
 
 ### Invalid section in Enforce: fail-closed

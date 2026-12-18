@@ -728,6 +728,100 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Equal(4, CaseEvents(logger).Count);
     }
 
+    [Theory]
+    [InlineData(50, 41009)]
+    [InlineData(null, 41008)]
+    public void InformationEvents_AreBoundedPerProcessAndHour_WhateverTheNumberOfPipelines(int? defaultTake, int eventId)
+    {
+        const int max = RuntimeReadGuard.MaxNodeReadInformationPerHour;
+        var time = new ManualTimeProvider();
+        var logger = new CapturingLogger();
+        var options = new RuntimeReadGuardOptions { DefaultTake = defaultTake };
+        var guard = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger, time);
+        var policy = new RuntimeReadCapPolicy(guard);
+
+        void Run(string pipeline) => InExecution(() =>
+            policy.Report(policy.Apply(Tenant, CkType, Node, Path, null), Tenant, CkType, Node, Path, 5, 1), pipeline);
+
+        void RunAll()
+        {
+            for (var i = 0; i < max + 200; i++)
+            {
+                Run($"pipeline-{i}");
+            }
+        }
+
+        int Count(int id) => logger.All.Count(e => e.EventId.Id == id);
+
+        RunAll();
+        RunAll();
+        guard.ForgetTenant(Tenant); // must not refill the budget
+        RunAll();
+        Assert.Equal(max, Count(eventId));
+        Assert.Equal(1, Count(41010));
+
+        // The used-up budget never leaves out a warning.
+        options.DefaultTake = 2;
+        Run("pipeline-above");
+        Assert.Equal(1, Count(41007));
+        options.DefaultTake = defaultTake;
+
+        time.Advance(TimeSpan.FromHours(1));
+        RunAll();
+        Assert.Equal(2 * max, Count(eventId));
+        Assert.Equal(2, Count(41010));
+    }
+
+    [Theory]
+    [InlineData(50, 41009)]
+    [InlineData(null, 41008)]
+    public void InformationEvents_OfANodeInALoop_AreLoggedOnce_NotPerIterationOrExecution(int? defaultTake, int eventId)
+    {
+        _options.DefaultTake = defaultTake;
+
+        for (var execution = 0; execution < 3; execution++)
+        {
+            using var scope = RuntimeReadScope.BeginExecution(
+                new RuntimeReadExecution(Tenant, "pipeline-1", null, "flow-1", $"exec-{execution}"));
+            for (var i = 0; i < 20; i++)
+            {
+                var path = $"ForEach@1/[{i}]/{Node}";
+                using (RuntimeReadScope.BeginNode(Node, path, $"0:ForEach@1/0:{Node}"))
+                {
+                    _policy.Report(_policy.Apply(Tenant, CkType, Node, path, null), Tenant, CkType, Node, path, 5, 1);
+                }
+            }
+        }
+
+        Assert.Equal(eventId, Assert.Single(CaseEvents(_logger)).EventId.Id);
+    }
+
+    [Fact]
+    public void Events_CarryOnlyIdentifiersLimitsAndCounts()
+    {
+        string[] allowed =
+        [
+            "NodeType", "NodePath", "CkTypeId", "TenantId", "PipelineId", "ExecutionId", "OriginRtId", "Case", "Take",
+            "Hits", "Limit", "EnforceLimit", "Pages", "Mode", "{OriginalFormat}"
+        ];
+
+        foreach (var (mode, defaultTake, take) in new (string, int?, int?)[]
+                 {
+                     ("Warn", 50, null), ("Warn", 2, null), ("Warn", 2, 5000), ("Warn", null, null),
+                     ("Enforce", 50, null), ("Enforce", 2, null), ("Enforce", 2, 5000)
+                 })
+        {
+            _options.Mode = mode;
+            _options.DefaultTake = defaultTake;
+            InExecution(() => _policy.Report(_policy.Apply(Tenant, CkType, Node, Path, take), Tenant, CkType, Node, Path,
+                5, 1));
+        }
+
+        var events = _logger.All.Where(e => e.EventId.Id != 41002).ToList();
+        Assert.Equal([41003, 41004, 41005, 41007, 41008, 41009], events.Select(e => e.EventId.Id).Distinct().Order());
+        Assert.All(events, e => Assert.Empty(e.State.Keys.Except(allowed)));
+    }
+
     [Fact]
     public void OutsideAnExecution_OncePerTenantCkTypeCaseAndHour_OwnThrottle_ForgottenPerTenant()
     {

@@ -354,7 +354,8 @@ public sealed class RuntimeReadCapPolicy
             }
 
             _guard.Metrics.RecordNodeRead(tenantId, ckTypeId, nodeType, readCase);
-            Log(readCase, decision, execution, tenantId, ckTypeId, nodeType, nodePath, hits, pages, origin);
+            Log(readCase, decision, execution, caller?.NodeKey ?? nodePath, tenantId, ckTypeId, nodeType, nodePath,
+                hits, pages, origin);
         }
         catch
         {
@@ -373,7 +374,8 @@ public sealed class RuntimeReadCapPolicy
     }
 
     private void Log(string readCase, RuntimeReadCapDecision decision, RuntimeReadExecution? execution,
-        string tenantId, string ckTypeId, string nodeType, string nodePath, long hits, int pages, string? origin)
+        string nodeKey, string tenantId, string ckTypeId, string nodeType, string nodePath, long hits, int pages,
+        string? origin)
     {
         var pipeline = execution?.PipelineId ?? Unknown;
         var executionId = execution?.ExecutionId ?? Unknown;
@@ -413,17 +415,23 @@ public sealed class RuntimeReadCapPolicy
                 break;
 
             case RuntimeReadCases.NotConfigured:
+                // Like the proof below: it states the configuration, not one execution.
+                if (!MayLogInformation(readCase, tenantId, pipeline, nodeKey, ckTypeId))
+                {
+                    break;
+                }
+
                 _guard.Logger.LogInformation(RuntimeReadCapEvents.LimitsNotConfigured,
                     "Runtime-entity read not judged, limits are not configured: node {NodeType} at {NodePath} reads CK " +
                     "type {CkTypeId} in tenant {TenantId} with take {Take}; {Hits} entities match. Case {Case}; " +
                     "pipeline {PipelineId}, execution {ExecutionId}. Set RuntimeReadGuard DefaultTake and MaxResultTake " +
-                    "to the planned limits; in mode Warn they change no result.",
+                    "to the planned limits; in mode Warn they change no result. Logged once per pipeline node and hour.",
                     nodeType, nodePath, ckTypeId, tenantId, take, hits, readCase, pipeline, executionId);
                 break;
 
             default:
                 // The proof that the node ran: once per pipeline node, tenant, CK type and hour, not per execution.
-                if (_guard.ShouldLogWithinLimits(tenantId, string.Join('|', pipeline, nodePath, ckTypeId)))
+                if (MayLogInformation(RuntimeReadCases.Ok, tenantId, pipeline, nodeKey, ckTypeId))
                 {
                     _guard.Logger.LogInformation(RuntimeReadCapEvents.WithinLimits,
                         "Runtime-entity read within the limits: node {NodeType} at {NodePath} reads CK type {CkTypeId} " +
@@ -436,6 +444,27 @@ public sealed class RuntimeReadCapPolicy
 
                 break;
         }
+    }
+
+    /// <summary>
+    ///     The hourly throttle of the information events. Its key is the node key, not the node path: the path carries
+    ///     the iteration of a <c>ForEach@1</c>, so it would log one line per element.
+    /// </summary>
+    private bool MayLogInformation(string readCase, string tenantId, string pipeline, string nodeKey, string ckTypeId)
+    {
+        var verdict = _guard.CheckNodeReadInformation(tenantId,
+            string.Join('|', readCase, pipeline, nodeKey, ckTypeId));
+        if (verdict == HourlyLogBudget.Verdict.ExhaustedFirst)
+        {
+            _guard.Logger.LogWarning(RuntimeReadCapEvents.InformationIncomplete,
+                "Not every runtime-entity read of a pipeline node is logged any more: this process reached {MaxLines} " +
+                "information lines (events 41008, 41009) in an hour. A missing event 41009 no longer means that a " +
+                "node did not run; the counter octo.engine.runtime_read.node_reads is complete. Warnings are not " +
+                "affected.",
+                RuntimeReadGuard.MaxNodeReadInformationPerHour);
+        }
+
+        return verdict == HourlyLogBudget.Verdict.Log;
     }
 
     internal static string FormatTake(int? take) => take switch
@@ -475,4 +504,10 @@ public static class RuntimeReadCapEvents
     ///     the node ran.
     /// </summary>
     public static readonly EventId WithinLimits = new(41009, "RuntimeReadGuard.WithinLimits");
+
+    /// <summary>
+    ///     The process reached its hourly number of information lines (41008, 41009), so the log does not prove every
+    ///     node that ran (warning, once per hour).
+    /// </summary>
+    public static readonly EventId InformationIncomplete = new(41010, "RuntimeReadGuard.InformationIncomplete");
 }

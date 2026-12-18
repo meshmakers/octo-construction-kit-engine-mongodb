@@ -38,6 +38,13 @@ internal sealed class RuntimeReadGuard
     /// </summary>
     internal const int MaxUnknownCallerKeys = 10_000;
 
+    /// <summary>
+    ///     AB#11348: the most information lines (events 41008 and 41009 together) one process logs per
+    ///     <see cref="UnknownCallerInterval" />, however many pipelines it runs. Reads beyond it are still counted in the
+    ///     metric, and event 41010 says that the log is incomplete.
+    /// </summary>
+    internal const int MaxNodeReadInformationPerHour = 5_000;
+
     private const string Unknown = "unknown";
 
     private const string ReportedOnceHint = "Reported once per execution and node; the read was not changed. Give " +
@@ -50,7 +57,7 @@ internal sealed class RuntimeReadGuard
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerReported = new();
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerNodeReads = new();
-    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _withinLimits = new();
+    private readonly HourlyLogBudget _nodeReadInformation = new(MaxNodeReadInformationPerHour, UnknownCallerInterval);
     private readonly ConcurrentDictionary<string, byte> _reportedConfigurationErrors = new();
 
     /// <summary>
@@ -513,15 +520,15 @@ internal sealed class RuntimeReadGuard
         TryMarkUnknownCaller(_unknownCallerNodeReads, tenantId, ckTypeAndCase);
 
     /// <summary>
-    ///     True when the information event 41009 of a node read within the limits may be logged: once per tenant,
-    ///     pipeline node with CK type, and <see cref="UnknownCallerInterval" />. A full table only leaves out the log
-    ///     line (the read is counted), so it is not counted as a dropped report.
+    ///     Whether an information event of a node read (41008, 41009) may be logged: once per tenant, key (event,
+    ///     pipeline node and CK type) and <see cref="UnknownCallerInterval" />, at most
+    ///     <see cref="MaxNodeReadInformationPerHour" /> per interval and process.
     /// </summary>
-    internal bool ShouldLogWithinLimits(string tenantId, string pipelineNodeAndCkType) =>
-        TryMarkUnknownCaller(_withinLimits, tenantId, pipelineNodeAndCkType, countDropped: false);
+    internal HourlyLogBudget.Verdict CheckNodeReadInformation(string tenantId, string key) =>
+        _nodeReadInformation.Check(tenantId, key, _timeProvider.GetUtcNow());
 
     private bool TryMarkUnknownCaller(ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> table,
-        string tenantId, string ckTypeId, bool countDropped = true)
+        string tenantId, string ckTypeId)
     {
         var now = _timeProvider.GetUtcNow();
         var key = (tenantId, ckTypeId);
@@ -549,11 +556,7 @@ internal sealed class RuntimeReadGuard
                 {
                     // Full of active keys: keep their throttle (clearing them would report every one of them again)
                     // and leave the new key out.
-                    if (countDropped)
-                    {
-                        _metrics.RecordDroppedUnknownCallerReport();
-                    }
-
+                    _metrics.RecordDroppedUnknownCallerReport();
                     return false;
                 }
             }
@@ -566,7 +569,7 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     Forgets the hourly throttles of a tenant (unknown callers and node reads within the limits), the guard's
+    ///     Forgets the hourly throttles of a tenant (unknown callers and the information events of node reads), the guard's
     ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion.
     ///     Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
     ///     without execution is reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
@@ -579,7 +582,8 @@ internal sealed class RuntimeReadGuard
             return;
         }
 
-        foreach (var table in new[] { _unknownCallerReported, _unknownCallerNodeReads, _withinLimits })
+        _nodeReadInformation.ForgetTenant(tenantId);
+        foreach (var table in new[] { _unknownCallerReported, _unknownCallerNodeReads })
         {
             foreach (var key in table.Keys)
             {

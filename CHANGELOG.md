@@ -12,7 +12,8 @@
   each read when the hits are known (`RuntimeReadCapPolicy.Report`); the cases `ok`, `paged`, `would_fail` (event 41007),
   `would_refuse` (41005), `not_configured` (41008), `failed` and `refused` are the label `case` of the new counter
   `octo.engine.runtime_read.node_reads`. Event 41009 proves once per pipeline node and hour that a node ran within the
-  limits. Set the limits on a cluster in `Warn` only when all its adapters have this version: older ones cut.
+  limits; 41008 and 41009 together are at most 5000 lines per process and hour, 41010 says when that is reached.
+  Set the limits on a cluster in `Warn` only when all its adapters have this version: older ones cut.
 - AB#11308 New: an aggregation through the engine loads at most 10000 entities while `MaxResultTake` is unset (`Enforce`
   refuses, `Warn` only reports). Event 41006 names node and pipeline.
 - AB#11227 Fix (breaking in Enforce): the two read paths outside the query filter honour the caller's read rule (data
