@@ -131,8 +131,12 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
   `Case` and `Hits`; the limit is `Limit` (41003, 41004) or `EnforceLimit` (41005, 41007, 41009).
 - **Log volume:** 41008 and 41009 together are at most 5000 lines per adapter process and hour, however many pipelines,
   executions and `ForEach@1` iterations it has. When that is reached, the warning 41010 `InformationIncomplete` (once per
-  hour) says that the log no longer proves every node; the metric still counts every read, and the other events are not
-  affected.
+  hour) says that the log no longer proves every node; the metric and the other events are not affected.
+- **One report per execution:** the metric and the events count a node, tenant, CK type and case once per execution, not
+  every read. In a loop `Hits` is the value of the first read with that case, not the largest (41003 and 41004 report
+  every read).
+- Two nodes of the same type in one sequence have the same `NodePath`. Each logs its own events, but the fields do not
+  tell them apart.
 - The events carry identifiers, the take, the limit and counts, never attribute values or filter values.
 - Metric: counter `octo.engine.runtime_read.node_reads` (Prometheus `octo_engine_runtime_read_node_reads_total`), labels
   `tenant`, `ck_type`, `node_type` and `case`, observable and at most 2000 series like the unbounded counter. The
@@ -154,9 +158,11 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
    side by side; only the limits must wait.
 2. Set the planned `DefaultTake` and `MaxResultTake` in `Warn`.
 3. Judge the log, per `PipelineId` and `NodePath`: no 41005, 41007 and 41006 (aggregations) in the observed time, **and** a
-   41009 for the same pipeline node, which proves that it ran. A pipeline without any event did not run and is not
-   proven. A 41008 means that the adapter has no limits. After a
-   41010 a missing 41009 says nothing.
+   41009 for the same pipeline node, which proves that it ran within the limits. Nodes of one type in the same sequence
+   share a `NodePath`: expect one 41009 per node and hour. A missing 41009 proves nothing by itself: the node may not
+   have run, an aggregation within its bound and a read that is not judged (`GetRtEntitiesByWellKnownName@1`, internal
+   reads) never log it, and after a 41010 lines are left out. Prove those runs with the pipeline executions. A 41008
+   means that the adapter has no limits.
 4. Give the named nodes a `take` (and page) or a narrower filter, then switch. The way back is `Warn`; the limits may stay.
 
 ### Invalid section in Enforce: fail-closed
