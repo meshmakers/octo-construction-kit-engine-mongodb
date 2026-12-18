@@ -31,8 +31,8 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 ///         </item>
 ///     </list>
 ///     The labelled instruments are bounded by the tenants, CK types, node types and read kinds of an installation and
-///     each capped at <see cref="MaxSeries" /> series, the overflow series included (the node-read counter has one
-///     overflow series per case).
+///     each capped at <see cref="MaxSeries" /> series, the overflow series included (the two counters have one
+///     overflow series per mode or case).
 /// </summary>
 /// <remarks>
 ///     <para>
@@ -111,8 +111,8 @@ internal sealed class RuntimeReadGuardMetrics
     public const string OtherLabelValue = "other";
 
     /// <summary>
-    ///     The largest number of series per labelled instrument, the overflow series included (the counter
-    ///     <see cref="NodeReadsMetricName" /> has one overflow series per case); further label
+    ///     The largest number of series per labelled instrument, the overflow series included (the two
+    ///     counters have one overflow series per mode or case); further label
     ///     combinations are recorded under <see cref="OtherLabelValue" />.
     /// </summary>
     public const int MaxSeries = 2000;

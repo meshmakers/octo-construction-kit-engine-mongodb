@@ -167,8 +167,9 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 3. Observe. On a **staging or production cluster** at least 7 days with the limits set, and at least one full cycle of the
    slowest scheduled pipeline (a monthly billing or export run counts); every pipeline in scope must have run in this
    time. The **test cluster** is the rehearsal and has no minimum time. It needs instead step 1 for all its mesh and EDA
-   adapters, and a recorded run of real pipelines in `Warn` and `Enforce` (a read below and above the limit, a read with
-   a `take` of the author, an aggregation above its bound). Then judge two things separately.
+   adapters, and a recorded run of real pipelines (a read below and above the limit, a read with a `take` of the
+   author, an aggregation above its bound) in `Warn` and in `Enforce`. The `Enforce` part may come from a development
+   stack with the same versions. Then judge two things separately.
    - **Would a read fail or be refused?** Any 41005, 41007 or 41006 (aggregations) in the log is one, with its node and
      pipeline. These warnings are never left out for volume, so none of them means that no judged read *that ran* was
      above its limit. 41006 names only the first overrun of an aggregation: above both bounds it names the entities, not
@@ -193,9 +194,10 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
    with empty input (`GetAssociationTargets@1` without origins returns before the read). Every such node is **not
    proven**.
 4. Change the named nodes: a narrower filter, or a `take` **and** paging through the whole result. A bare `take` is no
-   fix: the node then returns only the first entities, as asked, without any event. It has no effect on
-   `GetAssociationTargets@1`, which has no `take`, or on the bound of an aggregation. Observe a changed node again. For a
-   node that is not proven, run the pipeline so that the node reads, or change it in the same way.
+   fix: the node then returns only the first entities, as asked, without a warning; its 41009 shows `Hits` above
+   `Take`. A `take` has no effect on `GetAssociationTargets@1`, which has none, or on the bound of an aggregation.
+   Observe a changed node again. For a node that is not proven, run the pipeline so that the node reads. Only a `take`
+   of at most the limit, with paging, replaces that run; a narrower filter does not, because it bounds no hits.
 5. Switch. The way back is `Warn`; the limits may stay.
 
 ### Invalid section in Enforce: fail-closed
@@ -268,7 +270,8 @@ read-guard fallback, parallel scopes and child tasks), `SecretAttributeStorageTe
   meter `Meshmakers.Octo.MongoDb`, labels `tenant`, `ck_type`, `node_type` (`unknown` outside a node) and `mode`
   (`warn`, `enforce`, `would_refuse`). It is observable: a new series is exported as 0 at the first
   collection after its first hit and with its value from the next one, so the first hit is an increase. At most 2000
-  series, the overflow series included, also when many new combinations arrive at the same time; further combinations count under `other`.
+  series plus one overflow series per further mode, also when many new combinations arrive at the same time; further
+  combinations count under `other`.
 - Metric: histogram `octo.engine.runtime_read.effective_take` (unit entities), labels `tenant`, `ck_type`,
   `node_type` and `read_kind`: the effective size of a bounded multiple-origin read above `MaxTake` (see "What counts
   as unbounded"). At most 2000 series, the overflow series (`other` in every label) included. Bucket boundaries
