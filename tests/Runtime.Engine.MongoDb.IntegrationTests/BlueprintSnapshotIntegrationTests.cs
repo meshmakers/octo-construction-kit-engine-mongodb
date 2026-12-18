@@ -85,6 +85,50 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
         }
     }
 
+    /// <summary>AB#11340: base and derived type share a collection; every entity is saved with the type it is stored with.</summary>
+    [Fact]
+    public async Task FullUpdate_WithBaseAndDerivedType_SavesTheStoredTypesAndTheAssociations()
+    {
+        var service = fixture.GetBlueprintService();
+        var tenantId = await fixture.CreateTestTenantAsync("snapderived");
+        try
+        {
+            (await service.ApplyBlueprintAsync(tenantId, new BlueprintId("TestDerivedBp", "1.0.0"), force: false, Ct))
+                .IsSuccess.Should().BeTrue();
+
+            var result = await service.ApplyUpdateAsync(tenantId, new BlueprintId("TestDerivedBp", "2.0.0"),
+                BlueprintUpdateMode.Full, null, Ct);
+
+            result.Success.Should().BeTrue(string.Join("; ", result.Errors));
+            result.Reversibility!.IsReversible.Should().BeTrue();
+            var entities = (await Store().GetAsync(tenantId, result.SnapshotId!, Ct))!.Entities;
+            var deleted = entities.Where(e => e.Action == BlueprintSnapshotAction.Deleted).ToList();
+            deleted.Select(e => (e.CkTypeId, e.WellKnownName)).Should().BeEquivalentTo(new[]
+            {
+                ("Test/Room", "OldRoom"), ("Test/TechnicalRoom", "OldTechnical"),
+                ("Test/Room", "Changing") // the new seed makes it a TechnicalRoom
+            });
+            foreach (var entity in deleted)
+            {
+                var edge = entity.Associations.Should().ContainSingle(entity.WellKnownName).Subject;
+                (edge.ExistedBefore, edge.OriginCkTypeId).Should().Be((true, entity.CkTypeId));
+            }
+
+            entities.Where(e => e.Action == BlueprintSnapshotAction.Added)
+                .Select(e => (e.CkTypeId, e.WellKnownName)).Should().BeEquivalentTo(new[] { ("Test/TechnicalRoom", "Changing") });
+            entities.Where(e => e.Action == BlueprintSnapshotAction.Changed)
+                .Select(e => (e.CkTypeId, e.WellKnownName)).Should().BeEquivalentTo(new[]
+                {
+                    ("Test/HouseHold", "House"), ("Test/Room", "Kitchen"),
+                    ("Test/TechnicalRoom", "Boiler"), ("Test/TechnicalRoom", "Server")
+                });
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
     [Fact]
     public async Task SecondUpdateInARow_HasItsOwnBackupWithoutUnchangedValues()
     {

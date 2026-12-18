@@ -396,6 +396,40 @@ public sealed class MongoCommandSensitiveAttributeRedactionTests
             MongoCommandSensitiveAttributeNames.KnownCredentialNames));
     }
 
+    // AB#11302: the backup of a blueprint update holds values of any type; also without a CK cache none is rendered.
+    [Fact]
+    public void BlueprintBackupContent_IsMaskedInInsertUpdateAndFindAndModify()
+    {
+        const string content = "{\"entities\":[{\"before\":\"DUMMY-BACKUP-VALUE-11302\"}]}";
+        BsonDocument Entity() => new()
+        {
+            { "ckTypeId", "System/BlueprintBackup" },
+            { "attributes", new BsonDocument { { "blueprintName", "Shop" }, { "snapshotJson", content } } }
+        };
+        BsonDocument[] commands =
+        [
+            new() { { "insert", "RtEntity_SystemBlueprintBackup" }, { "documents", new BsonArray { Entity() } } },
+            new()
+            {
+                { "update", "RtEntity_SystemBlueprintBackup" },
+                { "updates", new BsonArray { new BsonDocument { { "q", new BsonDocument() }, { "u", Entity() } } } }
+            },
+            new()
+            {
+                { "findAndModify", "RtEntity_SystemBlueprintBackup" },
+                { "update", new BsonDocument("$set", new BsonDocument("attributes.snapshotJson", content)) }
+            }
+        ];
+
+        foreach (var command in commands)
+        {
+            var json = MongoCommandSecretRedactor.ToRedactedJsonOrPlaceholder(command);
+
+            Assert.DoesNotContain("DUMMY-BACKUP-VALUE-11302", json);
+            Assert.Contains("snapshotJson", json);
+        }
+    }
+
     internal static void AssertNoDummy(string? text)
     {
         Assert.NotNull(text);

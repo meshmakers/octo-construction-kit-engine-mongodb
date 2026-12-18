@@ -53,6 +53,8 @@ internal sealed class MongoCommandSensitiveAttributeNames
     ///         <item>Server-side session: <c>ticket</c> (data-protected authentication ticket), <c>sessionKey</c>
     ///         (the key the session cookie carries).</item>
     ///         <item>Persisted grant: <c>data</c> (serialized grant), <c>grantKey</c> (hashed grant handle).</item>
+    ///         <item><c>System/BlueprintBackup</c>: <c>snapshotJson</c> (AB#11302: the values a blueprint update overwrote,
+    ///         of any type, also the plain text of an attribute that the same update turns into a Secret).</item>
     ///     </list>
     ///     <c>data</c>, <c>payload</c> and <c>ticket</c> are generic names: an attribute of the same name in any
     ///     other model is masked too (diagnostic detail lost, decided for AB#8009).
@@ -70,7 +72,8 @@ internal sealed class MongoCommandSensitiveAttributeNames
         "ticket",
         "sessionKey",
         "data",
-        "grantKey"
+        "grantKey",
+        "snapshotJson"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
