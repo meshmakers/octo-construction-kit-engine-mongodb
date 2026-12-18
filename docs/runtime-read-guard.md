@@ -120,27 +120,30 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 
 | Case | Mode | Event |
 |------|------|-------|
-| `ok`, `paged` | `Warn`, `Enforce` | 41009 `WithinLimits`, information, logged once per pipeline node, tenant, CK type and hour |
+| `ok`, `paged` | `Warn`, `Enforce` | 41009 `WithinLimits`, information, logged at most once per hour for a pipeline node, tenant and CK type, per process and lease |
 | `would_fail` | `Warn` | 41007 `WouldFailRead`, warning |
 | `would_refuse` | `Warn` | 41005 `WouldRefuseRead`, warning |
 | `not_configured` | `Warn` | 41008 `LimitsNotConfigured`, information, logged as often as 41009 |
 | `failed` | `Enforce` | 41003 `LimitExceeded`, warning |
 | `refused` | `Enforce` | 41004 `RefusedRead`, warning |
 
-- Every event has `NodeType`, `NodePath`, `CkTypeId`, `TenantId`, `PipelineId` and `ExecutionId`; all but 41004 also
-  `Case` and `Hits`; the limit is `Limit` (41003, 41004) or `EnforceLimit` (41005, 41007, 41009).
+- The events of the table have `NodeType`, `NodePath`, `CkTypeId`, `TenantId`, `PipelineId` and `ExecutionId`; all but
+  41004 also `Case` and `Hits`; the limit is `Limit` (41003, 41004) or `EnforceLimit` (41005, 41007, 41009). 41010 below
+  is about the process, not about a node; its only field is `MaxLines`.
 - **Log volume:** 41008 and 41009 together are at most 5000 lines per adapter process and hour, however many pipelines,
   executions and `ForEach@1` iterations it has. When that is reached, the warning 41010 `InformationIncomplete` (once per
   hour) says that the log no longer proves every node; the metric and the other events are not affected.
 - **One report per execution:** the metric and the events count a node, tenant, CK type and case once per execution, not
   every read. In a loop `Hits` is the value of the first read with that case, not the largest (41003 and 41004 report
   every read).
+- **"Once per hour" holds per adapter process and lease.** Every replica logs its own line, and a restart or the end of
+  a tenant's lease starts again. So the number of 41008 or 41009 lines says nothing about the number of nodes.
 - Two nodes of the same type in one sequence have the same `NodePath`. Each logs its own events, but the fields do not
   tell them apart.
 - The events carry identifiers, the take, the limit and counts, never attribute values or filter values.
 - Metric: counter `octo.engine.runtime_read.node_reads` (Prometheus `octo_engine_runtime_read_node_reads_total`), labels
-  `tenant`, `ck_type`, `node_type` and `case`, observable and at most 2000 series like the unbounded counter. The
-  pipeline is only in the log, so the number of series stays small. `refused` and `would_refuse` also count
+  `tenant`, `ck_type`, `node_type` and `case`, observable and bounded like the unbounded counter (2000 series plus one
+  overflow series per further case). The pipeline is only in the log, so the number of series stays small. `refused` and `would_refuse` also count
   `octo.engine.runtime_read.unbounded` with `mode=enforce` / `mode=would_refuse`, as before.
 - A `DefaultTake` or `MaxResultTake` below 1 counts as unset and is logged once (event 41002); an invalid `Mode` runs
   as `Warn`, never as `Off` or `Enforce`.
@@ -153,16 +156,36 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 
 ### Gate for the switch to Enforce
 
-1. Every mesh and EDA adapter of the cluster runs a version with AB#11347. **An older version cuts results in `Warn` as
-   soon as `DefaultTake` or `MaxResultTake` is set**, and cuts them in `Enforce`. Adapters with and without the fix can run
-   side by side; only the limits must wait.
-2. Set the planned `DefaultTake` and `MaxResultTake` in `Warn`.
-3. Judge the log, per `PipelineId` and `NodePath`: no 41005, 41007 and 41006 (aggregations) in the observed time, **and** a
-   41009 for the same pipeline node, which proves that it ran within the limits. Nodes of one type in the same sequence
-   share a `NodePath`: expect one 41009 per node and hour. A missing 41009 proves nothing by itself: the node may not
-   have run, an aggregation within its bound and a read that is not judged (`GetRtEntitiesByWellKnownName@1`, internal
-   reads) never log it, and after a 41010 lines are left out. Prove those runs with the pipeline executions. A 41008
-   means that the adapter has no limits.
+1. Every mesh and EDA adapter of the cluster runs a version in which **both** this engine and `Sdk.MeshAdapter` have
+   AB#11347. **An older version cuts results in `Warn` as soon as `DefaultTake` or `MaxResultTake` is set**, and cuts them
+   in `Enforce`. An older `Sdk.MeshAdapter` with this engine does not cut, but has no limit in `Enforce` and logs none of
+   the events below for reads within or above the limit. The symptom of such a mismatch: limits are set, pipelines run,
+   and neither 41009 nor 41007 nor 41005 appears. Adapters with and without the fix can run side by side; only the
+   limits must wait.
+2. Set the planned `DefaultTake` **and** `MaxResultTake` in `Warn`. With `DefaultTake` alone the limit is at most
+   `MaxTake` (1000), and `Warn` logs no configuration warning about it.
+3. Observe at least 7 days, and at least one full cycle of the slowest scheduled pipeline (a monthly billing or export
+   run counts). Every pipeline in scope must have run in this time. Then judge two things separately.
+   - **Would a read fail or be refused?** Any 41005, 41007 or 41006 (aggregations) in the log is one, with its node and
+     pipeline. These warnings are never left out for volume, so none of them means that no judged read *that ran* was
+     above its limit. The counter `node_reads` must agree: no `would_fail` and no `would_refuse`. It counts per tenant,
+     node type and CK type, not per pipeline, and has no aggregations. A 41008 means that the adapter has no limits: its
+     reads were not judged.
+   - **Did the read run at all?** At least one 41009 for a `PipelineId` and `NodePath` proves that a read at this path ran
+     within its limit, for the logged tenant and CK type. Never count the lines: replicas, restarts and the end of a
+     lease log the same node again.
+
+   The log does **not** prove:
+   - which of several nodes of one type in the same sequence ran: they share a `NodePath`, so a 41009 there proves only
+     that one of them ran;
+   - that an aggregation ran within its bound, or that a read that is not judged ran (`GetRtEntitiesByWellKnownName@1`,
+     internal reads): they never log 41009;
+   - that a node did not run: a missing 41009 can also mean one of the two cases above, or a line left out after a 41010.
+
+   For these, use the pipeline executions: an execution in the observed time proves that the pipeline ran, and together
+   with the absence of 41005, 41006 and 41007 that its reads stayed within the limits. An execution does not prove that a
+   node in a branch (`If@1`, `Switch@1`) or in a loop without elements ran. Treat such a node as **not proven** until an
+   execution that takes the branch was observed, or give it a `take` before the switch.
 4. Give the named nodes a `take` (and page) or a narrower filter, then switch. The way back is `Warn`; the limits may stay.
 
 ### Invalid section in Enforce: fail-closed

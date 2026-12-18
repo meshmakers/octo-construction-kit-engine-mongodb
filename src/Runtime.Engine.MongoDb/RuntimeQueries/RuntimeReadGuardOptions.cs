@@ -12,9 +12,9 @@ public enum RuntimeReadGuardMode
     Off,
 
     /// <summary>
-    ///     One warning per execution and node and one count of the metric; the read is not changed, unless
-    ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
-    ///     caps it (AB#8911).
+    ///     Reads are only reported, never changed. <see cref="RuntimeReadGuardOptions.DefaultTake" /> and
+    ///     <see cref="RuntimeReadGuardOptions.MaxResultTake" /> are the planned limits a node read is judged against
+    ///     (<see cref="RuntimeReadCapPolicy.Report" />, AB#11348).
     /// </summary>
     Warn,
 
@@ -98,6 +98,8 @@ public sealed class RuntimeReadGuardOptions
     ///     against it. A value below 1 counts as unset and is logged once. Never above the effective maximum:
     ///     <see cref="MaxResultTake" /> when that is set, else in <see cref="RuntimeReadGuardMode.Enforce" />
     ///     <see cref="MaxTake" />; a larger value is logged once as a warning (also at startup) and the maximum is used.
+    ///     <see cref="RuntimeReadGuardMode.Warn" /> without <see cref="MaxResultTake" /> logs no such warning, but judges
+    ///     with <see cref="MaxTake" /> as the maximum, as Enforce would.
     /// </summary>
     public int? DefaultTake { get; set; }
 
