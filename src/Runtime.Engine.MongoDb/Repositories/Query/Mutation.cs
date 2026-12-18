@@ -70,12 +70,24 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
         return originFilter == null ? filter : Builders<TEntity>.Filter.And(filter, originFilter);
     }
 
+    /// <summary>
+    ///     The selection of a filter update or replace of a guarded repository: as above, and never an archived entity
+    ///     (<see cref="ArchivedEntityWriteRule" />). A filter delete still selects archived entities.
+    /// </summary>
+    private FilterDefinition<TEntity> WithUpdateFilter(IOctoSession session, FilterDefinition<TEntity> filter)
+    {
+        var selection = WithSyncOriginFilter(session, filter);
+        return _bulkRtMutation is SyncOriginGuardedBulkRtMutation
+            ? Builders<TEntity>.Filter.And(selection, ArchivedEntityWriteRule.NotArchived<TEntity>())
+            : selection;
+    }
+
     public async Task ReplaceOneAsync(IOctoSession session, TEntity rtEntity)
     {
         var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
-        var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
+        var entities = await rtCollection.FindManyAsync(session, WithUpdateFilter(session, filterDefinitions));
         if (entities.Count != 1)
         {
             throw TenantRepositoryException.EntityFilterReturnNotExactlyOne();
@@ -93,7 +105,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
         var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
-        var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
+        var entities = await rtCollection.FindManyAsync(session, WithUpdateFilter(session, filterDefinitions));
         if (entities.Count != 1)
         {
             throw TenantRepositoryException.EntityFilterReturnNotExactlyOne();
@@ -143,7 +155,7 @@ internal class Mutation<TEntity> : Engine<TEntity> where TEntity : RtEntity, new
         var filterDefinitions = CreateWriteFilter();
 
         var rtCollection = _mongoDbRepositoryDataSource.GetRtDatabaseCollection<TEntity>(_ckTypeGraph);
-        var entities = await rtCollection.FindManyAsync(session, WithSyncOriginFilter(session, filterDefinitions));
+        var entities = await rtCollection.FindManyAsync(session, WithUpdateFilter(session, filterDefinitions));
 
         // One copy of the update per target: BulkRtMutation sets the target's rtId on the entity and the
         // secret write step carries stored secrets over into it (AB#5533). With one shared object every

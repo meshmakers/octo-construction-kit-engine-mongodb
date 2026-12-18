@@ -117,6 +117,36 @@ Rules:
   written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
   definition, the message of an index with a collation).
 
+## Updating an archived entity
+
+To a writer an archived entity is deleted. An update or replace through a tenant repository is refused with
+`EntityNotFoundException`, with the same type and message as for a missing id, so the answer does not tell that the
+entity is archived. This holds for every session, system sessions included (`ArchivedEntityWriteRule`).
+
+- **Where.** The guarded write funnel (`SyncOriginGuardedBulkRtMutation`) opens the write scope; inside it the id filter
+  of every update and replace statement excludes `rtState = Archived`. A successful write costs no extra command. A
+  filter update or replace selects active entities only (`Mutation`).
+- **Log.** Every refusal writes one warning with the stable code `ARCHIVED_ENTITY_WRITE_REFUSED`, the operation, tenant, CK
+  type and rtId, never attribute values. It is the only place that tells an archived entity from a missing one. The
+  RecordArray-only update below is not logged by the engine.
+- **Before side effects.** A replace, an update that writes a linked binary and a release that would take a number are
+  refused from the read they do anyway: no bytes are touched and no number is taken, also without a transaction.
+- **Batches.** One archived entity refuses the change set. Inside a transaction nothing is written. Without one, changes
+  applied before the refused statement stay, as with a missing entity.
+- **Like a missing entity, no error:** a guarded update (`AttributeNewerThanGuard`) returns without writing, and an
+  update of only RecordArray items reports the "no item matched" warning.
+- **Unchanged.** Archiving and erasing an archived entity; an update that archives an active one (stream data archive
+  stores); bulk import (`BulkInsertRtEntitiesAsync`: ImportRt, blueprint seeds), which can make it active again; the
+  maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods.
+
+**Delete and release at the same time.** Inside a transaction the number, the entity and the delete are consistent: a
+delete committed before the release started is seen and refused; one committed after its snapshot causes a write conflict
+(`TransientTransactionError`), the abort rolls the number back, and a retry sees the deleted entity. **Remaining gap
+without a transaction:** the counter is committed on its own, so a delete between the allocation of the number and the
+write of the entity still loses that number. Release numbered documents in a transaction.
+
+Tests: `ArchivedEntityWriteRuleTests`, `AutoIncrementReleaseTests` (`AutoIncrementReleaseTests.Archived.cs`).
+
 ## An association is stored once: unique index and deduplication
 
 Invariant: a revoked association has no remaining copy, and no write path can store a second active copy once the index

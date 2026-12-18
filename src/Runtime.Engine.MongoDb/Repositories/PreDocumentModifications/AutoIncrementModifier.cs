@@ -279,7 +279,10 @@ public class AutoIncrementModifier(
                 typeGroup.First().Type.CkTypeGraph, typeGroup.Select(c => c.Partial));
             foreach (var candidate in typeGroup)
             {
-                if (!stored.TryGetValue(candidate.Partial.RtId, out var storedEntity) ||
+                // Before any number of the batch is taken: the write of an archived document is refused anyway.
+                stored.TryGetValue(candidate.Partial.RtId, out var storedEntity);
+                ArchivedEntityWriteRule.ThrowIfArchived(storedEntity, "Update", logger);
+                if (storedEntity == null ||
                     HasValue(storedEntity.GetAttributeValueOrDefault(candidate.Attribute.AttributeName)))
                 {
                     continue;
