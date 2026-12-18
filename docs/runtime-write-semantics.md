@@ -121,7 +121,9 @@ Rules:
 
 To a writer an archived entity is deleted. An update or replace through a tenant repository is refused with
 `EntityNotFoundException`, with the same type and message as for a missing id, so the answer does not tell that the
-entity is archived. This holds for every session, system sessions included (`ArchivedEntityWriteRule`).
+entity is archived. This holds for every session, system sessions included (`ArchivedEntityWriteRule`). One check runs
+before it: an archived document whose stored state is released answers with `ReleasedDocumentLockedException` when the
+update changes a locked attribute, as an active one does, and without the log code below.
 
 - **Where.** The guarded write funnel (`SyncOriginGuardedBulkRtMutation`) opens the write scope; inside it the id filter
   of every update and replace statement excludes `rtState = Archived`. A successful write costs no extra command. A
@@ -134,16 +136,24 @@ entity is archived. This holds for every session, system sessions included (`Arc
 - **Batches.** One archived entity refuses the change set. Inside a transaction nothing is written. Without one, changes
   applied before the refused statement stay, as with a missing entity.
 - **Like a missing entity, no error:** a guarded update (`AttributeNewerThanGuard`) returns without writing, and an
-  update of only RecordArray items reports the "no item matched" warning.
+  update of only RecordArray items reports the "no item matched" warning. Exception: a guarded update that would release
+  the archived document and take a number is refused with `EntityNotFoundException`.
 - **Unchanged.** Archiving and erasing an archived entity; an update that archives an active one (stream data archive
   stores); bulk import (`BulkInsertRtEntitiesAsync`: ImportRt, blueprint seeds), which can make it active again; the
   maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods.
 
 **Delete and release at the same time.** Inside a transaction the number, the entity and the delete are consistent: a
 delete committed before the release started is seen and refused; one committed after its snapshot causes a write conflict
-(`TransientTransactionError`), the abort rolls the number back, and a retry sees the deleted entity. **Remaining gap
-without a transaction:** the counter is committed on its own, so a delete between the allocation of the number and the
-write of the entity still loses that number. Release numbered documents in a transaction.
+(`TransientTransactionError`), the abort rolls the number back, and a retry sees the deleted entity.
+
+**Remaining gaps without a transaction.** The counter is committed on its own, before the first entity of the batch is
+written. A number is still lost in two cases:
+
+- The document is deleted between the allocation of its number and its write.
+- The batch releases a document and also holds an update of an archived (or missing) entity that takes no number itself.
+  That update is refused by its own statement, after the allocation, and the release behind it is not written.
+
+Release numbered documents in a transaction. GraphQL mutations and the `ApplyChanges` pipeline nodes do.
 
 Tests: `ArchivedEntityWriteRuleTests`, `AutoIncrementReleaseTests` (`AutoIncrementReleaseTests.Archived.cs`).
 

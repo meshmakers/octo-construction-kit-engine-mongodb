@@ -4,13 +4,14 @@
 
 - AB#11317 Fix (**behaviour change**): an archived (deleted) entity can no longer be updated or replaced through a tenant
   repository. The write is refused with `EntityNotFoundException`, with the same message as for an id that does not
-  exist, for every caller (system sessions included); the entity is unchanged and no auto-increment number is consumed.
+  exist, for every caller (system sessions included); the entity is unchanged and gets no auto-increment number. In a
+  transaction no number is consumed at all.
   Before, releasing a deleted draft by its rtId took a number, so the released documents got a gap, and a replace without
   an `rtState` silently made the entity active again. Filter updates and replaces select active entities only. A change
   set with one archived entity is refused as a whole, like one with a missing entity. Each refusal is logged as a
   warning with the code `ARCHIVED_ENTITY_WRITE_REFUSED`, tenant, CK type and rtId. Unchanged: deletes of an archived
   entity (archive, erase), an update that archives an active entity, bulk import and blueprint seeds, the maintenance
-  repository, and the `ForMigrationAsync` methods. Details and the remaining gap without a transaction:
+  repository, and the `ForMigrationAsync` methods. Details and the remaining gaps without a transaction:
   `docs/runtime-write-semantics.md`, "Updating an archived entity". **Release order:** the communication controller with
   its part of AB#11317 runs first.
 
