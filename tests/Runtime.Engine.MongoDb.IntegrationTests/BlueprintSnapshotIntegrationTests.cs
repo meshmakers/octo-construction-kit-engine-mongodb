@@ -196,6 +196,11 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
                 return tokens.Where(t => t != null).Should().ContainSingle().Subject!;
             }
 
+            for (var round = 0; round < 10; round++)
+            {
+                await store.ReleaseLockAsync(tenantId, "TestBp", await OneOfManyAsync(), Ct);
+            }
+
             var token = await OneOfManyAsync();
             (await store.TryLockAsync(tenantId, "Other", Ct)).Should().NotBeNull("the lock is per blueprint");
             (await store.RenewLockAsync(tenantId, "TestBp", token, Ct)).Should().BeTrue();
