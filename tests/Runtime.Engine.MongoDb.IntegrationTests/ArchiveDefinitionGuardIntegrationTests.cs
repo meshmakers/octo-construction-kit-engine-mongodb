@@ -650,6 +650,8 @@ public class ArchiveDefinitionGuardIntegrationTests(ArchiveDefinitionGuardFixtur
             var updated = await service.ApplyUpdateAsync(tenantId, new BlueprintId("ArchiveGuardBp", "1.3.0"), BlueprintUpdateMode.Full, null, ct);
 
             updated.Success.Should().BeTrue(string.Join("; ", updated.Errors));
+            // AB#11302: a column of an archive with a table cannot be removed again, so there is no way back.
+            updated.Reversibility!.Reasons.Should().Contain(r => r.Cause == BlueprintIrreversibleCause.ArchiveChange);
             updated.ArchiveColumnsAdded.Select(a => (a.Column, a.IsComputed, a.Succeeded))
                 .Should().Equal(("dischargingPower", false, true), ("dischargeKw", true, true));
             var columns = (await tenant.GetArchiveRuntimeStore().GetAsync(raw))!.Columns;
