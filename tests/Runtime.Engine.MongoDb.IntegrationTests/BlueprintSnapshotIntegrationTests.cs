@@ -2,6 +2,7 @@ using FluentAssertions;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -150,7 +151,112 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
     }
 
     [Fact]
-    public async Task Update_WhoseBackupIsTooLarge_LeavesTheTenantUnchanged()
+    public async Task ASnapshotSavedAgain_KeepsItsId_AndHeadersAreListedWithoutPartsAndLocks()
+    {
+        var tenantId = await fixture.CreateTestTenantAsync("snapagain");
+        try
+        {
+            var store = Store();
+            BlueprintSnapshot Snapshot(string name) => new()
+            {
+                BlueprintName = name, FromVersion = "1.0.0", ToVersion = "2.0.0", Mode = "Merge", CreatedAt = DateTime.UtcNow,
+                Entities = [new BlueprintSnapshotEntity { CkTypeId = "Test/Customer", RtId = OctoObjectId.GenerateNewId().ToString()! }]
+            };
+            var first = Snapshot("First");
+            var id = await store.SaveAsync(tenantId, first, Ct);
+            await store.SaveAsync(tenantId, Snapshot("Second"), Ct);
+            first.Entities.Add(new BlueprintSnapshotEntity
+            {
+                CkTypeId = "Test/Customer", RtId = OctoObjectId.GenerateNewId().ToString()!
+            });
+
+            (await store.SaveAsync(tenantId, first, Ct)).Should().Be(id);
+            (await store.TryLockAsync(tenantId, "First", Ct)).Should().NotBeNull();
+
+            (await store.GetAsync(tenantId, id, Ct))!.Entities.Should().HaveCount(2);
+            (await store.ListAsync(tenantId, null, Ct)).Select(s => s.BlueprintName).Should().BeEquivalentTo("First", "Second");
+            (await QueryAsync(tenantId, BackupType)).Should().HaveCount(5, "two headers, two parts and one lock");
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    [Fact]
+    public async Task Lock_OfManyAtOnceOnlyOneGetsIt_AndACrashedOneIsReplacedByOne()
+    {
+        var tenantId = await fixture.CreateTestTenantAsync("snaplock");
+        try
+        {
+            var store = Store();
+            async Task<string> OneOfManyAsync()
+            {
+                var tokens = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => store.TryLockAsync(tenantId, "TestBp", Ct)));
+                return tokens.Where(t => t != null).Should().ContainSingle().Subject!;
+            }
+
+            var token = await OneOfManyAsync();
+            (await store.TryLockAsync(tenantId, "Other", Ct)).Should().NotBeNull("the lock is per blueprint");
+            (await store.RenewLockAsync(tenantId, "TestBp", token, Ct)).Should().BeTrue();
+            (await store.RenewLockAsync(tenantId, "TestBp", "foreign", Ct)).Should().BeFalse();
+            await store.ReleaseLockAsync(tenantId, "TestBp", "foreign", Ct);
+            (await store.TryLockAsync(tenantId, "TestBp", Ct)).Should().BeNull("a foreign token releases nothing");
+
+            // The update crashed: its time runs out.
+            var repository = await fixture.GetRuntimeRepositoryProvider().GetRepositoryAsync(tenantId, Ct);
+            var held = (await QueryAsync(tenantId, BackupType)).Single(e =>
+                e.GetAttributeStringValueOrDefault("BlueprintName") == "TestBp#lock");
+            held.SetAttributeValue("SnapshotJson", AttributeValueTypesDto.String,
+                """{"lockToken":"crashed","lockedUntil":"2020-01-01T00:00:00Z"}""");
+            using (var session = await repository!.GetSessionAsync())
+            {
+                await repository.UpdateOneRtEntityByIdAsync(session, BackupType, held.RtId, held);
+            }
+
+            token = await OneOfManyAsync();
+            await store.ReleaseLockAsync(tenantId, "TestBp", token, Ct);
+            (await store.TryLockAsync(tenantId, "TestBp", Ct)).Should().NotBeNull();
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    [Fact]
+    public async Task TwoUpdatesAtOnce_OneIsRefused_AndOneWholeBackupRemains()
+    {
+        var service = fixture.GetBlueprintService();
+        var tenantId = await fixture.CreateTestTenantAsync("snaprace");
+        try
+        {
+            (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
+            var token = await Store().TryLockAsync(tenantId, "TestBp", Ct);
+
+            var refused = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+
+            refused.Success.Should().BeFalse();
+            refused.SnapshotErrorCode.Should().Be(BlueprintSnapshotErrorCodes.Running);
+            (await Store().ListAsync(tenantId, "TestBp", Ct)).Should().BeEmpty();
+            await Store().ReleaseLockAsync(tenantId, "TestBp", token!, Ct);
+
+            var accepted = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+
+            accepted.Success.Should().BeTrue(string.Join("; ", accepted.Errors));
+            (await Store().ListAsync(tenantId, "TestBp", Ct)).Should().ContainSingle()
+                .Which.Id.Should().Be(accepted.SnapshotId);
+            (await QueryAsync(tenantId, BackupType)).Should().NotContain(e =>
+                e.GetAttributeStringValueOrDefault("BlueprintName")!.EndsWith("#lock"), "the reservation ends with the update");
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    [Fact]
+    public async Task Update_WhoseBackupIsTooLarge_IsRefusedWhenRequired_AndRunsByDefault()
     {
         var service = fixture.GetBlueprintService();
         var options = fixture.GetService<IOptions<BlueprintSnapshotOptions>>().Value;
@@ -162,7 +268,8 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             var before = (await QueryAsync(tenantId, CustomerType)).ToDictionary(e => e.RtId, e => e.RtVersion);
             options.MaxTotalBytes = 10;
 
-            var result = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+            var result = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full,
+                new BlueprintUpdateOptions { Snapshot = BlueprintSnapshotMode.Required }, Ct);
 
             result.Success.Should().BeFalse();
             result.SnapshotErrorCode.Should().Be(BlueprintSnapshotErrorCodes.TooLarge);
@@ -170,6 +277,13 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             (await QueryAsync(tenantId, BackupType)).Should().BeEmpty();
             (await fixture.GetBlueprintHistory().GetCurrentByBlueprintNameAsync(tenantId, "TestBp", Ct))!
                 .BlueprintId.Should().Be(V1);
+
+            var byDefault = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+
+            byDefault.Success.Should().BeTrue(string.Join("; ", byDefault.Errors));
+            byDefault.SnapshotId.Should().BeNull();
+            byDefault.Reversibility!.Reasons.Should().Contain(r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+            (await QueryAsync(tenantId, BackupType)).Should().BeEmpty();
         }
         finally
         {
