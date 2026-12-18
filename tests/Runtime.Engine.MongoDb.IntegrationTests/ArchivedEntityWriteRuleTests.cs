@@ -141,6 +141,11 @@ public class ArchivedEntityWriteRuleTests(ImportTestCkModelFixture fixture)
 
         await WriteAsync(repository, s => repository.UpdateManyRtEntityAsync(s, byText, Entity(active, "many")));
         await AssertStoredAsync(repository, archived, "stored", archived: true);
+
+        // The archived entity is the only match, so there is nothing to replace.
+        await Assert.ThrowsAnyAsync<Exception>(() => WriteAsync(repository,
+            s => repository.ReplaceOneRtEntityAsync(s, byText, Entity(archived, "replaced"))));
+        await AssertStoredAsync(repository, archived, "stored", archived: true);
     }
 
     [Fact]

@@ -129,8 +129,9 @@ update changes a locked attribute, as an active one does, and without the log co
   of every update and replace statement excludes `rtState = Archived`. A successful write costs no extra command. A
   filter update or replace selects active entities only (`Mutation`).
 - **Log.** Every refusal writes one warning with the stable code `ARCHIVED_ENTITY_WRITE_REFUSED`, the operation, tenant, CK
-  type and rtId, never attribute values. It is the only place that tells an archived entity from a missing one. The
-  RecordArray-only update below is not logged by the engine.
+  type and rtId, never attribute values. It is the only place that tells an archived entity from a missing one. Not
+  logged: the RecordArray-only update below, and a filter write whose only match is archived (it finds nothing, so a
+  single-entity filter write fails with "not exactly one").
 - **Before side effects.** A replace, an update that writes a linked binary and a release that would take a number are
   refused from the read they do anyway: no bytes are touched and no number is taken, also without a transaction.
 - **Batches.** One archived entity refuses the change set. Inside a transaction nothing is written. Without one, changes
@@ -141,6 +142,9 @@ update changes a locked attribute, as an active one does, and without the log co
 - **Unchanged.** Archiving and erasing an archived entity; an update that archives an active one (stream data archive
   stores); bulk import (`BulkInsertRtEntitiesAsync`: ImportRt, blueprint seeds), which can make it active again; the
   maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods.
+- **Skipped on purpose:** the recompute state of a deleted stream data archive (`MongoArchiveRecomputeStateStore`). The
+  archive lifecycle archives the entity and then drops its queued recompute work, and a running recompute reports its
+  end even later. The store writes nothing for an archived archive; a re-import replaces the whole entity.
 
 **Delete and release at the same time.** Inside a transaction the number, the entity and the delete are consistent: a
 delete committed before the release started is seen and refused; one committed after its snapshot causes a write conflict
@@ -155,7 +159,8 @@ written. A number is still lost in two cases:
 
 Release numbered documents in a transaction. GraphQL mutations and the `ApplyChanges` pipeline nodes do.
 
-Tests: `ArchivedEntityWriteRuleTests`, `AutoIncrementReleaseTests` (`AutoIncrementReleaseTests.Archived.cs`).
+Tests: `ArchivedEntityWriteRuleTests`, `AutoIncrementReleaseTests` (`AutoIncrementReleaseTests.Archived.cs`),
+`ArchiveDefinitionGuardIntegrationTests` (delete of an archive with queued recompute work).
 
 ## An association is stored once: unique index and deduplication
 

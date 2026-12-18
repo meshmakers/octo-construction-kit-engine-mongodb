@@ -11,7 +11,8 @@
   set with one archived entity is refused as a whole, like one with a missing entity. Each refusal is logged as a
   warning with the code `ARCHIVED_ENTITY_WRITE_REFUSED`, tenant, CK type and rtId. Unchanged: deletes of an archived
   entity (archive, erase), an update that archives an active entity, bulk import and blueprint seeds, the maintenance
-  repository, and the `ForMigrationAsync` methods. Details and the remaining gaps without a transaction:
+  repository, and the `ForMigrationAsync` methods. The recompute state of a deleted stream data archive is no longer
+  written. Details and the remaining gaps without a transaction:
   `docs/runtime-write-semantics.md`, "Updating an archived entity". **Release order:** the communication controller with
   its part of AB#11317 runs first.
 
