@@ -1,0 +1,71 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System-2.0.0
+  - Test-1.0.0
+entities:
+  - rtId: 6a1134000000000000000001
+    ckTypeId: Test/HouseHold
+    rtWellKnownName: House
+    attributes:
+      - id: Test/Name
+        value: House
+  - rtId: 6a1134000000000000000002
+    ckTypeId: Test/Room
+    rtWellKnownName: Kitchen
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Kitchen
+  - rtId: 6a1134000000000000000003
+    ckTypeId: Test/TechnicalRoom
+    rtWellKnownName: Boiler
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Boiler room
+  - rtId: 6a1134000000000000000004
+    ckTypeId: Test/TechnicalRoom
+    rtWellKnownName: Server
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Server room
+  - rtId: 6a1134000000000000000005
+    ckTypeId: Test/Room
+    rtWellKnownName: OldRoom
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Old room
+  - rtId: 6a1134000000000000000006
+    ckTypeId: Test/TechnicalRoom
+    rtWellKnownName: OldTechnical
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Old technical room
+  - rtId: 6a1134000000000000000007
+    ckTypeId: Test/Room
+    rtWellKnownName: Changing
+    associations:
+      - roleId: System/ParentChild
+        targetRtId: 6a1134000000000000000001
+        targetCkTypeId: Test/HouseHold
+    attributes:
+      - id: Test/Name
+        value: Becomes technical
