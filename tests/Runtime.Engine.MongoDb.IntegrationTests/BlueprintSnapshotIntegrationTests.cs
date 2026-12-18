@@ -32,6 +32,8 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private static BlueprintUpdateOptions WithBackup => new() { Snapshot = BlueprintSnapshotMode.AllowWithout };
+
     private IBlueprintSnapshotStore Store(BlueprintSnapshotOptions? options = null) => new EntityBlueprintSnapshotStore(
         fixture.GetRuntimeRepositoryProvider(), Options.Create(options ?? new BlueprintSnapshotOptions()),
         NullLogger<EntityBlueprintSnapshotStore>.Instance);
@@ -53,12 +55,12 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
             (await QueryAsync(tenantId, BackupType)).Should().BeEmpty("a first install overwrites nothing");
 
-            var preview = await service.PreviewUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, Ct);
+            var preview = await service.PreviewUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
             preview.Reversibility!.IsReversible.Should().BeTrue(
                 string.Join("; ", preview.Reversibility.Reasons.Select(r => r.Message)));
             (await QueryAsync(tenantId, BackupType)).Should().BeEmpty("a preview writes nothing");
 
-            var result = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+            var result = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
 
             result.Success.Should().BeTrue(string.Join("; ", result.Errors));
             var header = (await Store().ListAsync(tenantId, "TestBp", Ct)).Should().ContainSingle().Subject;
@@ -97,7 +99,7 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
                 .IsSuccess.Should().BeTrue();
 
             var result = await service.ApplyUpdateAsync(tenantId, new BlueprintId("TestDerivedBp", "2.0.0"),
-                BlueprintUpdateMode.Full, null, Ct);
+                BlueprintUpdateMode.Full, WithBackup, Ct);
 
             result.Success.Should().BeTrue(string.Join("; ", result.Errors));
             result.Reversibility!.IsReversible.Should().BeTrue();
@@ -137,8 +139,8 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
         try
         {
             (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
-            (await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Merge, null, Ct)).Success.Should().BeTrue();
-            (await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Merge, null, Ct)).Success.Should().BeTrue();
+            (await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Merge, WithBackup, Ct)).Success.Should().BeTrue();
+            (await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Merge, WithBackup, Ct)).Success.Should().BeTrue();
 
             var snapshots = await Store().ListAsync(tenantId, "TestBp", Ct);
 
@@ -274,6 +276,30 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
     }
 
     [Fact]
+    public async Task ByDefault_AnUpdateWritesNoBackupDocument_AndThePreviewSaysSo()
+    {
+        var service = fixture.GetBlueprintService();
+        var tenantId = await fixture.CreateTestTenantAsync("snapoff");
+        try
+        {
+            (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
+
+            var preview = await service.PreviewUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, Ct);
+            var result = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+
+            preview.Warnings.Should().ContainSingle(w => w.StartsWith("No backup, no way back"));
+            result.Success.Should().BeTrue(string.Join("; ", result.Errors));
+            result.SnapshotId.Should().BeNull();
+            result.Reversibility!.Reasons.Should().ContainSingle(r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+            (await QueryAsync(tenantId, BackupType)).Should().BeEmpty();
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    [Fact]
     public async Task TwoUpdatesAtOnce_OneIsRefused_AndOneWholeBackupRemains()
     {
         var service = fixture.GetBlueprintService();
@@ -283,14 +309,14 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
             var token = await Store().TryLockAsync(tenantId, "TestBp", Ct);
 
-            var refused = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+            var refused = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
 
             refused.Success.Should().BeFalse();
             refused.SnapshotErrorCode.Should().Be(BlueprintSnapshotErrorCodes.Running);
             (await Store().ListAsync(tenantId, "TestBp", Ct)).Should().BeEmpty();
             await Store().ReleaseLockAsync(tenantId, "TestBp", token!, Ct);
 
-            var accepted = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+            var accepted = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
 
             accepted.Success.Should().BeTrue(string.Join("; ", accepted.Errors));
             (await Store().ListAsync(tenantId, "TestBp", Ct)).Should().ContainSingle()
@@ -305,7 +331,7 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
     }
 
     [Fact]
-    public async Task Update_WhoseBackupIsTooLarge_IsRefusedWhenRequired_AndRunsByDefault()
+    public async Task Update_WhoseBackupIsTooLarge_IsRefusedWhenRequired_AndRunsWhenAllowed()
     {
         var service = fixture.GetBlueprintService();
         var options = fixture.GetService<IOptions<BlueprintSnapshotOptions>>().Value;
@@ -327,11 +353,11 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             (await fixture.GetBlueprintHistory().GetCurrentByBlueprintNameAsync(tenantId, "TestBp", Ct))!
                 .BlueprintId.Should().Be(V1);
 
-            var byDefault = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, null, Ct);
+            var without = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
 
-            byDefault.Success.Should().BeTrue(string.Join("; ", byDefault.Errors));
-            byDefault.SnapshotId.Should().BeNull();
-            byDefault.Reversibility!.Reasons.Should().Contain(r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+            without.Success.Should().BeTrue(string.Join("; ", without.Errors));
+            without.SnapshotId.Should().BeNull();
+            without.Reversibility!.Reasons.Should().Contain(r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
             (await QueryAsync(tenantId, BackupType)).Should().BeEmpty();
         }
         finally

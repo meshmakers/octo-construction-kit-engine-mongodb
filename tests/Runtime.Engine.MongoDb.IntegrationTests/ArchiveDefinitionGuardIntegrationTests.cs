@@ -647,7 +647,8 @@ public class ArchiveDefinitionGuardIntegrationTests(ArchiveDefinitionGuardFixtur
             var raw = new OctoObjectId("6a7000000000000000007997");
             await tenant.GetArchiveRuntimeStore().SetStatusAsync(raw, CkArchiveStatus.Activated);
 
-            var updated = await service.ApplyUpdateAsync(tenantId, new BlueprintId("ArchiveGuardBp", "1.3.0"), BlueprintUpdateMode.Full, null, ct);
+            var updated = await service.ApplyUpdateAsync(tenantId, new BlueprintId("ArchiveGuardBp", "1.3.0"), BlueprintUpdateMode.Full,
+                new BlueprintUpdateOptions { Snapshot = BlueprintSnapshotMode.AllowWithout }, ct);
 
             updated.Success.Should().BeTrue(string.Join("; ", updated.Errors));
             // AB#11302: a column of an archive with a table cannot be removed again, so there is no way back.
