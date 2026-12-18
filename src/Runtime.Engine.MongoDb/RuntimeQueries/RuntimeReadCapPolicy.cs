@@ -6,24 +6,68 @@ using Microsoft.Extensions.Logging;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 
-/// <summary>What <see cref="RuntimeReadCapPolicy" /> decided for the take of a node read (AB#8911).</summary>
+/// <summary>What <see cref="RuntimeReadCapPolicy" /> decided for the take of a node read (AB#8911, AB#11347).</summary>
 public enum RuntimeReadCapOutcome
 {
     /// <summary>The read runs with the node's own take.</summary>
     Unchanged,
 
-    /// <summary>The read runs with a smaller take (<see cref="RuntimeReadCapDecision.Take" />); a warning says so.</summary>
+    /// <summary>
+    ///     No longer produced since AB#11347: a node read is never cut. Kept so that hosts compiled against an earlier
+    ///     version still load.
+    /// </summary>
     Capped,
 
     /// <summary>Mode Enforce: the read must not run; the node fails with <c>RUNTIME_READ_UNBOUNDED</c>.</summary>
-    Refused
+    Refused,
+
+    /// <summary>
+    ///     Mode Enforce, a read without take: it runs without take and returns the complete result, or the node fails as
+    ///     soon as more than <see cref="RuntimeReadCapDecision.Limit" /> entities match
+    ///     (<see cref="RuntimeReadCapDecision.IsLimitExceeded" />). It never returns a part.
+    /// </summary>
+    Limited
 }
 
-/// <summary>The decision of <see cref="RuntimeReadCapPolicy" /> for one node read (AB#8911).</summary>
-/// <param name="Outcome">Run unchanged, run capped or refuse.</param>
-/// <param name="Take">The take the read runs with (the node's take when unchanged, null for no take); null when refused.</param>
+/// <summary>
+///     The cases a node read is reported as (AB#11348): the <c>case</c> label of
+///     <c>octo.engine.runtime_read.node_reads</c> and the <c>Case</c> field of the log events.
+/// </summary>
+public static class RuntimeReadCases
+{
+    /// <summary>Within the limits, one page.</summary>
+    public const string Ok = "ok";
+
+    /// <summary>Within the limits, read in more than one page.</summary>
+    public const string Paged = "paged";
+
+    /// <summary>Mode Warn: no take and more hits than the planned limit; Enforce would fail the node.</summary>
+    public const string WouldFail = "would_fail";
+
+    /// <summary>Mode Warn: Enforce would refuse the read with the planned limits, whatever the number of hits.</summary>
+    public const string WouldRefuse = "would_refuse";
+
+    /// <summary>
+    ///     Mode Warn without <c>DefaultTake</c> and <c>MaxResultTake</c>: there is no planned limit to judge a read
+    ///     without take, or with a take above <c>MaxTake</c>, against.
+    /// </summary>
+    public const string NotConfigured = "not_configured";
+
+    /// <summary>Mode Enforce: no take and more hits than the limit; the node failed.</summary>
+    public const string Failed = "failed";
+
+    /// <summary>Mode Enforce: the read was refused, nothing was read.</summary>
+    public const string Refused = "refused";
+}
+
+/// <summary>The decision of <see cref="RuntimeReadCapPolicy" /> for one node read (AB#8911, AB#11347).</summary>
+/// <param name="Outcome">Run unchanged, run limited or refuse.</param>
+/// <param name="Take">The take the read runs with: always the node's own take (null for no take); null when refused.</param>
 /// <param name="RequestedTake">The node's own take as configured.</param>
-/// <param name="Limit">The limit the read was measured against (the cap, or in Enforce the guard's bound); null when none applies.</param>
+/// <param name="Limit">
+///     The limit the read is measured against in Enforce: with <see cref="RuntimeReadCapOutcome.Limited" /> the most
+///     entities that may match, otherwise the largest take. Null when none applies (Off, Warn).
+/// </param>
 /// <param name="Mode">The effective mode.</param>
 public sealed record RuntimeReadCapDecision(
     RuntimeReadCapOutcome Outcome,
@@ -33,21 +77,61 @@ public sealed record RuntimeReadCapDecision(
     RuntimeReadGuardMode Mode)
 {
     /// <summary>
-    ///     Mode Warn only (dry run): the same read would be refused in mode Enforce with the same settings - no take
-    ///     and no <c>DefaultTake</c>, or a take above <see cref="EnforceLimit" />. The read itself runs as decided
-    ///     (<see cref="Outcome" />, <see cref="Take" />); only a warning and a counter label say so. Always false in Off
-    ///     and Enforce.
+    ///     What mode Enforce decides with the same settings. In Enforce the same as <see cref="Outcome" />; in Off
+    ///     <see cref="RuntimeReadCapOutcome.Unchanged" />.
     /// </summary>
-    public bool WouldRefuseInEnforce { get; init; }
+    public RuntimeReadCapOutcome EnforceOutcome { get; init; }
+
+    /// <summary>The limit of <see cref="EnforceOutcome" />; null in Off.</summary>
+    public int? EnforceLimit { get; init; }
+
+    /// <summary>True when <c>DefaultTake</c> or <c>MaxResultTake</c> is set, so there are limits to judge a read against.</summary>
+    public bool LimitsConfigured { get; init; }
+
+    /// <summary>The largest take that counts as bounded (<c>MaxTake</c>) at the time of the decision.</summary>
+    internal int MaxTake { get; init; }
 
     /// <summary>
-    ///     With <see cref="WouldRefuseInEnforce" />: the limit Enforce would measure the read against
-    ///     (<c>MaxResultTake</c>, else <c>MaxTake</c>); null otherwise.
+    ///     Mode Warn with configured limits: Enforce would refuse the read. Always false in Off and Enforce, and in Warn
+    ///     without <c>DefaultTake</c> and <c>MaxResultTake</c>.
     /// </summary>
-    public int? EnforceLimit { get; init; }
+    public bool WouldRefuseInEnforce => Mode == RuntimeReadGuardMode.Warn && LimitsConfigured &&
+                                        EnforceOutcome == RuntimeReadCapOutcome.Refused;
+
+    /// <summary>
+    ///     True when the host must fail the read: the outcome is <see cref="RuntimeReadCapOutcome.Limited" /> and
+    ///     <paramref name="hits" /> is above <see cref="Limit" />.
+    /// </summary>
+    /// <param name="hits">How many entities match (after skip; for association targets: of one origin).</param>
+    public bool IsLimitExceeded(long hits) =>
+        Outcome == RuntimeReadCapOutcome.Limited && Limit is { } limit && hits > limit;
+
+    /// <summary>The case of a finished read (<see cref="RuntimeReadCases" />), or null in mode Off.</summary>
+    internal string? Judge(long hits, int pages)
+    {
+        switch (Mode)
+        {
+            case RuntimeReadGuardMode.Off:
+                return null;
+            case RuntimeReadGuardMode.Enforce when Outcome == RuntimeReadCapOutcome.Refused:
+                return RuntimeReadCases.Refused;
+            case RuntimeReadGuardMode.Enforce when IsLimitExceeded(hits):
+                return RuntimeReadCases.Failed;
+            case RuntimeReadGuardMode.Warn when !LimitsConfigured &&
+                                                (RuntimeReadCapPolicy.IsNoTake(RequestedTake) || RequestedTake > MaxTake):
+                return RuntimeReadCases.NotConfigured;
+            case RuntimeReadGuardMode.Warn when WouldRefuseInEnforce:
+                return RuntimeReadCases.WouldRefuse;
+            case RuntimeReadGuardMode.Warn when LimitsConfigured && EnforceOutcome == RuntimeReadCapOutcome.Limited &&
+                                                hits > EnforceLimit:
+                return RuntimeReadCases.WouldFail;
+            default:
+                return pages > 1 ? RuntimeReadCases.Paged : RuntimeReadCases.Ok;
+        }
+    }
 }
 
-/// <summary>The effective settings of the cap: mode, the guard's bound and the two caps (unset = null).</summary>
+/// <summary>The effective settings of the limits: mode, the guard's bound and the two caps (unset = null).</summary>
 internal readonly record struct RuntimeReadCapSettings(
     RuntimeReadGuardMode Mode,
     int MaxTake,
@@ -55,34 +139,32 @@ internal readonly record struct RuntimeReadCapSettings(
     int? MaxResultTake);
 
 /// <summary>
-///     AB#8911: caps the total of the runtime reads of pipeline nodes that read with a node-configured <c>take</c>
-///     (the mesh adapter asks it before every such read, before paging). Registered by <c>AddRuntimeReadGuard</c>;
+///     AB#8911, AB#11347: the limits of the runtime reads of pipeline nodes. The mesh adapter asks
+///     <see cref="Apply" /> (association targets: <see cref="DecidePerOrigin" />) before every such read, before paging,
+///     and calls <see cref="Report" /> when the number of hits is known. Registered by <c>AddRuntimeReadGuard</c>;
 ///     configured in the same section as the guard (<see cref="RuntimeReadGuardOptions" />).
 ///     <para>
-///         <b>Invariant:</b> with mode Warn or Enforce a node read never returns more entities than its effective
-///         limit and never more than the node's own take, and in Enforce a read is never capped silently: it is within
-///         the limit or refused. Mode Off and unset caps keep the node's take unchanged.
+///         <b>Invariant:</b> a node read without take returns the complete result or fails; it never returns a part. A
+///         take set by the author returns at most that many entities, as asked. Modes Off and Warn never change a read,
+///         whatever the caps are.
 ///     </para>
 ///     <para>
-///         Rules: "no take" is a take that is null, negative or <c>int.MaxValue</c>. The effective maximum
-///         (<see cref="EffectiveMaximum" />) is <see cref="RuntimeReadGuardOptions.MaxResultTake" /> when set, else in
-///         Enforce the guard's bound <see cref="RuntimeReadGuardOptions.MaxTake" /> (none in Warn). The effective
-///         default is <see cref="RuntimeReadGuardOptions.DefaultTake" />, never above the effective maximum,
-///         so a read without take never gets more than an explicit take may have. Without a take the read uses the
-///         default (capped, also in Enforce); without a default it is unchanged in Warn and refused in Enforce. A take
-///         above the effective maximum is cut to it in Warn and refused in Enforce. A take of 0 is never changed.
+///         Rules of mode Enforce: "no take" is a take that is null, negative or <c>int.MaxValue</c>. The effective
+///         maximum (<see cref="EffectiveMaximum" />) is <see cref="RuntimeReadGuardOptions.MaxResultTake" /> when set,
+///         else <see cref="RuntimeReadGuardOptions.MaxTake" />. A read without take is limited to
+///         <see cref="RuntimeReadGuardOptions.DefaultTake" />, never above the effective maximum: up to the limit it is
+///         complete, above it the node fails. Without a default it is refused before anything is read. A take above the
+///         effective maximum is refused. A take of 0 is never changed. Association targets have no take option: without a
+///         default their limit is the effective maximum, per origin.
 ///     </para>
 ///     <para>
-///         A capped read logs one warning (event 41003) per execution and node and counts
-///         <c>octo.engine.runtime_read.unbounded</c> with <c>mode=capped</c>; outside an execution both happen at most
-///         once per tenant, CK type and hour. A refusal logs a warning (event 41004) and counts with
-///         <c>mode=enforce</c> every time. Every decision reads the options once (one snapshot).
+///         In mode Warn <c>DefaultTake</c> and <c>MaxResultTake</c> are the planned limits: each read is judged as
+///         Enforce would judge it (<see cref="RuntimeReadCases" />) and runs unchanged.
 ///     </para>
 ///     <para>
-///         Dry run of Enforce in mode Warn: a read that Enforce would refuse with the same settings (no take and no
-///         <c>DefaultTake</c>, or a take above <c>MaxResultTake</c>, else <c>MaxTake</c>) logs one warning (event
-///         41005) and counts with <c>mode=would_refuse</c>, throttled as a capped read in a key and table of its
-///         own; a read that is also capped reports both. The read itself runs as decided in Warn.
+///         A read counts <c>octo.engine.runtime_read.node_reads</c> with its case and logs the event of the case, once per
+///         execution, node, tenant, CK type and case (outside an execution once per tenant, CK type, case and hour); a
+///         failed or refused read every time. Every decision reads the options once (one snapshot).
 ///     </para>
 /// </summary>
 public sealed class RuntimeReadCapPolicy
@@ -92,12 +174,9 @@ public sealed class RuntimeReadCapPolicy
     /// <summary>The <c>mode</c> label of a refused read on <c>octo.engine.runtime_read.unbounded</c>.</summary>
     public const string RefusedModeLabel = "enforce";
 
-    /// <summary>The <c>mode</c> label of a capped read on <c>octo.engine.runtime_read.unbounded</c>.</summary>
-    public const string CappedModeLabel = "capped";
-
     /// <summary>
     ///     The <c>mode</c> label of a read on <c>octo.engine.runtime_read.unbounded</c> that mode Warn runs and mode
-    ///     Enforce would refuse (dry run).
+    ///     Enforce would refuse with the planned limits (dry run).
     /// </summary>
     public const string WouldRefuseModeLabel = "would_refuse";
 
@@ -113,8 +192,8 @@ public sealed class RuntimeReadCapPolicy
     ///     guard state: the options are read on every decision.
     /// </summary>
     /// <param name="options">The current options.</param>
-    /// <param name="logger">The logger of the warnings.</param>
-    /// <param name="meterFactory">The meter factory of <c>octo.engine.runtime_read.unbounded</c>.</param>
+    /// <param name="logger">The logger of the events.</param>
+    /// <param name="meterFactory">The meter factory of the counters.</param>
     public static RuntimeReadCapPolicy Create(Func<RuntimeReadGuardOptions> options, ILogger logger,
         System.Diagnostics.Metrics.IMeterFactory meterFactory) =>
         Create(options, logger, meterFactory, null);
@@ -125,8 +204,8 @@ public sealed class RuntimeReadCapPolicy
     ///     <c>MaxTake</c> decide (Enforce fails closed).
     /// </summary>
     /// <param name="options">The current options.</param>
-    /// <param name="logger">The logger of the warnings.</param>
-    /// <param name="meterFactory">The meter factory of <c>octo.engine.runtime_read.unbounded</c>.</param>
+    /// <param name="logger">The logger of the events.</param>
+    /// <param name="meterFactory">The meter factory of the counters.</param>
     /// <param name="rawSetting">Reads a raw value of the section by key (<c>Mode</c>, <c>MaxTake</c>), or null.</param>
     public static RuntimeReadCapPolicy Create(Func<RuntimeReadGuardOptions> options, ILogger logger,
         System.Diagnostics.Metrics.IMeterFactory meterFactory, Func<string, string?>? rawSetting) =>
@@ -145,32 +224,14 @@ public sealed class RuntimeReadCapPolicy
         _ => maxResultTake
     };
 
-    /// <summary>
-    ///     Decides the take of a node read from the settings alone (no logging). See the class for the rules.
-    /// </summary>
-    internal static RuntimeReadCapDecision Decide(RuntimeReadCapSettings settings, int? take)
-    {
-        var decision = DecideTake(settings, take);
-        if (settings.Mode != RuntimeReadGuardMode.Warn)
-        {
-            return decision;
-        }
-
-        // Dry run of Enforce with the same settings: Enforce refuses a read without take when there is no default,
-        // and a take above its maximum (MaxResultTake, else MaxTake). Its default is bounded by that maximum, so a
-        // read without take is never refused while a default is set; a take of 0 is never above it.
-        var enforceLimit = settings.MaxResultTake ?? settings.MaxTake;
-        var wouldRefuse = IsNoTake(take)
-            ? settings.DefaultTake is null
-            : take!.Value > enforceLimit;
-        return wouldRefuse
-            ? decision with { WouldRefuseInEnforce = true, EnforceLimit = enforceLimit }
-            : decision;
-    }
-
-    private static bool IsNoTake(int? take) => take is not { } t || t < 0 || t == int.MaxValue;
-
-    private static RuntimeReadCapDecision DecideTake(RuntimeReadCapSettings settings, int? take)
+    /// <summary>Decides a node read from the settings alone (no logging). See the class for the rules.</summary>
+    /// <param name="settings">The effective settings.</param>
+    /// <param name="take">The node's own take, or null.</param>
+    /// <param name="perOrigin">
+    ///     True for association targets: the node has no take option, so without a default the limit is the effective
+    ///     maximum instead of a refusal.
+    /// </param>
+    internal static RuntimeReadCapDecision Decide(RuntimeReadCapSettings settings, int? take, bool perOrigin = false)
     {
         var mode = settings.Mode;
         if (mode == RuntimeReadGuardMode.Off)
@@ -178,37 +239,47 @@ public sealed class RuntimeReadCapPolicy
             return new RuntimeReadCapDecision(RuntimeReadCapOutcome.Unchanged, take, take, null, mode);
         }
 
+        var (outcome, limit) = DecideEnforce(settings, take, perOrigin);
+        var enforced = mode == RuntimeReadGuardMode.Enforce;
+        return new RuntimeReadCapDecision(
+            enforced ? outcome : RuntimeReadCapOutcome.Unchanged,
+            enforced && outcome == RuntimeReadCapOutcome.Refused ? null : take,
+            take,
+            enforced ? limit : null,
+            mode)
+        {
+            EnforceOutcome = outcome,
+            EnforceLimit = limit,
+            LimitsConfigured = settings.DefaultTake is not null || settings.MaxResultTake is not null,
+            MaxTake = settings.MaxTake
+        };
+    }
+
+    internal static bool IsNoTake(int? take) => take is not { } t || t < 0 || t == int.MaxValue;
+
+    private static (RuntimeReadCapOutcome Outcome, int Limit) DecideEnforce(RuntimeReadCapSettings settings, int? take,
+        bool perOrigin)
+    {
+        var maximum = settings.MaxResultTake ?? settings.MaxTake;
+        if (!IsNoTake(take))
+        {
+            return (take!.Value > maximum ? RuntimeReadCapOutcome.Refused : RuntimeReadCapOutcome.Unchanged, maximum);
+        }
+
         // The default is bounded by the same maximum as an explicit take.
-        var limit = EffectiveMaximum(mode, settings.MaxTake, settings.MaxResultTake);
-        var defaultTake = settings.DefaultTake is { } d && limit is { } m ? Math.Min(d, m) : settings.DefaultTake;
-        if (IsNoTake(take))
+        if (settings.DefaultTake is { } defaultTake)
         {
-            if (defaultTake is { } dt)
-            {
-                return new RuntimeReadCapDecision(RuntimeReadCapOutcome.Capped, dt, take, dt, mode);
-            }
-
-            return mode == RuntimeReadGuardMode.Enforce
-                ? new RuntimeReadCapDecision(RuntimeReadCapOutcome.Refused, null, take, limit, mode)
-                : new RuntimeReadCapDecision(RuntimeReadCapOutcome.Unchanged, take, take, null, mode);
+            return (RuntimeReadCapOutcome.Limited, Math.Min(defaultTake, maximum));
         }
 
-        var requested = take!.Value;
-        if (limit is not { } l || requested <= l)
-        {
-            return new RuntimeReadCapDecision(RuntimeReadCapOutcome.Unchanged, take, take, limit, mode);
-        }
-
-        return mode == RuntimeReadGuardMode.Enforce
-            ? new RuntimeReadCapDecision(RuntimeReadCapOutcome.Refused, null, take, l, mode)
-            : new RuntimeReadCapDecision(RuntimeReadCapOutcome.Capped, l, take, l, mode);
+        return (perOrigin ? RuntimeReadCapOutcome.Limited : RuntimeReadCapOutcome.Refused, maximum);
     }
 
     /// <summary>
-    ///     Decides the take of a node read with the current configuration, logs and counts a capped or refused read,
-    ///     and in mode Warn a read that Enforce would refuse (<see cref="RuntimeReadCapDecision.WouldRefuseInEnforce" />).
-    ///     The caller runs the read with <see cref="RuntimeReadCapDecision.Take" /> or, when
-    ///     <see cref="RuntimeReadCapOutcome.Refused" />, fails the node with <c>RUNTIME_READ_UNBOUNDED</c>. The decision
+    ///     Decides a node read with the current configuration; a refused read is logged (event 41004) and counted here,
+    ///     because nothing is read. Otherwise the caller runs the read with the node's own take, fails it when
+    ///     <see cref="RuntimeReadCapDecision.IsLimitExceeded" /> and calls <see cref="Report" />. When
+    ///     <see cref="RuntimeReadCapOutcome.Refused" /> it fails the node with <c>RUNTIME_READ_UNBOUNDED</c>. The decision
     ///     never throws; a failing log or metric is swallowed.
     /// </summary>
     /// <param name="tenantId">The tenant that is read.</param>
@@ -219,44 +290,22 @@ public sealed class RuntimeReadCapPolicy
     public RuntimeReadCapDecision Apply(string tenantId, string ckTypeId, string nodeType, string nodePath, int? take)
     {
         var decision = Decide(_guard.ResolveCapSettings(), take);
-        if (decision.Outcome == RuntimeReadCapOutcome.Unchanged && !decision.WouldRefuseInEnforce)
+        if (decision.Outcome != RuntimeReadCapOutcome.Refused)
         {
             return decision;
         }
 
         try
         {
-            var caller = RuntimeReadScope.Current;
-            var execution = caller?.Execution;
-            if (decision.Outcome == RuntimeReadCapOutcome.Refused)
-            {
-                _guard.Logger.LogWarning(RuntimeReadCapEvents.RefusedRead,
-                    "Runtime-entity read refused (mode Enforce): node {NodeType} at {NodePath} reads CK type {CkTypeId} " +
-                    "in tenant {TenantId} with take {Take}, limit {Limit}; pipeline {PipelineId}, execution " +
-                    "{ExecutionId}. Give the node a take of at most the limit (and page).",
-                    nodeType, nodePath, ckTypeId, tenantId, FormatTake(take), decision.Limit,
-                    execution?.PipelineId ?? Unknown, execution?.ExecutionId ?? Unknown);
-                _guard.Metrics.RecordUnbounded(tenantId, ckTypeId, nodeType, RefusedModeLabel);
-                return decision;
-            }
-
-            if (decision.Outcome == RuntimeReadCapOutcome.Capped)
-            {
-                ReportCapped(decision, caller, execution, tenantId, ckTypeId, nodeType, nodePath, take);
-            }
-        }
-        catch
-        {
-            // Observability only: the decision stands.
-        }
-
-        try
-        {
-            if (decision.WouldRefuseInEnforce)
-            {
-                var caller = RuntimeReadScope.Current;
-                ReportWouldRefuse(decision, caller, caller?.Execution, tenantId, ckTypeId, nodeType, nodePath, take);
-            }
+            var execution = RuntimeReadScope.Current?.Execution;
+            _guard.Metrics.RecordNodeRead(tenantId, ckTypeId, nodeType, RuntimeReadCases.Refused);
+            _guard.Metrics.RecordUnbounded(tenantId, ckTypeId, nodeType, RefusedModeLabel);
+            _guard.Logger.LogWarning(RuntimeReadCapEvents.RefusedRead,
+                "Runtime-entity read refused (mode Enforce): node {NodeType} at {NodePath} reads CK type {CkTypeId} " +
+                "in tenant {TenantId} with take {Take}, limit {Limit}; pipeline {PipelineId}, execution " +
+                "{ExecutionId}. Give the node a take of at most the limit (and page).",
+                nodeType, nodePath, ckTypeId, tenantId, FormatTake(take), decision.Limit,
+                execution?.PipelineId ?? Unknown, execution?.ExecutionId ?? Unknown);
         }
         catch
         {
@@ -266,50 +315,127 @@ public sealed class RuntimeReadCapPolicy
         return decision;
     }
 
-    private void ReportCapped(RuntimeReadCapDecision decision, RuntimeReadCaller? caller,
-        RuntimeReadExecution? execution, string tenantId, string ckTypeId, string nodeType, string nodePath, int? take)
-    {
-        // Capped: once per execution and node, as the guard's warning (its own key, so both can be reported);
-        // outside an execution once per tenant, CK type and hour, as the guard's unknown-caller reads.
-        if (execution != null
-                ? !execution.TryMarkReported("cap:" + (caller?.NodeKey ?? nodePath))
-                : !_guard.ShouldReportCappedWithoutExecution(tenantId, ckTypeId))
-        {
-            return;
-        }
+    /// <summary>
+    ///     Decides a read of association targets, which has no take option: in Enforce it is limited per origin to
+    ///     <c>DefaultTake</c>, else to the effective maximum, and never refused. Otherwise as <see cref="Apply" />.
+    /// </summary>
+    public RuntimeReadCapDecision DecidePerOrigin() => Decide(_guard.ResolveCapSettings(), null, perOrigin: true);
 
-        _guard.Logger.LogWarning(RuntimeReadCapEvents.CappedRead,
-            "Runtime-entity read capped: node {NodeType} at {NodePath} reads CK type {CkTypeId} in tenant " +
-            "{TenantId} with take {Take}; the read uses take {CappedTake} (limit {Limit}, mode {Mode}), so the " +
-            "result may be incomplete. Pipeline {PipelineId}, execution {ExecutionId}. Reported once per execution " +
-            "and node (outside an execution once per tenant, CK type and hour); give the node a take of at most " +
-            "the limit (and page).",
-            nodeType, nodePath, ckTypeId, tenantId, FormatTake(take), decision.Take, decision.Limit, decision.Mode,
-            execution?.PipelineId ?? Unknown, execution?.ExecutionId ?? Unknown);
-        _guard.Metrics.RecordUnbounded(tenantId, ckTypeId, nodeType, CappedModeLabel);
+    /// <summary>
+    ///     Reports a finished (or failed) read: counts its case and logs the event of the case. Call it once per read,
+    ///     when the hits are known. Never throws.
+    /// </summary>
+    /// <param name="decision">The decision of <see cref="Apply" /> or <see cref="DecidePerOrigin" />.</param>
+    /// <param name="tenantId">The tenant that was read.</param>
+    /// <param name="ckTypeId">The CK type that was read (for association reads the target type).</param>
+    /// <param name="nodeType">The node type.</param>
+    /// <param name="nodePath">The path of the node in the pipeline.</param>
+    /// <param name="hits">How many entities match after skip; for association targets the most of one origin.</param>
+    /// <param name="pages">How many pages the result needed.</param>
+    /// <param name="origin">For association targets the origin with <paramref name="hits" />.</param>
+    public void Report(RuntimeReadCapDecision decision, string tenantId, string ckTypeId, string nodeType,
+        string nodePath, long hits, int pages, string? origin = null)
+    {
+        try
+        {
+            var readCase = decision.Judge(hits, pages);
+            if (readCase is null or RuntimeReadCases.Refused)
+            {
+                // Off, or already reported by Apply.
+                return;
+            }
+
+            var caller = RuntimeReadScope.Current;
+            var execution = caller?.Execution;
+            if (readCase != RuntimeReadCases.Failed && !ShouldReport(caller, execution, readCase, tenantId, ckTypeId,
+                    nodePath))
+            {
+                return;
+            }
+
+            _guard.Metrics.RecordNodeRead(tenantId, ckTypeId, nodeType, readCase);
+            Log(readCase, decision, execution, tenantId, ckTypeId, nodeType, nodePath, hits, pages, origin);
+        }
+        catch
+        {
+            // Observability only: never fails the read.
+        }
     }
 
-    private void ReportWouldRefuse(RuntimeReadCapDecision decision, RuntimeReadCaller? caller,
-        RuntimeReadExecution? execution, string tenantId, string ckTypeId, string nodeType, string nodePath, int? take)
+    private bool ShouldReport(RuntimeReadCaller? caller, RuntimeReadExecution? execution, string readCase,
+        string tenantId, string ckTypeId, string nodePath)
     {
-        // Dry run: once per execution and node (its own key, independent of the cap's and the guard's report);
-        // outside an execution once per tenant, CK type and hour, in a throttle table of its own.
-        if (execution != null
-                ? !execution.TryMarkReported("would-refuse:" + (caller?.NodeKey ?? nodePath))
-                : !_guard.ShouldReportWouldRefuseWithoutExecution(tenantId, ckTypeId))
-        {
-            return;
-        }
+        // Tenant and CK type belong to the key: one node may read several tenants (targetTenants) or types.
+        return execution != null
+            ? execution.TryMarkReported(string.Join('|', "node-read", readCase, tenantId, ckTypeId,
+                caller?.NodeKey ?? nodePath))
+            : _guard.ShouldReportNodeReadWithoutExecution(tenantId, ckTypeId + "|" + readCase);
+    }
 
-        _guard.Logger.LogWarning(RuntimeReadCapEvents.WouldRefuseRead,
-            "Runtime-entity read would be refused in mode Enforce: node {NodeType} at {NodePath} reads CK type " +
-            "{CkTypeId} in tenant {TenantId} with take {Take}, Enforce limit {EnforceLimit}. Mode {Mode} runs the read " +
-            "with take {EffectiveTake} as before. Pipeline {PipelineId}, execution {ExecutionId}. Reported once per " +
-            "execution and node (outside an execution once per tenant, CK type and hour); give the node a take of at " +
-            "most the limit (and page) before the switch to Enforce.",
-            nodeType, nodePath, ckTypeId, tenantId, FormatTake(take), decision.EnforceLimit, decision.Mode,
-            FormatTake(decision.Take), execution?.PipelineId ?? Unknown, execution?.ExecutionId ?? Unknown);
-        _guard.Metrics.RecordUnbounded(tenantId, ckTypeId, nodeType, WouldRefuseModeLabel);
+    private void Log(string readCase, RuntimeReadCapDecision decision, RuntimeReadExecution? execution,
+        string tenantId, string ckTypeId, string nodeType, string nodePath, long hits, int pages, string? origin)
+    {
+        var pipeline = execution?.PipelineId ?? Unknown;
+        var executionId = execution?.ExecutionId ?? Unknown;
+        var take = FormatTake(decision.RequestedTake);
+        var originText = origin ?? "-";
+        switch (readCase)
+        {
+            case RuntimeReadCases.Failed:
+                _guard.Logger.LogWarning(RuntimeReadCapEvents.LimitExceeded,
+                    "Runtime-entity read failed, limit exceeded (mode Enforce): node {NodeType} at {NodePath} reads CK " +
+                    "type {CkTypeId} in tenant {TenantId} without take; at least {Hits} entities match, limit {Limit}, " +
+                    "origin {OriginRtId}. Case {Case}; pipeline {PipelineId}, execution {ExecutionId}. Nothing was " +
+                    "returned.",
+                    nodeType, nodePath, ckTypeId, tenantId, hits, decision.Limit, originText, readCase, pipeline,
+                    executionId);
+                break;
+
+            case RuntimeReadCases.WouldFail:
+                _guard.Logger.LogWarning(RuntimeReadCapEvents.WouldFailRead,
+                    "Runtime-entity read would fail in mode Enforce: node {NodeType} at {NodePath} reads CK type " +
+                    "{CkTypeId} in tenant {TenantId} without take; {Hits} entities match, planned limit " +
+                    "{EnforceLimit}, origin {OriginRtId}. Case {Case}; pipeline {PipelineId}, execution {ExecutionId}. " +
+                    "The result is complete and unchanged; narrow the filter or read in pages before the switch.",
+                    nodeType, nodePath, ckTypeId, tenantId, hits, decision.EnforceLimit, originText, readCase, pipeline,
+                    executionId);
+                break;
+
+            case RuntimeReadCases.WouldRefuse:
+                _guard.Metrics.RecordUnbounded(tenantId, ckTypeId, nodeType, WouldRefuseModeLabel);
+                _guard.Logger.LogWarning(RuntimeReadCapEvents.WouldRefuseRead,
+                    "Runtime-entity read would be refused in mode Enforce: node {NodeType} at {NodePath} reads CK type " +
+                    "{CkTypeId} in tenant {TenantId} with take {Take}, planned limit {EnforceLimit}; {Hits} entities " +
+                    "match. Case {Case}; pipeline {PipelineId}, execution {ExecutionId}. The result is unchanged; give " +
+                    "the node a take of at most the limit (and page) before the switch.",
+                    nodeType, nodePath, ckTypeId, tenantId, take, decision.EnforceLimit, hits, readCase, pipeline,
+                    executionId);
+                break;
+
+            case RuntimeReadCases.NotConfigured:
+                _guard.Logger.LogInformation(RuntimeReadCapEvents.LimitsNotConfigured,
+                    "Runtime-entity read not judged, limits are not configured: node {NodeType} at {NodePath} reads CK " +
+                    "type {CkTypeId} in tenant {TenantId} with take {Take}; {Hits} entities match. Case {Case}; " +
+                    "pipeline {PipelineId}, execution {ExecutionId}. Set RuntimeReadGuard DefaultTake and MaxResultTake " +
+                    "to the planned limits; in mode Warn they change no result.",
+                    nodeType, nodePath, ckTypeId, tenantId, take, hits, readCase, pipeline, executionId);
+                break;
+
+            default:
+                // The proof that the node ran: once per pipeline node, tenant, CK type and hour, not per execution.
+                if (_guard.ShouldLogWithinLimits(tenantId, string.Join('|', pipeline, nodePath, ckTypeId)))
+                {
+                    _guard.Logger.LogInformation(RuntimeReadCapEvents.WithinLimits,
+                        "Runtime-entity read within the limits: node {NodeType} at {NodePath} reads CK type {CkTypeId} " +
+                        "in tenant {TenantId} with take {Take}; {Hits} entities match, limit {EnforceLimit}, {Pages} " +
+                        "pages, mode {Mode}. Case {Case}; pipeline {PipelineId}, execution {ExecutionId}. Logged once " +
+                        "per pipeline node and hour.",
+                        nodeType, nodePath, ckTypeId, tenantId, take, hits, decision.EnforceLimit, pages, decision.Mode,
+                        readCase, pipeline, executionId);
+                }
+
+                break;
+        }
     }
 
     internal static string FormatTake(int? take) => take switch
@@ -323,15 +449,30 @@ public sealed class RuntimeReadCapPolicy
 /// <summary>Event ids of <see cref="RuntimeReadCapPolicy" />.</summary>
 public static class RuntimeReadCapEvents
 {
-    /// <summary>A node read was capped to the default or the maximum (mode Warn, or a default in Enforce).</summary>
-    public static readonly EventId CappedRead = new(41003, "RuntimeReadGuard.CappedRead");
+    /// <summary>
+    ///     Mode Enforce: a node read without take matched more entities than the limit; the node failed. Before AB#11347
+    ///     the id named a read that was cut.
+    /// </summary>
+    public static readonly EventId LimitExceeded = new(41003, "RuntimeReadGuard.LimitExceeded");
 
-    /// <summary>A node read was refused (mode Enforce).</summary>
+    /// <summary>Mode Enforce: a node read was refused, nothing was read.</summary>
     public static readonly EventId RefusedRead = new(41004, "RuntimeReadGuard.RefusedRead");
 
-    /// <summary>
-    ///     Mode Warn (dry run): a node read that mode Enforce would refuse with the same settings; the read runs as
-    ///     decided in Warn.
-    /// </summary>
+    /// <summary>Mode Warn: a node read that Enforce would refuse with the planned limits; the read is unchanged.</summary>
     public static readonly EventId WouldRefuseRead = new(41005, "RuntimeReadGuard.WouldRefuseRead");
+
+    /// <summary>
+    ///     Mode Warn: a node read without take with more hits than the planned limit, which Enforce would fail; the
+    ///     result is complete and unchanged.
+    /// </summary>
+    public static readonly EventId WouldFailRead = new(41007, "RuntimeReadGuard.WouldFailRead");
+
+    /// <summary>Mode Warn without planned limits: a node read that cannot be judged (information).</summary>
+    public static readonly EventId LimitsNotConfigured = new(41008, "RuntimeReadGuard.LimitsNotConfigured");
+
+    /// <summary>
+    ///     A node read within the limits (information), once per pipeline node, tenant, CK type and hour: the proof that
+    ///     the node ran.
+    /// </summary>
+    public static readonly EventId WithinLimits = new(41009, "RuntimeReadGuard.WithinLimits");
 }
