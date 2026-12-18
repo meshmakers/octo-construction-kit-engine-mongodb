@@ -164,11 +164,15 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
    limits must wait.
 2. Set the planned `DefaultTake` **and** `MaxResultTake` in `Warn`. With `DefaultTake` alone the limit is at most
    `MaxTake` (1000), and `Warn` logs no configuration warning about it.
-3. Observe at least 7 days, and at least one full cycle of the slowest scheduled pipeline (a monthly billing or export
-   run counts). Every pipeline in scope must have run in this time. Then judge two things separately.
+3. Observe. On a **staging or production cluster** at least 7 days with the limits set, and at least one full cycle of the
+   slowest scheduled pipeline (a monthly billing or export run counts); every pipeline in scope must have run in this
+   time. The **test cluster** is the rehearsal and has no minimum time. It needs instead step 1 for all its mesh and EDA
+   adapters, and a recorded run of real pipelines in `Warn` and `Enforce` (a read below and above the limit, a read with
+   a `take` of the author, an aggregation above its bound). Then judge two things separately.
    - **Would a read fail or be refused?** Any 41005, 41007 or 41006 (aggregations) in the log is one, with its node and
      pipeline. These warnings are never left out for volume, so none of them means that no judged read *that ran* was
-     above its limit. The counter `node_reads` must agree: no `would_fail` and no `would_refuse`. It counts per tenant,
+     above its limit. 41006 names only the first overrun of an aggregation: above both bounds it names the entities, not
+     the groups. The counter `node_reads` must agree: no `would_fail` and no `would_refuse`. It counts per tenant,
      node type and CK type, not per pipeline, and has no aggregations. A 41008 means that the adapter has no limits: its
      reads were not judged.
    - **Did the read run at all?** At least one 41009 for a `PipelineId` and `NodePath` proves that a read at this path ran
@@ -182,11 +186,17 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
      internal reads): they never log 41009;
    - that a node did not run: a missing 41009 can also mean one of the two cases above, or a line left out after a 41010.
 
-   For these, use the pipeline executions: an execution in the observed time proves that the pipeline ran, and together
-   with the absence of 41005, 41006 and 41007 that its reads stayed within the limits. An execution does not prove that a
-   node in a branch (`If@1`, `Switch@1`) or in a loop without elements ran. Treat such a node as **not proven** until an
-   execution that takes the branch was observed, or give it a `take` before the switch.
-4. Give the named nodes a `take` (and page) or a narrower filter, then switch. The way back is `Warn`; the limits may stay.
+   For these, use the pipeline executions. An execution counts only when all of this holds: it **completed successfully**,
+   on an adapter that logs 41009 (step 1), and the node demonstrably reached its read. Then the absence of 41005, 41006
+   and 41007 says that this read stayed within its limit (not for a read that is not judged; it has no limit). An
+   execution proves nothing about a node in a branch it did not take (`If@1`, `Switch@1`), in a loop without elements, or
+   with empty input (`GetAssociationTargets@1` without origins returns before the read). Every such node is **not
+   proven**.
+4. Change the named nodes: a narrower filter, or a `take` **and** paging through the whole result. A bare `take` is no
+   fix: the node then returns only the first entities, as asked, without any event. It has no effect on
+   `GetAssociationTargets@1`, which has no `take`, or on the bound of an aggregation. Observe a changed node again. For a
+   node that is not proven, run the pipeline so that the node reads, or change it in the same way.
+5. Switch. The way back is `Warn`; the limits may stay.
 
 ### Invalid section in Enforce: fail-closed
 

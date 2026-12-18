@@ -458,7 +458,7 @@ public sealed class RuntimeReadCapPolicy
         {
             _guard.Logger.LogWarning(RuntimeReadCapEvents.InformationIncomplete,
                 "Not every runtime-entity read of a pipeline node is logged any more: this process reached {MaxLines} " +
-                "information lines (events 41008, 41009) in an hour. A missing event 41009 no longer means that a " +
+                "information lines (events 41008, 41009) in an hour. A missing event 41009 does not mean that a " +
                 "node did not run; the counter octo.engine.runtime_read.node_reads goes on, once per execution, node and " +
                 "case. Warnings are not affected.",
                 RuntimeReadGuard.MaxNodeReadInformationPerHour);
