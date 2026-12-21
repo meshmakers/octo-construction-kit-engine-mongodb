@@ -72,11 +72,15 @@ internal sealed class SyncOriginWriteScope
 
     /// <summary>
     ///     True for the statement a delete with the Archive strategy runs: the engine writes it as an update that sets
-    ///     the archived state. It follows the rules of a delete. An update whose payload only says "archived" does not
-    ///     count, because the change set holds no delete of that entity.
+    ///     the archived state and its dates and nothing else. It follows the rules of a delete. An update whose payload
+    ///     only says "archived" does not count, because the change set holds no delete of that entity; nor does an
+    ///     update of a deleted entity that also carries attributes or display values (the caller's own update next to
+    ///     the delete), which would otherwise rewrite the archived entity.
     /// </summary>
     public bool IsArchiveOfADelete(RtEntity document) =>
-        document.RtState == RtState.Archived && _deletedRtIds.Contains(document.RtId);
+        document.RtState == RtState.Archived && _deletedRtIds.Contains(document.RtId) &&
+        document.Attributes.Count == 0 && document.RtWellKnownName == null && document.RtDisplayName == null &&
+        document.RtDisplayDescription == null;
 
     /// <summary>
     ///     The clause every update, replace and delete of a runtime entity adds to its filter within the scope, or

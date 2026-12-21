@@ -127,7 +127,9 @@ update changes a locked attribute, as an active one does, and without the log co
 
 - **Where.** The guarded write funnel (`SyncOriginGuardedBulkRtMutation`) opens the write scope; inside it the id filter
   of every update and replace statement excludes `rtState = Archived`. A successful write costs no extra command. A
-  filter update or replace selects active entities only (`Mutation`).
+  filter update or replace selects active entities only (`Mutation`). Only the archive statement a delete runs (state
+  and dates, no attribute or display value) may reach the entity the change set deletes; an update of that entity in
+  the same change set that also carries attributes is refused like any other.
 - **Log.** Every refusal writes one warning with the stable code `ARCHIVED_ENTITY_WRITE_REFUSED`, the operation, tenant, CK
   type and rtId, never attribute values. It is the only place that tells an archived entity from a missing one. Not
   logged: the RecordArray-only update below, and a filter write whose only match is archived (it finds nothing, so a
