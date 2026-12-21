@@ -1,0 +1,23 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System-2.0.0
+  - Test-1.0.0
+entities:
+  - rtId: 6a1130200000000000000001
+    ckTypeId: Test/SecretHolder
+    rtWellKnownName: Protected
+    attributes:
+      - id: Test/Name
+        value: Protected
+  - rtId: 6a1130200000000000000002
+    ckTypeId: Test/SecretHolder
+    rtWellKnownName: Legacy
+    attributes:
+      - id: Test/Name
+        value: Legacy
+  - rtId: 6a1130200000000000000003
+    ckTypeId: Test/SecretHolder
+    rtWellKnownName: Kept
+    attributes:
+      - id: Test/Name
+        value: Kept

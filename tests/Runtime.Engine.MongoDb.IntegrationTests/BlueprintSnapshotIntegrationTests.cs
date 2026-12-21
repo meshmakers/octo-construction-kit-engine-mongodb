@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 using FluentAssertions;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -5,16 +7,27 @@ using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Blueprints;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Fixtures;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb.Generic;
+using Meshmakers.Octo.Runtime.Engine.Secrets;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
+using MongoDB.Bson;
+using MongoDB.Driver;
+
 using Xunit;
+
+using DeleteOptions = Meshmakers.Octo.Runtime.Contracts.Repositories.DeleteOptions;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests;
 
@@ -367,5 +380,282 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             options.MaxTotalBytes = limit;
             await fixture.DropTenantAsync(tenantId);
         }
+    }
+
+    // ---- abuse cases of the Security Office (Tyr) on PR #343 ----------------------------------------------------------
+
+    /// <summary>
+    /// Abuse cases "an encrypted Secret value is stored in the backup in other than its unchanged encrypted form" and "a
+    /// plain-text Secret value is stored in the backup instead of only its attribute name", against the documents MongoDB
+    /// really holds: a Full update deletes two holders, one with an encrypted ApiKey, one with a legacy plain-text value in
+    /// the same Secret slot.
+    /// </summary>
+    [Fact]
+    public async Task DeletedSecretHolders_KeepTheEnvelopeAsStored_AndLeaveNoPlainTextInAnyBackupDocument()
+    {
+        var service = fixture.GetBlueprintService();
+        var tenantId = await fixture.CreateTestTenantAsync("snapsecret");
+        try
+        {
+            (await service.ApplyBlueprintAsync(tenantId, SecretV1, force: false, Ct)).IsSuccess.Should().BeTrue();
+            var protector = CreateProtector();
+            var holders = (await QueryAsync(tenantId, SecretHolderType)).ToDictionary(e => e.RtWellKnownName!);
+            var repository = (await fixture.GetRuntimeRepositoryProvider().GetRepositoryAsync(tenantId, Ct))!;
+            var encrypted = holders["Protected"];
+            encrypted.SetAttributeValue("ApiKey", AttributeValueTypesDto.Secret, protector.Protect("DUMMY-SECRET-11302-ENC"));
+            using (var session = await repository.GetSessionAsync())
+            {
+                await repository.UpdateOneRtEntityByIdAsync(session, SecretHolderType, encrypted.RtId, encrypted);
+            }
+
+            var database = GetTenantDatabase(tenantId);
+            var (holderCollection, _) = await FindRawAsync(database, holders["Legacy"].RtId);
+            // Data stored before the attribute became Secret: a plain string in the Secret slot.
+            await holderCollection.UpdateOneAsync(new BsonDocument("_id", new ObjectId(holders["Legacy"].RtId.ToString())),
+                new BsonDocument("$set", new BsonDocument("attributes.apiKey", LegacyPlainText)),
+                cancellationToken: Ct);
+            var (_, storedHolder) = await FindRawAsync(database, encrypted.RtId);
+            var storedEnvelope = storedHolder["attributes"]["apiKey"]["e"].AsString;
+            storedEnvelope.Should().StartWith("enc:v2:");
+
+            var result = await service.ApplyUpdateAsync(tenantId, SecretV2, BlueprintUpdateMode.Full, WithBackup, Ct);
+
+            result.Success.Should().BeTrue(string.Join("; ", result.Errors));
+            var snapshot = (await Store().GetAsync(tenantId, result.SnapshotId!, Ct))!;
+            var apiKey = snapshot.Entities.Single(e => e.WellKnownName == "Protected").Attributes.Single(a => a.Name == "ApiKey");
+            apiKey.Before!.Value.GetProperty("secretEnvelope").GetString().Should().Be(storedEnvelope,
+                "the backup keeps the encrypted value exactly as MongoDB stored it");
+            (apiKey.IsProtected, apiKey.IsOmitted).Should().Be((true, false));
+            var legacy = snapshot.Entities.Single(e => e.WellKnownName == "Legacy").Attributes.Single(a => a.Name == "ApiKey");
+            legacy.Before.Should().BeNull("a plain-text secret is named, not saved");
+            legacy.IsOmitted.Should().BeTrue();
+            result.NotRestorable.Should().ContainSingle(n => n.AttributeName == "ApiKey");
+
+            var backups = await RawBackupDocumentsAsync(tenantId);
+            backups.Should().NotBeEmpty();
+            foreach (var document in backups)
+            {
+                document.ToJson().Should().NotContain(LegacyPlainText).And.NotContain("DUMMY-SECRET-11302-ENC");
+            }
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    /// <summary>
+    /// Abuse cases "the part documents of a multi-part backup hold content under an attribute other than snapshotJson and
+    /// are rendered unmasked" and "a case variant of the attribute name escapes masking", on the documents MongoDB really
+    /// holds: every header, part and lock document keeps its content under <c>attributes.snapshotJson</c> only, and each,
+    /// rendered as the insert command that wrote it, shows none of it.
+    /// </summary>
+    [Fact]
+    public async Task EveryStoredBackupDocument_HoldsItsContentOnlyUnderSnapshotJson_AndRendersMasked()
+    {
+        var tenantId = await fixture.CreateTestTenantAsync("snapraw");
+        try
+        {
+            var store = Store(new BlueprintSnapshotOptions { MaxDocumentBytes = 60_000 });
+            var snapshot = new BlueprintSnapshot
+            {
+                BlueprintName = "Parts", FromVersion = "1.0.0", ToVersion = "2.0.0", Mode = "Merge", CreatedAt = DateTime.UtcNow,
+                Entities = Enumerable.Range(0, 3000).Select(i => new BlueprintSnapshotEntity
+                {
+                    CkTypeId = "Test/Customer", RtId = OctoObjectId.GenerateNewId().ToString()!,
+                    WellKnownName = $"{Marker}-{i}", Action = BlueprintSnapshotAction.Added
+                }).ToList()
+            };
+            var id = await store.SaveAsync(tenantId, snapshot, Ct);
+            (await store.TryLockAsync(tenantId, "Parts", Ct)).Should().NotBeNull();
+            (await store.GetAsync(tenantId, id, Ct))!.PartCount.Should().BeGreaterThan(1);
+
+            var documents = await RawBackupDocumentsAsync(tenantId);
+
+            documents.Count.Should().BeGreaterThan(3, "a header, at least two parts and the lock");
+            documents.Should().Contain(d => d.ToJson().Contains(Marker), "the test must see stored content");
+            foreach (var document in documents)
+            {
+                document["attributes"].AsBsonDocument.Names.Should().BeSubsetOf(
+                    ["blueprintName", "blueprintVersion", "createdAt", "snapshotJson"]);
+                var insert = new BsonDocument
+                {
+                    { "insert", "RtEntity_Backup" }, { "$db", tenantId }, { "documents", new BsonArray { document } }
+                };
+                MongoCommandSecretRedactor.ToRedactedJsonOrPlaceholder(insert).Should().NotContain(Marker)
+                    .And.Contain("snapshotJson");
+                MongoCommandObservability.TruncateBson(insert, 512).Should().NotContain(Marker);
+            }
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    /// <summary>Abuse case "a caller of tenant A reads a backup of tenant B": backups, their pruning and the lock are per tenant.</summary>
+    [Fact]
+    public async Task Backups_AndTheirLock_AreSeparatePerTenant()
+    {
+        var tenantA = await fixture.CreateTestTenantAsync("snapta");
+        var tenantB = await fixture.CreateTestTenantAsync("snaptb");
+        try
+        {
+            var store = Store();
+            var snapshot = new BlueprintSnapshot
+            {
+                BlueprintName = "TestBp", FromVersion = "1.0.0", ToVersion = "2.0.0", Mode = "Merge", CreatedAt = DateTime.UtcNow,
+                Entities = [new BlueprintSnapshotEntity { CkTypeId = "Test/Customer", RtId = OctoObjectId.GenerateNewId().ToString()! }]
+            };
+            var id = await store.SaveAsync(tenantA, snapshot, Ct);
+            var tokenA = await store.TryLockAsync(tenantA, "TestBp", Ct);
+            tokenA.Should().NotBeNull();
+
+            (await store.ListAsync(tenantB, null, Ct)).Should().BeEmpty();
+            (await store.GetAsync(tenantB, id, Ct)).Should().BeNull("an id of tenant A finds nothing in tenant B");
+            (await store.PruneAsync(tenantB, "TestBp", 0, Ct)).Should().Be(0);
+            await store.ReleaseLockAsync(tenantB, "TestBp", tokenA!, Ct);
+            var tokenB = await store.TryLockAsync(tenantB, "TestBp", Ct);
+            tokenB.Should().NotBeNull("the lock of tenant A does not block tenant B");
+            (await QueryAsync(tenantB, BackupType)).Should().ContainSingle("tenant B holds only its own lock");
+
+            (await store.GetAsync(tenantA, id, Ct)).Should().NotBeNull();
+            (await store.TryLockAsync(tenantA, "TestBp", Ct)).Should().BeNull("tenant B released nothing of tenant A");
+            await store.ReleaseLockAsync(tenantA, "TestBp", tokenB!, Ct);
+            (await store.TryLockAsync(tenantA, "TestBp", Ct)).Should().BeNull("a token of tenant B releases nothing in A");
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantA);
+            await fixture.DropTenantAsync(tenantB);
+        }
+    }
+
+    /// <summary>
+    /// Abuse case "a client writes or changes a backup or a lock document of System/BlueprintBackup (also forging a '#lock'
+    /// entry to block updates)": every caller that is not a system session is refused with message 144 (the type's
+    /// <c>writeAccess</c> admits only the channel System/PlatformRegistry), whatever its roles, and nothing changes.
+    /// </summary>
+    [Theory]
+    [InlineData(RtPrincipalKind.Client, null)]
+    [InlineData(RtPrincipalKind.Interactive, null)]
+    [InlineData(RtPrincipalKind.Client, "Test/Writer")]
+    public async Task ACallerWithoutTheSystemChannel_CannotWriteChangeOrDeleteABackupOrForgeALock(RtPrincipalKind kind,
+        string? channel)
+    {
+        var service = fixture.GetBlueprintService();
+        var tenantId = await fixture.CreateTestTenantAsync("snapwrite");
+        try
+        {
+            (await service.ApplyBlueprintAsync(tenantId, V1, force: false, Ct)).IsSuccess.Should().BeTrue();
+            var update = await service.ApplyUpdateAsync(tenantId, V2, BlueprintUpdateMode.Full, WithBackup, Ct);
+            update.Success.Should().BeTrue(string.Join("; ", update.Errors));
+            var repository = (await fixture.GetRuntimeRepositoryProvider().GetRepositoryAsync(tenantId, Ct))!;
+            repository.Should().BeAssignableTo<ISecureSessionFactory>("the caller must not fall back to a system session");
+            var caller = RtSecurityContext.ForUser("caller-11302", ["TenantManagement", "DataModelManagement"], kind);
+            caller = channel == null ? caller : caller.WithWriteChannel(channel);
+            var before = (await QueryAsync(tenantId, BackupType)).ToDictionary(e => e.RtId, e => e.RtVersion);
+            var header = (await QueryAsync(tenantId, BackupType)).Single(e => e.RtId.ToString() == update.SnapshotId);
+
+            async Task RefusedAsync(Func<IOctoSession, Task> write)
+            {
+                using var session = await ((ISecureSessionFactory)repository).GetSessionAsync(caller);
+                session.StartTransaction();
+                var ex = await FluentActions.Awaiting(() => write(session)).Should().ThrowAsync<RuntimeRepositoryException>();
+                ex.Which.OperationResult.Messages.Should().Contain(m => m.MessageNumber == 144);
+            }
+
+            async Task<RtEntity> BackupAsync(string name)
+            {
+                var entity = await repository.CreateTransientRtEntityByRtCkIdAsync(BackupType);
+                entity.RtId = OctoObjectId.GenerateNewId();
+                entity.SetAttributeValue("BlueprintName", AttributeValueTypesDto.String, name);
+                entity.SetAttributeValue("SnapshotJson", AttributeValueTypesDto.String,
+                    """{"lockToken":"forged","lockedUntil":"2999-01-01T00:00:00Z"}""");
+                return entity;
+            }
+
+            var forgedLock = await BackupAsync("TestBp#lock");
+            await RefusedAsync(s => repository.InsertOneRtEntityAsync(s, BackupType, forgedLock));
+            var forgedBackup = await BackupAsync("TestBp");
+            await RefusedAsync(s => repository.InsertOneRtEntityAsync(s, BackupType, forgedBackup));
+            header.SetAttributeValue("SnapshotJson", AttributeValueTypesDto.String, "{}");
+            await RefusedAsync(s => repository.UpdateOneRtEntityByIdAsync(s, BackupType, header.RtId, header));
+            await RefusedAsync(s => repository.DeleteOneRtEntityByRtIdAsync(s, BackupType, header.RtId, DeleteOptions.Erase));
+
+            (await QueryAsync(tenantId, BackupType)).ToDictionary(e => e.RtId, e => e.RtVersion).Should().Equal(before);
+            (await Store().GetAsync(tenantId, update.SnapshotId!, Ct))!.Entities.Should().NotBeEmpty();
+            var token = await Store().TryLockAsync(tenantId, "TestBp", Ct);
+            token.Should().NotBeNull("no forged lock blocks the next update");
+            await Store().ReleaseLockAsync(tenantId, "TestBp", token!, Ct);
+        }
+        finally
+        {
+            await fixture.DropTenantAsync(tenantId);
+        }
+    }
+
+    private const string Marker = "DUMMY-BACKUP-PART-11302";
+    private const string LegacyPlainText = "DUMMY-SECRET-11302-PLAIN";
+    private static readonly BlueprintId SecretV1 = new("TestSecretBp", "1.0.0");
+    private static readonly BlueprintId SecretV2 = new("TestSecretBp", "2.0.0");
+    private static readonly RtCkId<CkTypeId> SecretHolderType = new("Test/SecretHolder");
+
+    private static ISecretAttributeProtector CreateProtector()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRuntimeEngine();
+        services.Configure<SecretEncryptionOptions>(options =>
+        {
+            options.Keys["t1"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            options.ActiveKeyId = "t1";
+        });
+        return services.BuildServiceProvider().GetRequiredService<ISecretAttributeProtector>();
+    }
+
+    private IMongoDatabase GetTenantDatabase(string tenantId)
+    {
+        var config = fixture.GetService<IOptions<OctoSystemConfiguration>>().Value;
+        var urlBuilder = new MongoUrlBuilder
+        {
+            Server = MongoServerAddress.Parse(config.DatabaseHost),
+            Username = config.AdminUser,
+            Password = config.AdminUserPassword,
+            AuthenticationSource = config.AuthenticationDatabaseName,
+            DatabaseName = config.AuthenticationDatabaseName,
+            DirectConnection = config.UseDirectConnection
+        };
+        return new MongoClient(urlBuilder.ToMongoUrl()).GetDatabase(tenantId.ToLowerInvariant());
+    }
+
+    private static async Task<(IMongoCollection<BsonDocument> Collection, BsonDocument Document)> FindRawAsync(
+        IMongoDatabase database, OctoObjectId rtId)
+    {
+        var filter = new BsonDocument("_id", new ObjectId(rtId.ToString()));
+        using var cursor = await database.ListCollectionNamesAsync(cancellationToken: Ct);
+        foreach (var name in (await cursor.ToListAsync(Ct)).Where(n => n.StartsWith("RtEntity_", StringComparison.Ordinal)))
+        {
+            var collection = database.GetCollection<BsonDocument>(name);
+            var document = await collection.Find(filter).FirstOrDefaultAsync(Ct);
+            if (document != null)
+            {
+                return (collection, document);
+            }
+        }
+
+        throw new InvalidOperationException($"No stored document with _id {rtId}.");
+    }
+
+    private async Task<List<BsonDocument>> RawBackupDocumentsAsync(string tenantId)
+    {
+        var database = GetTenantDatabase(tenantId);
+        var documents = new List<BsonDocument>();
+        foreach (var backup in await QueryAsync(tenantId, BackupType))
+        {
+            documents.Add((await FindRawAsync(database, backup.RtId)).Document);
+        }
+
+        return documents;
     }
 }
