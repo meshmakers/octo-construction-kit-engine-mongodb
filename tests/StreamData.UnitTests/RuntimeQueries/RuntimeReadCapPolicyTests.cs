@@ -185,6 +185,45 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
             Decide(RuntimeReadGuardMode.Enforce, int.MaxValue, maxResult: int.MaxValue).Outcome);
     }
 
+    // Abuse case (Tyr, #345, (b)): a host that does not handle Limited runs the read with Take and no bound. The
+    // engine keeps the contract a host needs to fail closed: Limited is the only outcome of a read without take in
+    // Enforce besides Refused, it always carries a Limit of at least 1 and the node's own (missing) take, and Capped is
+    // never produced. A host that ignores Limited is a known limitation of the rollout (PR #345), not of this policy.
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData(null, null, null, true)]
+    [InlineData(-1, 50, null, false)]
+    [InlineData(int.MaxValue, 50, 100, false)]
+    [InlineData(null, 50, null, false)]
+    [InlineData(null, 5000, 100, false)]
+    [InlineData(null, null, 100, true)]
+    [InlineData(null, 50, 100, true)]
+    public void Limited_AlwaysCarriesTheLimit_AndTheNodesOwnTake_CappedIsNeverProduced(int? take, int? defaultTake,
+        int? maxResult, bool perOrigin)
+    {
+        foreach (var mode in Enum.GetValues<RuntimeReadGuardMode>())
+        {
+            var decision = RuntimeReadCapPolicy.Decide(
+                new RuntimeReadCapSettings(mode, 1000, defaultTake, maxResult), take, perOrigin);
+
+            Assert.NotEqual(RuntimeReadCapOutcome.Capped, decision.Outcome);
+            Assert.NotEqual(RuntimeReadCapOutcome.Capped, decision.EnforceOutcome);
+            if (decision.Outcome != RuntimeReadCapOutcome.Limited)
+            {
+                Assert.True(mode != RuntimeReadGuardMode.Enforce || decision.Outcome == RuntimeReadCapOutcome.Refused,
+                    $"Enforce must limit or refuse a read without take, got {decision.Outcome}");
+                continue;
+            }
+
+            Assert.Equal(RuntimeReadGuardMode.Enforce, mode);
+            Assert.True(decision.Limit is >= 1, "Limited without a limit");
+            Assert.Equal(take, decision.Take);
+            Assert.True(RuntimeReadCapPolicy.IsNoTake(decision.Take));
+            Assert.True(decision.IsLimitExceeded(decision.Limit!.Value + 1L));
+            Assert.False(decision.IsLimitExceeded(decision.Limit.Value));
+        }
+    }
+
     [Fact]
     public void A4_NullTake_IsLimitedToTheDefault()
     {
@@ -772,6 +811,54 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         Assert.Equal(2, Count(41010));
     }
 
+    // Abuse case (Tyr, #345, (c)): one tenant uses up the information budget the process shares (5000 lines of 41008
+    // and 41009 per hour). The other tenant's 41009 lines are then left out of the log, which the budget allows and
+    // the docs say (a missing 41009 after a 41010 proves nothing). Its evidence is never left out: its reads are counted
+    // in its own node_reads series, its warnings are logged, and 41010 says once that the log is incomplete.
+    [Fact]
+    public void OneTenantUsingUpTheInformationBudget_NeverHidesAnotherTenantsCountOrWarnings_And41010SaysSo()
+    {
+        const int max = RuntimeReadGuard.MaxNodeReadInformationPerHour;
+        const string other = "tenant-b";
+        var time = new ManualTimeProvider();
+        var logger = new CapturingLogger();
+        var options = new RuntimeReadGuardOptions { DefaultTake = 50 };
+        var guard = new RuntimeReadGuard(() => options, new RuntimeReadGuardMetrics(_meterFactory), logger, time);
+        var policy = new RuntimeReadCapPolicy(guard);
+
+        void Run(string tenant, string pipeline, long hits) => InExecution(() =>
+                policy.Report(policy.Apply(tenant, CkType, Node, Path, null), tenant, CkType, Node, Path, hits, 1),
+            pipeline, tenant);
+
+        List<LogEntry> Events(int id, string tenant) =>
+            logger.All.Where(e => e.EventId.Id == id && Equals(e.State["TenantId"], tenant)).ToList();
+
+        for (var i = 0; i < max; i++)
+        {
+            Run(Tenant, $"pipeline-{i}", 5);
+        }
+
+        Assert.Equal(max, Events(41009, Tenant).Count);
+        Assert.DoesNotContain(logger.All, e => e.EventId.Id == 41010);
+
+        Run(other, "pipeline-b1", 5);
+        Run(other, "pipeline-b2", 5);
+        Assert.Empty(Events(41009, other));
+        Assert.Single(logger.All, e => e.EventId.Id == 41010);
+        Assert.Equal(2, CollectCase(RuntimeReadCases.Ok, other));
+
+        Run(other, "pipeline-b3", 51);
+        var warning = Assert.Single(Events(41007, other));
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal(1, CollectCase(RuntimeReadCases.WouldFail, other));
+        Assert.Single(logger.All, e => e.EventId.Id == 41010);
+
+        // The next hour the other tenant's 41009 is logged again.
+        time.Advance(TimeSpan.FromHours(1));
+        Run(other, "pipeline-b1", 5);
+        Assert.Single(Events(41009, other));
+    }
+
     [Theory]
     [InlineData(50, 41009)]
     [InlineData(null, 41008)]
@@ -873,10 +960,10 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         policy.Report(policy.Apply(Tenant, CkType, Node, Path, null), Tenant, CkType, Node, Path, 6, 1);
     }
 
-    private static void InExecution(Action action, string pipeline = "pipeline-1")
+    private static void InExecution(Action action, string pipeline = "pipeline-1", string tenant = Tenant)
     {
         using var execution = RuntimeReadScope.BeginExecution(
-            new RuntimeReadExecution(Tenant, pipeline, null, "flow-1", "exec-1"));
+            new RuntimeReadExecution(tenant, pipeline, null, "flow-1", "exec-1"));
         using (RuntimeReadScope.BeginNode(Node, Path, "0:PipelineExecution/0:GetRtEntitiesByType@1"))
         {
             action();
@@ -887,13 +974,13 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         logger.All.Where(e => e.State.ContainsKey("Case")).ToList();
 
     /// <summary>The count of one case (null: all cases) of the tenant, CK type and node of the tests.</summary>
-    private long CollectCase(string? readCase) =>
-        Collect(RuntimeReadGuardMetrics.NodeReadsMetricName, Node, "case", readCase);
+    private long CollectCase(string? readCase, string tenant = Tenant) =>
+        Collect(RuntimeReadGuardMetrics.NodeReadsMetricName, Node, "case", readCase, tenant);
 
     private long CollectCount(string mode) =>
         Collect(RuntimeReadGuardMetrics.UnboundedMetricName, Node, "mode", mode);
 
-    private long Collect(string metric, string nodeType, string label, string? kind)
+    private long Collect(string metric, string nodeType, string label, string? kind, string tenant = Tenant)
     {
         // The counter is observable: the first collection publishes new series as 0, the second the real value.
         var collections = new List<List<(long Value, Dictionary<string, object?> Tags)>>();
@@ -925,7 +1012,7 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
         }
 
         return collections[1]
-            .Where(m => Equals(m.Tags["tenant"], Tenant) && Equals(m.Tags["ck_type"], CkType) &&
+            .Where(m => Equals(m.Tags["tenant"], tenant) && Equals(m.Tags["ck_type"], CkType) &&
                         Equals(m.Tags["node_type"], nodeType) && (kind is null || Equals(m.Tags[label], kind)))
             .Sum(m => m.Value);
     }

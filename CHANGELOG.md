@@ -7,7 +7,10 @@
   (`RuntimeReadCapOutcome.Limited`, `RuntimeReadCapDecision.IsLimitExceeded`); `RuntimeReadCapOutcome.Capped` is no longer
   produced. `DecidePerOrigin` decides association targets. Event 41003 (`LimitExceeded`, before `CappedRead`) now means
   that a node failed, never that a read was complete. The constant `RuntimeReadCapPolicy.CappedModeLabel` and the metric
-  label `mode=capped` are gone.
+  label `mode=capped` are gone, and so are `RuntimeReadCapEvents.CappedRead` and the `init` accessor of
+  `RuntimeReadCapDecision.WouldRefuseInEnforce`: hosts built against an earlier version must be rebuilt. Every host must
+  handle `Limited` with `IsLimitExceeded` before a cluster runs `Enforce`; a host that does not runs a read without `take`
+  unbounded.
 - AB#11348 Fix: in `Warn` `DefaultTake` and `MaxResultTake` are the planned limits and change no result. The host reports
   each read when the hits are known (`RuntimeReadCapPolicy.Report`); the cases `ok`, `paged`, `would_fail` (event 41007),
   `would_refuse` (41005), `not_configured` (41008), `failed` and `refused` are the label `case` of the new counter

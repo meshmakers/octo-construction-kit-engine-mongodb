@@ -82,6 +82,16 @@ internal sealed class ReadGuardProbe : IDisposable
         }
     }
 
+    /// <summary>The state of every warning with <paramref name="eventId" />, in order.</summary>
+    public List<Dictionary<string, object?>> WarningsOf(EventId eventId)
+    {
+        lock (_entries)
+        {
+            return _entries.Where(e => e.Level == LogLevel.Warning && e.EventId == eventId).Select(e => e.State)
+                .ToList();
+        }
+    }
+
     /// <summary>The recorded effective sizes of large bounded batches, in order.</summary>
     public List<(long Value, Dictionary<string, object?> Tags)> EffectiveTakes
     {

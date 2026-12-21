@@ -1,6 +1,6 @@
 ---
 description: "Runtime read guard: unbounded runtime-entity reads of pipeline nodes made visible (warning and metric) and the limits of node reads (DefaultTake, MaxResultTake, Enforce): a node read is complete or fails"
-applies_to: src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadGuard*.cs, src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadCapPolicy.cs, src/Runtime.Engine.MongoDb/Repositories/MongoDb/TenantRepository.cs, src/Runtime.Engine.MongoDb/Configuration/DependencyInjection/RuntimeEngineBuilderExtensions.cs
+applies_to: src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadGuard*.cs, src/Runtime.Engine.MongoDb/RuntimeQueries/RuntimeReadCapPolicy.cs, src/Runtime.Engine.MongoDb/RuntimeQueries/HourlyLogBudget.cs, src/Runtime.Engine.MongoDb/Repositories/MongoDb/TenantRepository.cs, src/Runtime.Engine.MongoDb/Configuration/DependencyInjection/RuntimeEngineBuilderExtensions.cs
 ---
 
 ## Why

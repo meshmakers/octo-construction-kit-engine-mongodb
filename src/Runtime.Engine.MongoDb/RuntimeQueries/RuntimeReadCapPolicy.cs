@@ -13,8 +13,10 @@ public enum RuntimeReadCapOutcome
     Unchanged,
 
     /// <summary>
-    ///     No longer produced since AB#11347: a node read is never cut. Kept so that hosts compiled against an earlier
-    ///     version still load.
+    ///     No longer produced since AB#11347: a node read is never cut. Kept only so that source that names it still
+    ///     compiles. A host built against an earlier version does not know <see cref="Limited" />: it would run a read
+    ///     without take unbounded in Enforce. Every host must handle <see cref="Limited" /> with
+    ///     <see cref="RuntimeReadCapDecision.IsLimitExceeded" /> before a cluster runs Enforce.
     /// </summary>
     Capped,
 
