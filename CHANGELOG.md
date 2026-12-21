@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#11302 New: the content of a blueprint backup (`snapshotJson` of `System/BlueprintBackup`) is masked in every
+  rendered MongoDB command (Debug command log, slow-query WARN line and buffer, explain preview), before truncation and
+  case-insensitively, as a known credential name (`MongoCommandSensitiveAttributeNames`). A backup can hold the plain
+  text of an attribute that the same update turns into a Secret. Integration tests against MongoDB cover the backup of
+  the engine (changed, added and deleted entities, base and derived types, associations, parts, an aborted save, one
+  update at a time, a backup that is too large); the backup stays `Off` by default.
 - AB#11347 Fix (breaking in Enforce): the limits of node reads no longer cut a result. In `Enforce` a read without `take`
   is complete up to `RuntimeReadGuard:DefaultTake` and the host must fail it above
   (`RuntimeReadCapOutcome.Limited`, `RuntimeReadCapDecision.IsLimitExceeded`); `RuntimeReadCapOutcome.Capped` is no longer

@@ -71,7 +71,9 @@ public class BlueprintSnapshotIntegrationTests(BlueprintServiceFixture fixture)
             var snapshot = (await Store().GetAsync(tenantId, header.Id, Ct))!;
             var alpha = snapshot.Entities.Single(e => e.WellKnownName == "Alpha");
             alpha.Action.Should().Be(BlueprintSnapshotAction.Changed);
+            // Before holds the old value only: "Street 1" alone would also match the new value "Street 1 (renamed)".
             alpha.Attributes.Should().Contain(a => a.Before.ToString()!.Contains("Street 1")
+                                                   && !a.Before.ToString()!.Contains("(renamed)")
                                                    && a.Written.ToString()!.Contains("Street 1 (renamed)"));
             snapshot.Entities.Single(e => e.WellKnownName == "Gamma").Action.Should().Be(BlueprintSnapshotAction.Added);
             var beta = snapshot.Entities.Single(e => e.WellKnownName == "Beta");
