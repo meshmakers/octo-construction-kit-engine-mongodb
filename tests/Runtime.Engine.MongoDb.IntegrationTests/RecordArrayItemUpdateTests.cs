@@ -216,7 +216,7 @@ public class RecordArrayItemUpdateTests(ImportTestCkModelFixture fixture)
     }
 
     /// <summary>
-    ///     AB#11317 (known and decided): an update of only RecordArray items of an archived (deleted) entity changes no
+    ///     Known and decided: an update of only RecordArray items of an archived (deleted) entity changes no
     ///     item. It is answered like an item that does not exist - the "no item matched" warning, no error, no log code -
     ///     and the stored document stays byte for byte as it was, with and without a transaction.
     /// </summary>

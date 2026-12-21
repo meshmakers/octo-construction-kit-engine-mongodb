@@ -246,21 +246,15 @@ public partial class AutoIncrementReleaseTests
     }
 
     /// <summary>
-    ///     A change set that deletes a draft and also updates it with <c>RtState = Archived</c>, a new title and a
-    ///     released state (the delete exemption of the rule): the release takes no number, and the draft keeps its
-    ///     stored attributes. Both orders, before and after an earlier delete, with and without a transaction.
+    ///     A change set that deletes a draft and also updates it with <c>RtState = Archived</c> and a new title, with
+    ///     and without a released state: only the archive statement of the delete itself may reach the archived draft,
+    ///     so the update is refused like a write to a missing id, takes no number and writes no attribute. Both orders,
+    ///     before and after an earlier delete, with and without a transaction.
     /// </summary>
     [Theory]
-    [InlineData(false, true, true)]
-    [InlineData(false, true, false)]
-    [InlineData(false, false, true)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, true)]
-    [InlineData(true, true, false)]
-    [InlineData(true, false, true)]
-    [InlineData(true, false, false)]
-    public async Task DeleteWithAnArchivedReleasePayload_TakesNoNumber_AndChangesNoAttribute(bool deletedBefore,
-        bool deleteFirst, bool transaction)
+    [MemberData(nameof(DeleteWithArchivedPayloadCases))]
+    public async Task DeleteWithAnArchivedPayload_IsRefused_TakesNoNumber_AndChangesNoAttribute(bool release,
+        bool deletedBefore, bool deleteFirst, bool transaction)
     {
         await WithTenantAsync("reldelpay", async (repository, database, _) =>
         {
@@ -274,23 +268,21 @@ public partial class AutoIncrementReleaseTests
             }
 
             var counterBefore = await CounterDocumentAsync(database, counterId);
-            var payload = new RtEntity(InvoiceTypeId, draft.RtId,
-                new Dictionary<string, object?> { ["Title"] = "rewritten", [StateAttribute] = Released })
+            var attributes = new Dictionary<string, object?> { ["Title"] = "rewritten" };
+            if (release)
             {
-                RtState = RtState.Archived
-            };
+                attributes[StateAttribute] = Released;
+            }
+
+            var payload = new RtEntity(InvoiceTypeId, draft.RtId, attributes) { RtState = RtState.Archived };
             var update = EntityUpdateInfo<RtEntity>.CreateUpdate(payload.ToRtEntityId(), payload);
             IEntityUpdateInfo<RtEntity>[] changes = deleteFirst ? [Delete(draft), update] : [update, Delete(draft)];
 
-            try
-            {
-                await ApplyAsync(repository, transaction, changes);
-            }
-            catch (EntityNotFoundException)
-            {
-                // Refused like a write to a missing id: also a refusal.
-            }
+            var refused = await Assert.ThrowsAsync<EntityNotFoundException>(() =>
+                ApplyAsync(repository, transaction, changes));
 
+            Assert.Equal(EntityNotFoundException.IdNotFound(nameof(RtEntity), draft.RtId.ToString()).Message,
+                refused.Message);
             Assert.Equal(counterBefore, await CounterDocumentAsync(database, counterId));
             var stored = await AttributesAsync(database, draft.RtId);
             Assert.False(stored.Contains("number"), stored.ToString());
@@ -300,6 +292,20 @@ public partial class AutoIncrementReleaseTests
             await ApplyAsync(repository, Release(next));
             Assert.EndsWith("-00001", (await AttributesAsync(database, next.RtId))["number"].AsString);
         });
+    }
+
+    public static TheoryData<bool, bool, bool, bool> DeleteWithArchivedPayloadCases()
+    {
+        var cases = new TheoryData<bool, bool, bool, bool>();
+        foreach (var release in new[] { false, true })
+        foreach (var deletedBefore in new[] { false, true })
+        foreach (var deleteFirst in new[] { false, true })
+        foreach (var transaction in new[] { false, true })
+        {
+            cases.Add(release, deletedBefore, deleteFirst, transaction);
+        }
+
+        return cases;
     }
 
     /// <summary>

@@ -17,10 +17,12 @@ using TestCkModel.Generated.Test.v1;
 
 using Xunit;
 
+using DeleteOptions = Meshmakers.Octo.Runtime.Contracts.Repositories.DeleteOptions;
+
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Repositories.LargeBinary;
 
 /// <summary>
-///     AB#11317: an update or replace that writes a linked binary of an archived (deleted) entity is refused like a
+///     An update or replace that writes a linked binary of an archived (deleted) entity is refused like a
 ///     write to a missing id before any bytes are uploaded, and the entity keeps its stored binary - with and without a
 ///     transaction.
 /// </summary>
@@ -54,40 +56,49 @@ public class ArchivedEntityLinkedBinaryTests(ImportTestCkModelFixture fixture)
             }));
         }
 
-        await WriteAsync(repository, true, s => repository.ApplyChangesAsync(s,
-            [EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(BinaryEntityTypeId, rtId))],
-            new OperationResult()));
-        var before = await ReadAsync(repository, rtId);
-        Assert.Equal(RtState.Archived, before.RtState);
-        var storedBinaryId = before.Binary.BinaryId;
-        Assert.NotNull(storedBinaryId);
-
-        // A name no other test uses, so an upload by this write would be found.
-        var filename = $"archived-{rtId}.pdf";
-        await using (var bytes = File.OpenRead("testData/largeBinaries/Products.pdf"))
+        try
         {
-            var written = new RtBinaryEntity
+            await WriteAsync(repository, true, s => repository.ApplyChangesAsync(s,
+                [EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(BinaryEntityTypeId, rtId))],
+                new OperationResult()));
+            var before = await ReadAsync(repository, rtId);
+            Assert.Equal(RtState.Archived, before.RtState);
+            var storedBinaryId = before.Binary.BinaryId;
+            Assert.NotNull(storedBinaryId);
+
+            // A name no other test uses, so an upload by this write would be found.
+            var filename = $"archived-{rtId}.pdf";
+            await using (var bytes = File.OpenRead("testData/largeBinaries/Products.pdf"))
             {
-                DataCount = 7,
-                Binary = new EntityBinaryInfo { Filename = filename, ContentType = "application/pdf", Stream = bytes }
-            };
-            await Assert.ThrowsAsync<EntityNotFoundException>(() => WriteAsync(repository, transaction, s => replace
-                ? repository.ReplaceOneRtEntityByIdAsync(s, rtId, written)
-                : repository.UpdateOneRtEntityByIdAsync(s, rtId, written)));
+                var written = new RtBinaryEntity
+                {
+                    DataCount = 7,
+                    Binary = new EntityBinaryInfo { Filename = filename, ContentType = "application/pdf", Stream = bytes }
+                };
+                await Assert.ThrowsAsync<EntityNotFoundException>(() => WriteAsync(repository, transaction, s => replace
+                    ? repository.ReplaceOneRtEntityByIdAsync(s, rtId, written)
+                    : repository.UpdateOneRtEntityByIdAsync(s, rtId, written)));
+            }
+
+            var files = GetSystemMongoDatabase().GetCollection<BsonDocument>("fs.files");
+            Assert.Equal(0, await files.CountDocumentsAsync(new BsonDocument("filename", filename),
+                cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal(1, await files.CountDocumentsAsync(
+                new BsonDocument("_id", ObjectId.Parse(storedBinaryId.ToString())),
+                cancellationToken: TestContext.Current.CancellationToken));
+
+            var after = await ReadAsync(repository, rtId);
+            Assert.Equal(RtState.Archived, after.RtState);
+            Assert.Equal(storedBinaryId, after.Binary.BinaryId);
+            Assert.Equal("Customers.xlsx", after.Binary.Filename);
+            Assert.Equal(5L, Convert.ToInt64(after.DataCount));
         }
-
-        var files = GetSystemMongoDatabase().GetCollection<BsonDocument>("fs.files");
-        Assert.Equal(0, await files.CountDocumentsAsync(new BsonDocument("filename", filename),
-            cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Equal(1, await files.CountDocumentsAsync(
-            new BsonDocument("_id", ObjectId.Parse(storedBinaryId.ToString())),
-            cancellationToken: TestContext.Current.CancellationToken));
-
-        var after = await ReadAsync(repository, rtId);
-        Assert.Equal(RtState.Archived, after.RtState);
-        Assert.Equal(storedBinaryId, after.Binary.BinaryId);
-        Assert.Equal("Customers.xlsx", after.Binary.Filename);
-        Assert.Equal(5L, Convert.ToInt64(after.DataCount));
+        finally
+        {
+            // Erase removes the entity and its linked binary, so the shared database keeps no leftovers.
+            await WriteAsync(repository, true,
+                s => repository.DeleteOneRtEntityByRtIdAsync<RtBinaryEntity>(s, rtId, DeleteOptions.Erase));
+        }
     }
 
     private static async Task WriteAsync(ITenantRepository repository, bool transaction,
