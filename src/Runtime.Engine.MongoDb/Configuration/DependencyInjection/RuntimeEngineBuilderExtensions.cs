@@ -78,6 +78,7 @@ public static class RuntimeEngineBuilderExtensions
         builder.Services.AddTransient<IMongoTenantBackupService, TenantBackupService>();
         // The restore check of service-managed models (System, System.*) between mongorestore and attach.
         builder.Services.AddTransient<RestoreSystemModelGuard>();
+        builder.Services.AddTransient<Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing.RestoredTenantSanitizer>();
 
         builder.Services.AddSingleton<IUserRepositoryAccess, UserRepositoryAccess>();
         builder.Services.AddSingleton<IAdminRepositoryAccess, AdminRepositoryAccess>();
@@ -394,7 +395,7 @@ public static class RuntimeEngineBuilderExtensions
         builder.Services.AddMetrics();
         builder.Services.TryAddSingleton<RuntimeReadGuardMetrics>();
         builder.Services.TryAddSingleton<RuntimeReadGuard>();
-        // AB#8911: the cap of the node reads, on the guard's settings, metrics and log.
+        // AB#8911, AB#11347: the limits of the node reads, on the guard's settings, metrics and log.
         builder.Services.TryAddSingleton(sp => new RuntimeReadCapPolicy(sp.GetRequiredService<RuntimeReadGuard>()));
 
         return builder;

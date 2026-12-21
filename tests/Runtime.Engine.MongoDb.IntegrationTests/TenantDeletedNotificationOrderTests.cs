@@ -506,7 +506,8 @@ public class TenantDeletedNotificationOrderTests(TenantNotificationFixture fixtu
     /// </summary>
     private static bool IsTargetRestore(MongoRestoreOptions options) =>
         !options.Database.Contains("restorecheck_", StringComparison.Ordinal) &&
-        !options.Database.Contains("restorestage_", StringComparison.Ordinal);
+        !options.Database.Contains("restorestage_", StringComparison.Ordinal) &&
+        !options.Database.Contains("restoresource_", StringComparison.Ordinal);
 
     /// <summary>The fixture's mongo tools; a test makes one call of them throw.</summary>
     private IRepositoryOpsService RepositoryOpsThatThrow() =>
@@ -521,6 +522,7 @@ public class TenantDeletedNotificationOrderTests(TenantNotificationFixture fixtu
             provider.GetRequiredService<TenantDatabaseRegistrationLookup>(),
             provider.GetRequiredService<SystemDatabaseMarkerStore>(),
             provider.GetRequiredService<Services.RestoreSystemModelCheck.RestoreSystemModelGuard>(),
+            provider.GetRequiredService<Services.RestoreSanitizing.RestoredTenantSanitizer>(),
             provider.GetService<ITenantLifecycleStore>(),
             provider.GetService<IOptions<OctoSystemConfiguration>>());
     }
