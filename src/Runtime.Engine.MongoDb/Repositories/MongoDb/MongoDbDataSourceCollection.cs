@@ -517,7 +517,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         {
             var id = _mongoDataSourceMapper.GetId(document);
             var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
-            var filterDefinition = WriteIdFilter(id);
+            var filterDefinition = WriteIdFilter(id, document);
             var updateDefinition = _mongoDataSourceMapper.ApplyUpdate(document);
 
             if (RequiresNullAttributesRepair(document))
@@ -532,7 +532,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
                     sessionHandle,
                     new WriteModel<TDocument>[]
                     {
-                        CreateNullAttributesRepairModel(id),
+                        CreateNullAttributesRepairModel(id, document),
                         new UpdateOneModel<TDocument>(filterDefinition, updateDefinition)
                     },
                     new BulkWriteOptions { IsOrdered = true });
@@ -579,13 +579,13 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     ///     would resolve the `attributes` member through
     ///     <see cref="Serialization.RtAttributeDictionarySerializer" />, which never produces a
     ///     BSON null/empty-document pair for a filter value. The id filter is the write filter of the main statement
-    ///     (<see cref="WriteIdFilter" />): the repair matches only an entity the main statement may write, so a refused
+    ///     (<see cref="WriteIdFilter(TKey, TDocument)" />): the repair matches only an entity the main statement may write, so a refused
     ///     copy or entity is neither repaired nor counted in an aggregate MatchedCount.
     /// </summary>
-    private static UpdateOneModel<TDocument> CreateNullAttributesRepairModel(TKey id)
+    private static UpdateOneModel<TDocument> CreateNullAttributesRepairModel(TKey id, TDocument document)
     {
         var repairFilter = Builders<TDocument>.Filter.And(
-            WriteIdFilter(id),
+            WriteIdFilter(id, document),
             new BsonDocument(Constants.AttributesName, BsonNull.Value));
         var repairUpdate = new BsonDocumentUpdateDefinition<TDocument>(
             new BsonDocument("$set", new BsonDocument(Constants.AttributesName, new BsonDocument())));
@@ -611,12 +611,12 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             // ordered bulk write, because the guarded update's own MatchedCount is this method's
             // return value — folding both into one bulk write would report a heal-only write
             // (guard rejected, repair matched) as an applied update.
-            var repairModel = CreateNullAttributesRepairModel(id);
+            var repairModel = CreateNullAttributesRepairModel(id, document);
             await _documentCollection.UpdateOneAsync(((IOctoSessionInternal)session).SessionHandle,
                 repairModel.Filter, repairModel.Update);
         }
 
-        var idFilter = WriteIdFilter(id);
+        var idFilter = WriteIdFilter(id, document);
         var bsonNewValue = BsonValue.Create(guard.NewValue);
         var guardFilter = Builders<TDocument>.Filter.Or(
             Builders<TDocument>.Filter.Not(Builders<TDocument>.Filter.Exists(guard.AttributePath)),
@@ -652,12 +652,12 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         {
             // AB#5148 defense in depth (see UpdateOneAsync); a separate statement for the same reason as in
             // UpdateOneIfGuardMatchesAsync: the versioned update's own MatchedCount is this method's result.
-            var repairModel = CreateNullAttributesRepairModel(id);
+            var repairModel = CreateNullAttributesRepairModel(id, document);
             await _documentCollection.UpdateOneAsync(sessionHandle, repairModel.Filter, repairModel.Update)
                 .ConfigureAwait(false);
         }
 
-        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id),
+        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id, document),
             CreateRtVersionFilter(expectedRtVersion));
         var updateDefinition = _mongoDataSourceMapper.ApplyUpdate(document);
 
@@ -680,7 +680,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         }
 
         await ThrowIfSyncOriginRefusedAsync(sessionHandle, id, "Update").ConfigureAwait(false);
-        await ThrowIfDocumentMissingAsync(sessionHandle, id).ConfigureAwait(false);
+        await ThrowIfDocumentMissingAsync(sessionHandle, id, document).ConfigureAwait(false);
         return false;
     }
 
@@ -700,7 +700,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         // referenced array to be `$type: array`, which a stored `attributes: null` can never satisfy, so the
         // statement either does not match or runs on a document whose `attributes` is an object: the happy path
         // costs exactly one command. The repair belongs to the fallback below.
-        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id),
+        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id, document, writesItems: true),
             statement.ArraysExistFilter);
         if (requireItemMatch)
         {
@@ -727,7 +727,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
 
         // Regular attributes to write but an array is missing (or null) on the stored entity, so no item can match:
         // write the regular attributes alone; a missing entity is an error as for any update.
-        var fallbackFilter = WriteIdFilter(id);
+        var fallbackFilter = WriteIdFilter(id, document);
         var fallbackUpdate = _mongoDataSourceMapper.ApplyUpdate(document);
         if (hasRegularAttributes)
         {
@@ -738,7 +738,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
             var bulkResult = await _documentCollection.BulkWriteAsync(sessionHandle,
                 new WriteModel<TDocument>[]
                 {
-                    CreateNullAttributesRepairModel(id),
+                    CreateNullAttributesRepairModel(id, document),
                     new UpdateOneModel<TDocument>(fallbackFilter, fallbackUpdate)
                 },
                 new BulkWriteOptions { IsOrdered = true });
@@ -779,7 +779,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         {
             var id = _mongoDataSourceMapper.GetId(document);
             var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
-            var filterDefinition = WriteIdFilter(id);
+            var filterDefinition = WriteIdFilter(id, document);
             var result = await _documentCollection.ReplaceOneAsync(sessionHandle,
                 filterDefinition,
                 document);
@@ -816,7 +816,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         // AB#7769: optimistic concurrency, see UpdateOneIfVersionMatchesAsync. The replacement document carries the
         // new version (set by the caller); a replace does not increment on its own.
         var sessionHandle = ((IOctoSessionInternal)session).SessionHandle;
-        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id),
+        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id, document),
             CreateRtVersionFilter(expectedRtVersion));
 
         try
@@ -841,7 +841,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         }
 
         await ThrowIfSyncOriginRefusedAsync(sessionHandle, id, "Replace").ConfigureAwait(false);
-        await ThrowIfDocumentMissingAsync(sessionHandle, id).ConfigureAwait(false);
+        await ThrowIfDocumentMissingAsync(sessionHandle, id, document).ConfigureAwait(false);
         return false;
     }
 
@@ -1647,23 +1647,43 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     }
 
     /// <summary>
-    ///     After a write by id matched nothing: refuses a synced copy the session may not touch (one read, only on this
-    ///     path and only within the guarded funnel); otherwise the caller reports its usual outcome.
+    ///     The id filter of the statement that updates or replaces <paramref name="document" />: the write filter above,
+    ///     and within the guarded funnel never an archived entity (<see cref="ArchivedEntityWriteRule" />), which then
+    ///     answers like a missing id.
     /// </summary>
-    private Task ThrowIfSyncOriginRefusedAsync(IClientSessionHandle sessionHandle, TKey id, string operation)
+    private static FilterDefinition<TDocument> WriteIdFilter(TKey id, TDocument document, bool writesItems = false)
     {
-        return SyncOriginWriteScope.ThrowIfRefusedAsync(_documentCollection, sessionHandle,
-            Builders<TDocument>.Filter.BuildIdFilter(id), operation);
+        var idFilter = WriteIdFilter(id);
+        var notArchived = ArchivedEntityWriteRule.WriteFilter(document, writesItems);
+        return notArchived == null ? idFilter : Builders<TDocument>.Filter.And(idFilter, notArchived);
     }
 
     /// <summary>
-    ///     After a versioned write matched nothing: a missing document is the usual not-found error, a present one
+    ///     After a write by id matched nothing: refuses a synced copy the session may not touch (one read, only on this
+    ///     path and only within the guarded funnel); otherwise the caller reports its usual outcome. An update or replace
+    ///     that an archived entity refused is logged here (<see cref="ArchivedEntityWriteRule.LogCode" />).
+    /// </summary>
+    private async Task ThrowIfSyncOriginRefusedAsync(IClientSessionHandle sessionHandle, TKey id, string operation)
+    {
+        var idFilter = Builders<TDocument>.Filter.BuildIdFilter(id);
+        await SyncOriginWriteScope.ThrowIfRefusedAsync(_documentCollection, sessionHandle, idFilter, operation)
+            .ConfigureAwait(false);
+        if (operation != "Delete")
+        {
+            await ArchivedEntityWriteRule.LogIfArchivedAsync(_documentCollection, sessionHandle, idFilter, operation,
+                _logger).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    ///     After a versioned write matched nothing: a missing document is the usual not-found error (an archived entity
+    ///     counts as missing, <see cref="ArchivedEntityWriteRule" />), a present one
     ///     means the version differed (the caller reports the conflict).
     /// </summary>
-    private async Task ThrowIfDocumentMissingAsync(IClientSessionHandle sessionHandle, TKey id)
+    private async Task ThrowIfDocumentMissingAsync(IClientSessionHandle sessionHandle, TKey id, TDocument document)
     {
         var count = await _documentCollection.CountDocumentsAsync(sessionHandle,
-            Builders<TDocument>.Filter.BuildIdFilter(id), new CountOptions { Limit = 1 }).ConfigureAwait(false);
+            WriteIdFilter(id, document), new CountOptions { Limit = 1 }).ConfigureAwait(false);
         if (count == 0)
         {
             throw EntityNotFoundException.IdNotFound(typeof(TDocument).Name, id.ToString() ?? "unknown");

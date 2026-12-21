@@ -882,4 +882,31 @@ public class ArchiveDefinitionGuardIntegrationTests(ArchiveDefinitionGuardFixtur
             await fixture.DropTenantAsync(tenantId);
         }
     }
+
+    /// <summary>
+    ///     The lifecycle archives the entity first and drops its queued recompute work afterwards. An archived
+    ///     entity takes no update any more, so the recompute state store skips that write instead of failing the delete.
+    /// </summary>
+    [Fact]
+    public async Task DeleteOfAnArchive_EndsItsQueuedRecomputeWork_AndAReImportInheritsNoRange()
+    {
+        var rollup = await CreateAsync(id => Rollup(id));
+        var stateStore = fixture.TenantContext.GetArchiveRecomputeStateStore();
+        var jobStore = fixture.TenantContext.GetRecomputeJobStore();
+        var from = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        await stateStore.EnqueueRecomputeRangesAsync(rollup,
+            [new ArchiveRecomputeRange(rollup, from, from.AddDays(1), null, from)]);
+        var job = await jobStore.CreateAsync(new RecomputeJobSnapshot(OctoObjectId.Empty, rollup,
+            RecomputeJobState.Pending, RecomputeTrigger.Manual, from, from.AddDays(1), null, null, null, null, null, null,
+            null, null));
+
+        await fixture.TenantContext.GetArchiveLifecycleService()!.DeleteAsync(rollup);
+
+        (await jobStore.GetAsync(job))!.State.Should().Be(RecomputeJobState.Failed);
+        // a recompute that was running when the archive was deleted reports its failure afterwards
+        await stateStore.MarkRecomputeFailedAsync(rollup, from, "the table is gone");
+
+        await ImportAsync(Rollup(rollup), ImportStrategy.Insert);
+        (await stateStore.GetPendingRecomputeRangesAsync(rollup)).Should().BeEmpty();
+    }
 }

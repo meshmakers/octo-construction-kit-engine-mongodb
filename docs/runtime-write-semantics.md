@@ -117,6 +117,57 @@ Rules:
   written document, one filter copy per query, the sentences about the blocker for every index kind and for an unknown
   definition, the message of an index with a collation).
 
+## Updating an archived entity
+
+To a writer an archived entity is deleted. An update or replace through a tenant repository is refused with
+`EntityNotFoundException`, with the same type and message as for a missing id, so the answer does not tell that the
+entity is archived. This holds for every session, system sessions included (`ArchivedEntityWriteRule`). One check runs
+before it: an archived document whose stored state is released answers with `ReleasedDocumentLockedException` when the
+update changes a locked attribute, as an active one does, and without the log code below.
+
+- **Where.** The guarded write funnel (`SyncOriginGuardedBulkRtMutation`) opens the write scope; inside it the id filter
+  of every update and replace statement excludes `rtState = Archived`. A successful write costs no extra command. A
+  filter update or replace selects active entities only (`Mutation`). Only the archive statement a delete runs (state
+  and dates, no attribute, display value or RecordArray item) may reach the entity the change set deletes; an update of
+  that entity in the same change set that also carries attributes is refused like any other, and one that writes
+  RecordArray items writes no item (the "no item matched" warning below).
+- **Log.** Every refusal writes one warning with the stable code `ARCHIVED_ENTITY_WRITE_REFUSED`, the operation, tenant, CK
+  type and rtId, never attribute values. It is the only place that tells an archived entity from a missing one. Not
+  logged: the RecordArray-only update below, and a filter write whose only match is archived (it finds nothing, so a
+  single-entity filter write fails with "not exactly one").
+- **Before side effects.** A replace, an update that writes a linked binary and a release that would take a number are
+  refused from the read they do anyway: no bytes are touched and no number is taken, also without a transaction.
+- **Batches.** One archived entity refuses the change set. Inside a transaction nothing is written. Without one, changes
+  applied before the refused statement stay, as with a missing entity.
+- **Like a missing entity, no error:** a guarded update (`AttributeNewerThanGuard`) returns without writing, and an
+  update of only RecordArray items reports the "no item matched" warning. Exception: a guarded update that would release
+  the archived document and take a number is refused with `EntityNotFoundException`.
+- **Unchanged.** Archiving and erasing an archived entity; an update that archives an active one (stream data archive
+  stores); bulk import (`BulkInsertRtEntitiesAsync`: ImportRt, blueprint seeds), which can make it active again; the
+  maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods; the tenant restore
+  (`TenantBackupService`, `RestoredTenantSanitizer`, `SyncOriginStripper`), which restores archived entities as they were
+  and strips their sync origins with raw collection statements
+  (`ForeignArchive_StripsTheOriginOfAnArchivedCopy_AndKeepsItArchivedAndUnchanged`).
+- **Skipped on purpose:** the recompute state of a deleted stream data archive (`MongoArchiveRecomputeStateStore`). The
+  archive lifecycle archives the entity and then drops its queued recompute work, and a running recompute reports its
+  end even later. The store writes nothing for an archived archive; a re-import replaces the whole entity.
+
+**Delete and release at the same time.** Inside a transaction the number, the entity and the delete are consistent: a
+delete committed before the release started is seen and refused; one committed after its snapshot causes a write conflict
+(`TransientTransactionError`), the abort rolls the number back, and a retry sees the deleted entity.
+
+**Remaining gaps without a transaction.** The counter is committed on its own, before the first entity of the batch is
+written. A number is still lost in two cases:
+
+- The document is deleted between the allocation of its number and its write.
+- The batch releases a document and also holds an update of an archived (or missing) entity that takes no number itself.
+  That update is refused by its own statement, after the allocation, and the release behind it is not written.
+
+Release numbered documents in a transaction. GraphQL mutations and the `ApplyChanges` pipeline nodes do.
+
+Tests: `ArchivedEntityWriteRuleTests`, `AutoIncrementReleaseTests` (`AutoIncrementReleaseTests.Archived.cs`),
+`ArchiveDefinitionGuardIntegrationTests` (delete of an archive with queued recompute work).
+
 ## An association is stored once: unique index and deduplication
 
 Invariant: a revoked association has no remaining copy, and no write path can store a second active copy once the index

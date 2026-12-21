@@ -8,6 +8,19 @@
   text of an attribute that the same update turns into a Secret. Integration tests against MongoDB cover the backup of
   the engine (changed, added and deleted entities, base and derived types, associations, parts, an aborted save, one
   update at a time, a backup that is too large); the backup stays `Off` by default.
+- AB#11317 Fix (**behaviour change**): an archived (deleted) entity can no longer be updated or replaced through a tenant
+  repository. The write is refused with `EntityNotFoundException`, with the same message as for an id that does not
+  exist, for every caller (system sessions included); the entity is unchanged and gets no auto-increment number. In a
+  transaction no number is consumed at all.
+  Before, releasing a deleted draft by its rtId took a number, so the released documents got a gap, and a replace without
+  an `rtState` silently made the entity active again. Filter updates and replaces select active entities only. A change
+  set with one archived entity is refused as a whole, like one with a missing entity. Each refusal is logged as a
+  warning with the code `ARCHIVED_ENTITY_WRITE_REFUSED`, tenant, CK type and rtId. Unchanged: deletes of an archived
+  entity (archive, erase), an update that archives an active entity, bulk import and blueprint seeds, the maintenance
+  repository, the `ForMigrationAsync` methods and the tenant restore. The recompute state of a deleted stream data archive is no longer
+  written. Details and the remaining gaps without a transaction:
+  `docs/runtime-write-semantics.md`, "Updating an archived entity". **Release order:** the communication controller and
+  octo-ai-services with their parts of AB#11317 run first; on prod-1 AB#11342 runs before.
 - AB#11347 Fix (breaking in Enforce): the limits of node reads no longer cut a result. In `Enforce` a read without `take`
   is complete up to `RuntimeReadGuard:DefaultTake` and the host must fail it above
   (`RuntimeReadCapOutcome.Limited`, `RuntimeReadCapDecision.IsLimitExceeded`); `RuntimeReadCapOutcome.Capped` is no longer

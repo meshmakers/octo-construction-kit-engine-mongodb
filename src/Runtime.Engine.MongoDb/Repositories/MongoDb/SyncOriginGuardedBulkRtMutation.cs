@@ -9,6 +9,9 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 using MongoDB.Driver;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
@@ -35,8 +38,12 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 ///     </para>
 ///     A refusal leaves the database as it was, also without a transaction. A failed read fails the write.
 /// </remarks>
-internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : IBulkRtMutation
+internal sealed class SyncOriginGuardedBulkRtMutation(
+    IBulkRtMutation inner,
+    ILogger<SyncOriginGuardedBulkRtMutation>? logger = null) : IBulkRtMutation
 {
+    private readonly ILogger _logger = logger ?? NullLogger<SyncOriginGuardedBulkRtMutation>.Instance;
+
     public ISecretWriteNormalizer SecretWriteNormalizer => inner.SecretWriteNormalizer;
 
     public Task ApplyChangesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
@@ -60,8 +67,12 @@ internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : I
                 entityUpdateInfoList, options).ConfigureAwait(false);
         }
 
-        await SyncOriginWriteScope.RunAsync(syncSource, () => inner.ApplyChangesAsync(session, repositoryDataSource,
-            ckCacheService, entityUpdateInfoList, associationUpdateInfoList, options, callerResult)).ConfigureAwait(false);
+        var deletedRtIds = entityUpdateInfoList
+            .Where(u => u.ModOption == EntityModOptions.Delete && u.RtId != null)
+            .Select(u => u.RtId!.Value).ToHashSet();
+        await SyncOriginWriteScope.RunAsync(repositoryDataSource.TenantId, syncSource, deletedRtIds,
+            () => inner.ApplyChangesAsync(session, repositoryDataSource, ckCacheService, entityUpdateInfoList,
+                associationUpdateInfoList, options, callerResult)).ConfigureAwait(false);
     }
 
     /// <summary>Rule 1, without a read: what the change set writes into the origin.</summary>
@@ -106,9 +117,10 @@ internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : I
     ///     associations are archived before the entity), every replace (the engine deletes and uploads linked binaries
     ///     before the replace statement; without a transaction those bytes would be gone before the refusal), an update
     ///     that writes a linked binary (bytes uploaded or replaced before the update statement) and an insert in bulk
-    ///     mode (an upsert on the id). One read per type, only when the change set has such changes.
+    ///     mode (an upsert on the id). One read per type, only when the change set has such changes. The same read
+    ///     refuses a replace or binary update of an archived entity (<see cref="ArchivedEntityWriteRule" />).
     /// </summary>
-    private static async Task EnsureUpfrontJudgedChangesAllowedAsync(IOctoSession session, string? syncSource,
+    private async Task EnsureUpfrontJudgedChangesAllowedAsync(IOctoSession session, string? syncSource,
         IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> updates, BulkRtMutationOptions options)
     {
@@ -123,6 +135,7 @@ internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : I
         }
 
         var result = new OperationResult();
+        (RtEntity Entity, string Operation)? archived = null;
         foreach (var group in judged.GroupBy(x => x.Update.CkTypeId))
         {
             var ids = group.Select(x => x.RtId!.Value).Distinct().ToList();
@@ -131,6 +144,12 @@ internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : I
             foreach (var (update, rtId) in group)
             {
                 stored.TryGetValue(rtId!.Value, out var entity);
+                if (entity?.RtState == RtState.Archived &&
+                    update.ModOption is EntityModOptions.Replace or EntityModOptions.Update)
+                {
+                    archived ??= (entity, update.ModOption.ToString());
+                }
+
                 var hasOrigin = entity != null && SyncOriginRefusals.HasOrigin(entity.Attributes);
                 var storedSource = entity == null ? null : SyncOriginRefusals.SourceOf(entity.Attributes);
                 if (syncSource == null)
@@ -151,6 +170,11 @@ internal sealed class SyncOriginGuardedBulkRtMutation(IBulkRtMutation inner) : I
         }
 
         RuntimeRepositoryException.ThrowIfOperationResultError(result);
+        if (archived is { } refused)
+        {
+            ArchivedEntityWriteRule.ThrowIfArchived(refused.Entity, refused.Operation, repositoryDataSource.TenantId,
+                _logger);
+        }
     }
 
     /// <summary>The id a change targets: the update info's, else (an insert) the entity's; <c>null</c> for a new id.</summary>
