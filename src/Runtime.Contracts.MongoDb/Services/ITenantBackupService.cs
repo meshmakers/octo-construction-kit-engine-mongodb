@@ -40,10 +40,12 @@ internal interface ITenantBackupService
     /// is restored with the override only when <paramref name="attachTenant"/> is false: attaching it would
     /// register one database in two instances, so detach it in that instance first.
     /// </param>
+    /// <param name="keepIdentity">Takes the identity data of a foreign archive over; by default it is dropped.</param>
     /// <returns>Command result indicating success or failure of the restore operation</returns>
     Task<CommandResult> RestoreTenantAsync(string tenantId, string databaseName, string archiveFilePath,
         string? sourceDatabaseName = null, bool dropExistingTenant = true, bool attachTenant = true,
-        TimeSpan? timeout = null, CancellationToken? cancellationToken = null, bool overrideForeignOwnership = false);
+        TimeSpan? timeout = null, CancellationToken? cancellationToken = null, bool overrideForeignOwnership = false,
+        bool keepIdentity = false);
 
     /// <summary>
     /// Clones an existing tenant into a new temporary tenant by piping a

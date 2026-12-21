@@ -145,6 +145,20 @@
   further read. `$sortArray` needs MongoDB 5.2 or later (FCV 5.2+), which the query already required. No CK model
   change.
 
+- AB#9381 Fix: a tenant restore no longer takes over another tenant's identities or platform-owned values
+  (`docs/tenant-restore-takeover.md`). `RestoredTenantSanitizer` strips the restored, unattached database of shadow
+  users and clients (`xt_`, or a name stored as anything but a plain string, such as `{ "_v": "xt_…" }`), client
+  mirror copies and foreign mirror rows, OAuth tokens, grants and sessions, data
+  protection keys, verified external identifiers, secret defaults, `System.Ai` credentials and every
+  sync origin not kept from the own archive. An archive whose ownership marker does not name the restoring tenant of
+  this installation is foreign: its `System.Identity` data is dropped unless the new optional `keepIdentity` is set
+  (`ITenantBackupService`/`ISystemContext.RestoreTenantAsync`; clones use it, so a clone and any archive dumped from it
+  carry no sync origins, `AiTokenLease`, `AiCredentialBinding` or `AiCredentialTicket` entities, client mirror rows,
+  data protection keys or verified external identifiers). New `CommandResult.IdentityHandling`. Known limitations, fixed in the follow-up change: `System.Ai`
+  credentials are removed by the types `AiTokenLease`, `AiCredentialBinding` and `AiCredentialTicket` themselves, not
+  by a type a tenant model derives from them; the sealed caller and caller access token of a pipeline execution, the
+  MCP server address of an AI configuration (`McpServerUrl`) and the AutoIncrement counters are taken over as-is. Also the restore side of AB#10773. No CK model change.
+
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2
   or higher. `MultipleOriginIndirectAssociationsRtQuery` compared the stored association type id (`RtCkId`, no model

@@ -486,12 +486,16 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
         {
             await BackupAsync(InstanceA, sourceTenantId, archivePath);
             Func<Task> attachInB = async () => attempts.Add(await TryAttachAsync(InstanceB, restoredTenantId, tenantIdB));
-            var service = CreateBackupServiceOfA(new InterceptingRepositoryOps(
-                fixture.GetService<IRepositoryOpsService>(), beforeRestore: attachInB, afterRestore: attachInB));
+            var repositoryOps = new InterceptingRepositoryOps(
+                fixture.GetService<IRepositoryOpsService>(), beforeRestore: attachInB, afterRestore: attachInB);
+            var service = CreateBackupServiceOfA(repositoryOps);
 
             var result = await service.RestoreTenantAsync(restoredTenantId, restoredTenantId, archivePath);
 
             Assert.True(result.Success, $"Restore should succeed. Error: {result.Error}");
+            Assert.Collection(repositoryOps.RestoredDatabases,
+                markerRead => Assert.Contains("restoresource_", markerRead, StringComparison.Ordinal),
+                dataRestore => Assert.Equal(restoredTenantId, dataRestore));
             Assert.Equal(2, attempts.Count);
             Assert.All(attempts, attempt =>
             {
@@ -554,6 +558,7 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
         InstanceA, repositoryOps, fixture.GetService<ILogger<TenantBackupService>>(), OwnershipStoreA,
         fixture.GetService<TenantDatabaseRegistrationLookup>(), fixture.GetService<SystemDatabaseMarkerStore>(),
         fixture.GetService<Services.RestoreSystemModelCheck.RestoreSystemModelGuard>(),
+        fixture.GetService<Services.RestoreSanitizing.RestoredTenantSanitizer>(),
         fixture.GetService<ITenantLifecycleStore>(), fixture.GetService<IOptions<OctoSystemConfiguration>>());
 
     [Fact]
@@ -654,6 +659,8 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
     private sealed class InterceptingRepositoryOps(IRepositoryOpsService inner, Func<Task>? beforeRestore = null,
         Func<Task>? afterRestore = null, bool failRestore = false) : IRepositoryOpsService
     {
+        public List<string> RestoredDatabases { get; } = [];
+
         public Task<CommandResult> ExecuteMongoShellScriptAsync(string databaseName, string scriptPath,
             CancellationToken? cancellationToken = null) =>
             inner.ExecuteMongoShellScriptAsync(databaseName, scriptPath, cancellationToken);
@@ -668,6 +675,12 @@ public class RestoreOwnershipGuardTests(TwoInstanceFixture fixture)
             // The restore check of service-managed models first restores the CK collections into a scratch database;
             // the hooks of these tests are about the restore of the target only.
             if (options.Database.Contains("restorecheck_", StringComparison.Ordinal))
+            {
+                return await inner.ExecuteMongoRestoreAsync(options, timeout, cancellationToken);
+            }
+
+            RestoredDatabases.Add(options.Database);
+            if (options.Database.Contains("restoresource_", StringComparison.Ordinal))
             {
                 return await inner.ExecuteMongoRestoreAsync(options, timeout, cancellationToken);
             }
