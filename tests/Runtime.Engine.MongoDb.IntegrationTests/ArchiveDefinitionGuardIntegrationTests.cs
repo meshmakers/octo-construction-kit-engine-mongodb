@@ -881,7 +881,7 @@ public class ArchiveDefinitionGuardIntegrationTests(ArchiveDefinitionGuardFixtur
     }
 
     /// <summary>
-    ///     AB#11317: the lifecycle archives the entity first and drops its queued recompute work afterwards. An archived
+    ///     The lifecycle archives the entity first and drops its queued recompute work afterwards. An archived
     ///     entity takes no update any more, so the recompute state store skips that write instead of failing the delete.
     /// </summary>
     [Fact]

@@ -700,7 +700,7 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
         // referenced array to be `$type: array`, which a stored `attributes: null` can never satisfy, so the
         // statement either does not match or runs on a document whose `attributes` is an object: the happy path
         // costs exactly one command. The repair belongs to the fallback below.
-        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id, document),
+        var filter = Builders<TDocument>.Filter.And(WriteIdFilter(id, document, writesItems: true),
             statement.ArraysExistFilter);
         if (requireItemMatch)
         {
@@ -1651,10 +1651,10 @@ internal class MongoDbDataSourceCollection<TKey, TDocument> : IMongoDbDataSource
     ///     and within the guarded funnel never an archived entity (<see cref="ArchivedEntityWriteRule" />), which then
     ///     answers like a missing id.
     /// </summary>
-    private static FilterDefinition<TDocument> WriteIdFilter(TKey id, TDocument document)
+    private static FilterDefinition<TDocument> WriteIdFilter(TKey id, TDocument document, bool writesItems = false)
     {
         var idFilter = WriteIdFilter(id);
-        var notArchived = ArchivedEntityWriteRule.WriteFilter(document);
+        var notArchived = ArchivedEntityWriteRule.WriteFilter(document, writesItems);
         return notArchived == null ? idFilter : Builders<TDocument>.Filter.And(idFilter, notArchived);
     }
 

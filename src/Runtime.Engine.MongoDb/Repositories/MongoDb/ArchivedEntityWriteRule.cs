@@ -31,12 +31,13 @@ internal static class ArchivedEntityWriteRule
 
     /// <summary>
     ///     The clause the statement that updates or replaces <paramref name="document" /> adds to its id filter, or
-    ///     <c>null</c> when the rule does not apply.
+    ///     <c>null</c> when the rule does not apply. <paramref name="writesItems" />: the statement also writes RecordArray
+    ///     items, which the archive statement of a delete never does.
     /// </summary>
-    public static FilterDefinition<TDocument>? WriteFilter<TDocument>(TDocument document)
+    public static FilterDefinition<TDocument>? WriteFilter<TDocument>(TDocument document, bool writesItems = false)
     {
         var scope = SyncOriginWriteScope.Current;
-        return scope == null || document is not RtEntity entity || scope.IsArchiveOfADelete(entity)
+        return scope == null || document is not RtEntity entity || scope.IsArchiveOfADelete(entity, writesItems)
             ? null
             : NotArchived<TDocument>();
     }

@@ -126,7 +126,7 @@ public sealed class MongoArchiveRecomputeStateStore : IArchiveRecomputeStateStor
     /// <summary>
     /// Writes the recompute state of an archive. A deleted (archived) archive has none to keep: the lifecycle drops its
     /// queued work after it archived the entity, and a recompute that was running reports its end even later. Both are
-    /// skipped here, because an update of an archived entity is refused (AB#11317). A re-import replaces the whole
+    /// skipped here, because an update of an archived entity is refused. A re-import replaces the whole
     /// entity, so it does not inherit what the deleted one still holds.
     /// </summary>
     private async Task MutateAsync(OctoObjectId archiveRtId, Action<RtArchive> mutate)

@@ -75,10 +75,11 @@ internal sealed class SyncOriginWriteScope
     ///     the archived state and its dates and nothing else. It follows the rules of a delete. An update whose payload
     ///     only says "archived" does not count, because the change set holds no delete of that entity; nor does an
     ///     update of a deleted entity that also carries attributes or display values (the caller's own update next to
-    ///     the delete), which would otherwise rewrite the archived entity.
+    ///     the delete), which would otherwise rewrite the archived entity, nor a statement that also writes RecordArray
+    ///     items (<paramref name="writesItems" />), whose values are not in the attributes.
     /// </summary>
-    public bool IsArchiveOfADelete(RtEntity document) =>
-        document.RtState == RtState.Archived && _deletedRtIds.Contains(document.RtId) &&
+    public bool IsArchiveOfADelete(RtEntity document, bool writesItems = false) =>
+        !writesItems && document.RtState == RtState.Archived && _deletedRtIds.Contains(document.RtId) &&
         document.Attributes.Count == 0 && document.RtWellKnownName == null && document.RtDisplayName == null &&
         document.RtDisplayDescription == null;
 
