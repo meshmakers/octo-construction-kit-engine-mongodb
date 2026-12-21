@@ -68,7 +68,9 @@ Sensitive attributes (`MongoCommandSensitiveAttributeNames`):
   `userTokens` (System.Identity User: authenticator key, recovery codes, OTP challenges), `clientSecrets`, `apiSecrets`
   (hashed client / API resource secrets), `xmlData` (Data Protection key ring), `payload` and `referenceId` (OpenIddict token:
   protected payload, hashed reference id), `ticket` and `sessionKey` (server-side session: data-protected ticket, cookie key),
-  `data` and `grantKey` (persisted grant: serialized grant, hashed handle). They apply everywhere, also in hosts without a CK
+  `data` and `grantKey` (persisted grant: serialized grant, hashed handle), `snapshotJson` (`System/BlueprintBackup`: the
+  values a blueprint update overwrote, of any type, also the plain text of an attribute the same update turns into a
+  Secret). They apply everywhere, also in hosts without a CK
   cache and for tenants whose cache is not loaded. `data`, `payload` and `ticket` are generic: a same-named attribute of any
   model is masked too (accepted).
 - **From the CK cache of the tenant** (`CollectFromCkCache`): the cache is keyed by tenant id and looked up with the

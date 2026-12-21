@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#11302 New: the content of a blueprint backup (`snapshotJson` of `System/BlueprintBackup`) is masked in every
+  rendered MongoDB command (Debug command log, slow-query WARN line and buffer, explain preview), before truncation and
+  case-insensitively, as a known credential name (`MongoCommandSensitiveAttributeNames`). A backup can hold the plain
+  text of an attribute that the same update turns into a Secret. Integration tests against MongoDB cover the backup of
+  the engine (changed, added and deleted entities, base and derived types, associations, parts, an aborted save, one
+  update at a time, a backup that is too large); the backup stays `Off` by default.
 - AB#11317 Fix (**behaviour change**): an archived (deleted) entity can no longer be updated or replaced through a tenant
   repository. The write is refused with `EntityNotFoundException`, with the same message as for an id that does not
   exist, for every caller (system sessions included); the entity is unchanged and gets no auto-increment number. In a

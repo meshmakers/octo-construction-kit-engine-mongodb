@@ -396,6 +396,110 @@ public sealed class MongoCommandSensitiveAttributeRedactionTests
             MongoCommandSensitiveAttributeNames.KnownCredentialNames));
     }
 
+    // AB#11302: the backup of a blueprint update holds values of any type; also without a CK cache none is rendered.
+    [Fact]
+    public void BlueprintBackupContent_IsMaskedInInsertUpdateAndFindAndModify()
+    {
+        const string content = "{\"entities\":[{\"before\":\"DUMMY-BACKUP-VALUE-11302\"}]}";
+        BsonDocument Entity() => new()
+        {
+            { "ckTypeId", "System/BlueprintBackup" },
+            { "attributes", new BsonDocument { { "blueprintName", "Shop" }, { "snapshotJson", content } } }
+        };
+        BsonDocument[] commands =
+        [
+            new() { { "insert", "RtEntity_SystemBlueprintBackup" }, { "documents", new BsonArray { Entity() } } },
+            new()
+            {
+                { "update", "RtEntity_SystemBlueprintBackup" },
+                { "updates", new BsonArray { new BsonDocument { { "q", new BsonDocument() }, { "u", Entity() } } } }
+            },
+            new()
+            {
+                { "findAndModify", "RtEntity_SystemBlueprintBackup" },
+                { "update", new BsonDocument("$set", new BsonDocument("attributes.snapshotJson", content)) }
+            }
+        ];
+
+        foreach (var command in commands)
+        {
+            var json = MongoCommandSecretRedactor.ToRedactedJsonOrPlaceholder(command);
+
+            Assert.DoesNotContain("DUMMY-BACKUP-VALUE-11302", json);
+            Assert.Contains("snapshotJson", json);
+        }
+    }
+
+    // AB#11302, Tyr's abuse case: a case variant of the attribute name ('SnapshotJson' as the store writes it,
+    // 'SNAPSHOTJSON') escapes masking - in the attribute document and in a dotted $set path, without a CK cache.
+    [Theory]
+    [InlineData("snapshotJson")]
+    [InlineData("SnapshotJson")]
+    [InlineData("SNAPSHOTJSON")]
+    [InlineData("snapshotjson")]
+    public void BlueprintBackupContent_IsMaskedWhateverTheCaseOfTheAttributeName(string attributeName)
+    {
+        const string content = "{\"entities\":[{\"before\":\"DUMMY-BACKUP-VALUE-11302\"}]}";
+        BsonDocument[] commands =
+        [
+            new()
+            {
+                { "insert", "RtEntity_SystemBlueprintBackup" },
+                {
+                    "documents", new BsonArray
+                    {
+                        new BsonDocument("attributes", new BsonDocument { { "blueprintName", "Shop" }, { attributeName, content } })
+                    }
+                }
+            },
+            new()
+            {
+                { "findAndModify", "RtEntity_SystemBlueprintBackup" },
+                { "update", new BsonDocument("$set", new BsonDocument("attributes." + attributeName, content)) }
+            }
+        ];
+
+        foreach (var command in commands)
+        {
+            Assert.DoesNotContain("DUMMY-BACKUP-VALUE-11302", MongoCommandSecretRedactor.ToRedactedJsonOrPlaceholder(command));
+            Assert.DoesNotContain("DUMMY-BACKUP-VALUE-11302", MongoCommandObservability.TruncateBson(command, 4096));
+        }
+    }
+
+    // AB#11302, Tyr's abuse case: a backup larger than the command-log truncation limit leaks a prefix of its content
+    // because truncation runs before masking. Every budget, from a few bytes to more than the whole command, shows none.
+    [Theory]
+    [InlineData(16)]
+    [InlineData(64)]
+    [InlineData(512)]
+    [InlineData(4096)]
+    [InlineData(1_000_000)]
+    public void LargeBlueprintBackup_IsMaskedBeforeTheCommandIsTruncated(int maxBytes)
+    {
+        var content = "{\"entities\":[" + string.Join(",",
+            Enumerable.Range(0, 5000).Select(i => $"{{\"before\":\"DUMMY-BACKUP-VALUE-11302-{i}\"}}")) + "]}";
+        var command = new BsonDocument
+        {
+            { "insert", "RtEntity_SystemBlueprintBackup" },
+            {
+                "documents", new BsonArray
+                {
+                    new BsonDocument("attributes", new BsonDocument { { "snapshotJson", content } })
+                }
+            }
+        };
+        Assert.True(command.ToJson().Length > 100_000, "the backup must be larger than every truncation budget below the last");
+
+        var preview = MongoCommandObservability.TruncateBson(command, maxBytes);
+
+        Assert.DoesNotContain("DUMMY", preview);
+        Assert.DoesNotContain("before", preview);
+        if (maxBytes >= 1_000)
+        {
+            Assert.Contains("snapshotJson", preview);
+        }
+    }
+
     internal static void AssertNoDummy(string? text)
     {
         Assert.NotNull(text);
