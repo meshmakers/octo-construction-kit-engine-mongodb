@@ -27,13 +27,21 @@ internal sealed class SyncOriginWriteScope
 
     private static readonly AsyncLocal<SyncOriginWriteScope?> CurrentScope = new();
 
-    private SyncOriginWriteScope(string? syncSourceTenantId)
+    private readonly IReadOnlySet<OctoObjectId> _deletedRtIds;
+
+    private SyncOriginWriteScope(string tenantId, string? syncSourceTenantId,
+        IReadOnlySet<OctoObjectId> deletedRtIds)
     {
+        TenantId = tenantId;
         SyncSourceTenantId = syncSourceTenantId;
+        _deletedRtIds = deletedRtIds;
     }
 
     /// <summary>The scope of the change set being applied, or <c>null</c> outside the guarded funnel.</summary>
     public static SyncOriginWriteScope? Current => CurrentScope.Value;
+
+    /// <summary>The tenant the change set is applied to.</summary>
+    public string TenantId { get; }
 
     /// <summary>The source tenant of a sync-writer session; <c>null</c> for every other session.</summary>
     public string? SyncSourceTenantId { get; }
@@ -43,10 +51,15 @@ internal sealed class SyncOriginWriteScope
     ///     the previous scope afterwards. AsyncLocal: a concurrent call of another session never sees this scope, and
     ///     nothing after the call runs with it.
     /// </summary>
-    public static async Task RunAsync(string? syncSourceTenantId, Func<Task> write)
+    /// <param name="tenantId">The tenant the change set is applied to</param>
+    /// <param name="syncSourceTenantId">The source tenant of a sync-writer session, else <c>null</c></param>
+    /// <param name="deletedRtIds">The entities the change set deletes, see <see cref="IsArchiveOfADelete" /></param>
+    /// <param name="write">The inner funnel</param>
+    public static async Task RunAsync(string tenantId, string? syncSourceTenantId,
+        IReadOnlySet<OctoObjectId> deletedRtIds, Func<Task> write)
     {
         var previous = CurrentScope.Value;
-        CurrentScope.Value = new SyncOriginWriteScope(syncSourceTenantId);
+        CurrentScope.Value = new SyncOriginWriteScope(tenantId, syncSourceTenantId, deletedRtIds);
         try
         {
             await write().ConfigureAwait(false);
@@ -56,6 +69,19 @@ internal sealed class SyncOriginWriteScope
             CurrentScope.Value = previous;
         }
     }
+
+    /// <summary>
+    ///     True for the statement a delete with the Archive strategy runs: the engine writes it as an update that sets
+    ///     the archived state and its dates and nothing else. It follows the rules of a delete. An update whose payload
+    ///     only says "archived" does not count, because the change set holds no delete of that entity; nor does an
+    ///     update of a deleted entity that also carries attributes or display values (the caller's own update next to
+    ///     the delete), which would otherwise rewrite the archived entity, nor a statement that also writes RecordArray
+    ///     items (<paramref name="writesItems" />), whose values are not in the attributes.
+    /// </summary>
+    public bool IsArchiveOfADelete(RtEntity document, bool writesItems = false) =>
+        !writesItems && document.RtState == RtState.Archived && _deletedRtIds.Contains(document.RtId) &&
+        document.Attributes.Count == 0 && document.RtWellKnownName == null && document.RtDisplayName == null &&
+        document.RtDisplayDescription == null;
 
     /// <summary>
     ///     The clause every update, replace and delete of a runtime entity adds to its filter within the scope, or

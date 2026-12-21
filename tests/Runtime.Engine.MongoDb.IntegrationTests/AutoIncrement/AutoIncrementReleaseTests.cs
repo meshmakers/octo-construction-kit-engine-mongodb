@@ -34,7 +34,7 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.AutoIncrement;
 ///     (Draft = 0, Released = 1, Cancelled = 2).
 /// </summary>
 [Collection(AutoIncrementReleaseCollection.Name)]
-public class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
+public partial class AutoIncrementReleaseTests(CkModelImportGuardFixture fixture)
 {
     private const string NumberAttribute = "Number";
     private const string StateAttribute = "DocumentState";

@@ -215,6 +215,80 @@ public class RecordArrayItemUpdateTests(ImportTestCkModelFixture fixture)
         Assert.Equal(before, await FindRawEntityAsync(rtId));
     }
 
+    /// <summary>
+    ///     Known and decided: an update of only RecordArray items of an archived (deleted) entity changes no
+    ///     item. It is answered like an item that does not exist - the "no item matched" warning, no error, no log code -
+    ///     and the stored document stays byte for byte as it was, with and without a transaction.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArchivedEntity_ItemOnlyUpdate_ChangesNothing_AndReportsTheNoMatchWarning(bool useTransaction)
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+        var rtId = OctoObjectId.GenerateNewId();
+        await InsertAsync(repository, NewHolder(rtId, ("A", 1.0), ("B", 2.0)));
+        await ApplyAsync(repository, EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(HolderTypeId, rtId)),
+            new OperationResult(), useTransaction: true);
+        var before = (await FindRawEntityAsync(rtId))!;
+        Assert.Equal((int)RtState.Archived, before["rtState"].ToInt32());
+
+        var operationResult = new OperationResult();
+        await ApplyAsync(repository, ItemUpdate("A", 5).Build(rtId), operationResult, useTransaction);
+
+        Assert.False(operationResult.HasErrors);
+        Assert.False(operationResult.HasFatalErrors);
+        var warning = Assert.Single(operationResult.Messages);
+        Assert.Equal(MessageLevel.Warning, warning.MessageLevel);
+        Assert.Equal(27, warning.MessageNumber);
+        Assert.Equal(before, await FindRawEntityAsync(rtId));
+    }
+
+    /// <summary>
+    ///     A change set that deletes an entity and also updates RecordArray items of it, with a payload that says
+    ///     "archived" and carries no attributes, writes no item of the archived entity: the archive statement of a delete
+    ///     never writes items, so the item update is answered like one of an archived entity (the "no item matched"
+    ///     warning), with and without a transaction.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeleteWithAnArchivedItemOnlyUpdate_WritesNoItemOfTheArchivedEntity(bool useTransaction)
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+        var rtId = OctoObjectId.GenerateNewId();
+        await InsertAsync(repository, NewHolder(rtId, ("A", 1.0), ("B", 2.0)));
+        var payload = new RtEntity(HolderTypeId, rtId, new Dictionary<string, object?>()) { RtState = RtState.Archived };
+        var itemUpdate = EntityUpdateInfo<RtEntity>.CreateRecordArrayItemUpdate(new RtEntityId(HolderTypeId, rtId),
+            payload, [ItemUpdate("A", 5).ToUpdate()]);
+        var delete = EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(HolderTypeId, rtId));
+
+        var operationResult = new OperationResult();
+        using (var session = await repository.GetSessionAsync())
+        {
+            if (useTransaction)
+            {
+                session.StartTransaction();
+            }
+
+            await repository.ApplyChangesAsync(session, [delete, itemUpdate], operationResult);
+            if (useTransaction)
+            {
+                await session.CommitTransactionAsync();
+            }
+        }
+
+        Assert.False(operationResult.HasErrors);
+        Assert.Equal(27, Assert.Single(operationResult.Messages).MessageNumber);
+        var stored = (await FindRawEntityAsync(rtId))!;
+        Assert.Equal((int)RtState.Archived, stored["rtState"].ToInt32());
+        var values = stored["attributes"]["points"].AsBsonArray
+            .Select(p => p["attributes"]["currentValue"].ToDouble()).ToList();
+        Assert.Equal([1.0, 2.0], values);
+    }
+
     [Fact]
     public async Task EntityWithoutTheArray_ItemOnly_IsNotMatched_AndMixedStillWritesTheRegularAttributes()
     {

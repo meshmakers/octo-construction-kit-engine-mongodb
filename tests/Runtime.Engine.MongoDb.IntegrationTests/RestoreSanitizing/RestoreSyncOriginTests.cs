@@ -1,5 +1,6 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -101,6 +102,49 @@ public class RestoreSyncOriginTests(ImportTestCkModelFixture fixture)
         Assert.NotNull(restoredRole);
         Assert.False(PlantedSyncCopies.CarriesAnOrigin(restoredRole), "The identity role must lose its origin.");
         Assert.Contains(restored.Planted.IdentityRoleId.ToString(), restored.Result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ForeignArchive_StripsTheOriginOfAnArchivedCopy_AndKeepsItArchivedAndUnchanged()
+    {
+        // The restore writes archived entities outside the tenant repository's write funnel (raw collection
+        // statements); the rule that refuses writes to archived entities must not reach it.
+        await using var scenario = new RestoreScenario(fixture);
+
+        var restored = await ArchiveRestore.RestoreAsync(scenario, ArchiveRestoreMode.ForeignArchive,
+            async (tenantId, databaseName) =>
+            {
+                var planted = await PlantedSyncCopies.PlantAsync(scenario, tenantId, databaseName);
+                var sourceRepository = await RepositoryOfAsync(scenario, tenantId);
+                using var syncSession = await sourceRepository.GetSyncWriterSessionAsync(PlantedSyncCopies.Caller,
+                    PlantedSyncCopies.SourceTenant);
+                await PlantedSyncCopies.WriteAsync(syncSession, sourceRepository,
+                    EntityUpdateInfo<RtEntity>.CreateDelete(
+                        new RtEntityId(PlantedSyncCopies.EntityType, planted.ValidCopyId)));
+                return planted;
+            });
+
+        var copyId = restored.Planted.ValidCopyId;
+        var restoredCopy = await PlantedSyncCopies.FindRawAsync(scenario.Database(restored.DatabaseName),
+            ObjectId.Parse(copyId.ToString()));
+        Assert.NotNull(restoredCopy);
+        Assert.Equal((int)RtState.Archived, restoredCopy["rtState"].ToInt32());
+        Assert.Equal("copy", restoredCopy["attributes"]["guardText"].AsString);
+        Assert.False(PlantedSyncCopies.CarriesAnOrigin(restoredCopy), "The archived copy must lose its origin.");
+        Assert.Contains(copyId.ToString(), restored.Result.Output, StringComparison.Ordinal);
+
+        var repository = await RepositoryOfAsync(scenario, restored.TenantId);
+        using (var plainSession = await repository.GetSessionAsync(PlantedSyncCopies.Caller))
+        {
+            await Assert.ThrowsAsync<EntityNotFoundException>(() =>
+                PlantedSyncCopies.WriteAsync(plainSession, repository, UpdateOf(copyId, "changed after restore")));
+        }
+
+        var unchangedCopy = await PlantedSyncCopies.FindRawAsync(scenario.Database(restored.DatabaseName),
+            ObjectId.Parse(copyId.ToString()));
+        Assert.NotNull(unchangedCopy);
+        Assert.Equal("copy", unchangedCopy["attributes"]["guardText"].AsString);
+        Assert.Equal((int)RtState.Archived, unchangedCopy["rtState"].ToInt32());
     }
 
     private static Task<ArchiveRestore.Restored<PlantedSyncCopies>> RestoreAsync(RestoreScenario scenario,

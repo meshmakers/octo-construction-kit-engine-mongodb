@@ -91,7 +91,8 @@ public class TenantContext : ITenantContext
         _cacheService = serviceProvider.GetRequiredService<ICkCacheService>();
         _modelLoaderService = serviceProvider.GetRequiredService<IModelLoaderService>();
         _bulkRtMutation = serviceProvider.GetRequiredService<IBulkRtMutation>();
-        _syncOriginGuardedBulkRtMutation = new SyncOriginGuardedBulkRtMutation(_bulkRtMutation);
+        _syncOriginGuardedBulkRtMutation = new SyncOriginGuardedBulkRtMutation(_bulkRtMutation,
+            loggerFactory.CreateLogger<SyncOriginGuardedBulkRtMutation>());
         var adminRepositoryAccess = serviceProvider.GetRequiredService<IAdminRepositoryAccess>();
         _adminRepositoryClient = adminRepositoryAccess.GetRepositoryClient(databaseName);
     }
