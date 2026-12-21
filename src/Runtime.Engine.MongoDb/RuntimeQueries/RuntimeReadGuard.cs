@@ -38,6 +38,13 @@ internal sealed class RuntimeReadGuard
     /// </summary>
     internal const int MaxUnknownCallerKeys = 10_000;
 
+    /// <summary>
+    ///     AB#11348: the most information lines (events 41008 and 41009 together) one process logs per
+    ///     <see cref="UnknownCallerInterval" />, however many pipelines it runs. Reads beyond it are still counted in the
+    ///     metric, and event 41010 says that the log is incomplete.
+    /// </summary>
+    internal const int MaxNodeReadInformationPerHour = 5_000;
+
     private const string Unknown = "unknown";
 
     private const string ReportedOnceHint = "Reported once per execution and node; the read was not changed. Give " +
@@ -49,10 +56,8 @@ internal sealed class RuntimeReadGuard
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerReported = new();
-    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerCapped = new();
-
-    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerWouldRefuse =
-        new();
+    private readonly ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> _unknownCallerNodeReads = new();
+    private readonly HourlyLogBudget _nodeReadInformation = new(MaxNodeReadInformationPerHour, UnknownCallerInterval);
     private readonly ConcurrentDictionary<string, byte> _reportedConfigurationErrors = new();
 
     /// <summary>
@@ -101,7 +106,8 @@ internal sealed class RuntimeReadGuard
     /// <summary>
     ///     AB#8917: the aggregation bounds of an engine-direct caller (a host with <c>AddRuntimeReadGuard</c>) when no
     ///     caller set <see cref="RuntimeAggregationBound" />: the entities bounded by
-    ///     <see cref="RuntimeReadGuardOptions.MaxResultTake" /> (unset: not bounded), the groups by
+    ///     <see cref="RuntimeReadGuardOptions.MaxResultTake" /> (unset:
+    ///     <see cref="RuntimeReadGuardOptions.DefaultMaxAggregationEntities" />, AB#11308), the groups by
     ///     <see cref="RuntimeReadGuardOptions.MaxGroups" />. Warn reports, Enforce refuses, Off returns null (unbounded).
     ///     An aggregation above a bound logs a warning (event 41006) and counts
     ///     <see cref="RuntimeReadGuardMetrics.AggregationAboveLimitMetricName" />. A section that cannot be bound uses the
@@ -127,17 +133,21 @@ internal sealed class RuntimeReadGuard
         }
 
         var mode = settings.Mode == RuntimeReadGuardMode.Enforce ? "enforce" : "warn";
-        return new RuntimeAggregationLimits(settings.MaxResultTake, maxGroups,
+        return new RuntimeAggregationLimits(
+            settings.MaxResultTake ?? RuntimeReadGuardOptions.DefaultMaxAggregationEntities, maxGroups,
             settings.Mode == RuntimeReadGuardMode.Enforce)
         {
             OnExceeded = exceeded =>
             {
                 _metrics.RecordAggregationAboveLimit(exceeded.Kind, mode);
+                var caller = RuntimeReadScope.Current;
                 _logger.LogWarning(RuntimeReadGuardEvents.AggregationAboveLimit,
                     "Runtime aggregation on CK type {CkTypeId} in tenant {TenantId} is above its {LimitKind} limit " +
-                    "{Limit} (found at least {Found}), mode {Mode}, refused {Refused} (AB#8917)",
+                    "{Limit} (found at least {Found}), mode {Mode}, refused {Refused}; node {NodeType} at {NodePath}, " +
+                    "pipeline {PipelineId}, execution {ExecutionId} (AB#8917)",
                     exceeded.CkTypeId, tenantId, exceeded.Kind, exceeded.Limit, exceeded.Found, mode,
-                    exceeded.Refused);
+                    exceeded.Refused, caller?.NodeType ?? Unknown, caller?.NodePath ?? Unknown,
+                    caller?.Execution?.PipelineId ?? Unknown, caller?.Execution?.ExecutionId ?? Unknown);
             }
         };
     }
@@ -153,7 +163,7 @@ internal sealed class RuntimeReadGuard
     ///     (one snapshot, so a configuration change cannot mix old and new settings within one decision). A
     ///     <see cref="RuntimeReadGuardOptions.DefaultTake" /> or <see cref="RuntimeReadGuardOptions.MaxResultTake" />
     ///     below 1 counts as unset and is logged once per distinct value (event 41002): a wrong value never becomes a
-    ///     take of 0 and never caps silently. A <see cref="RuntimeReadGuardOptions.DefaultTake" /> above the effective
+    ///     take of 0. A <see cref="RuntimeReadGuardOptions.DefaultTake" /> above the effective
     ///     maximum (<see cref="RuntimeReadGuardOptions.MaxResultTake" />, else in Enforce
     ///     <see cref="RuntimeReadGuardOptions.MaxTake" />) is logged once per distinct value and bounded by it. A section
     ///     that cannot be bound fails closed in Enforce (<see cref="ResolveUnboundSection" />). Never throws.
@@ -184,8 +194,8 @@ internal sealed class RuntimeReadGuard
             ReportConfigurationError("defaultTakeAboveMax:" + mode + ":" + d + ":" + m, () => _logger.LogWarning(
                 RuntimeReadGuardEvents.InvalidConfiguration,
                 "Runtime read guard DefaultTake {DefaultTake} (configuration {Section}:DefaultTake) is above the " +
-                "effective maximum {EffectiveMaximum} ({Bound}, mode {Mode}). Reads without take use {EffectiveMaximum}, " +
-                "the same bound as an explicit take.",
+                "effective maximum {EffectiveMaximum} ({Bound}, mode {Mode}). Reads without take are limited to " +
+                "{EffectiveMaximum}, the same bound as an explicit take.",
                 d, RuntimeReadGuardOptions.SectionName, m, bound, mode, m));
             defaultTake = m;
         }
@@ -202,7 +212,7 @@ internal sealed class RuntimeReadGuard
 
         ReportConfigurationError(name + ":" + v, () => _logger.LogWarning(RuntimeReadGuardEvents.InvalidConfiguration,
             "Runtime read guard {Setting} {InvalidValue} (configuration {Section}:{Setting}) is not valid: it must be " +
-            "a whole number of at least 1. It is treated as unset; reads are not capped by it.",
+            "a whole number of at least 1. It is treated as unset.",
             name, v, RuntimeReadGuardOptions.SectionName, name));
         return null;
     }
@@ -502,20 +512,20 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     True when a capped node read outside an execution (no <see cref="RuntimeReadScope" /> execution) may
-    ///     be reported (event 41003, metric <c>mode=capped</c>): once per tenant, CK type and
-    ///     <see cref="UnknownCallerInterval" />, as the guard's unknown-caller reads, in a table of its own.
+    ///     True when a node read outside an execution (no <see cref="RuntimeReadScope" /> execution) may be reported by
+    ///     <see cref="RuntimeReadCapPolicy" />: once per tenant, CK type with case, and
+    ///     <see cref="UnknownCallerInterval" />, in a table of its own.
     /// </summary>
-    internal bool ShouldReportCappedWithoutExecution(string tenantId, string ckTypeId) =>
-        TryMarkUnknownCaller(_unknownCallerCapped, tenantId, ckTypeId);
+    internal bool ShouldReportNodeReadWithoutExecution(string tenantId, string ckTypeAndCase) =>
+        TryMarkUnknownCaller(_unknownCallerNodeReads, tenantId, ckTypeAndCase);
 
     /// <summary>
-    ///     True when a node read outside an execution that Enforce would refuse may be reported (event 41005, metric
-    ///     <c>mode=would_refuse</c>): once per tenant, CK type and <see cref="UnknownCallerInterval" />, as a capped
-    ///     read, in a table of its own (a read can be capped and would be refused at the same time).
+    ///     Whether an information event of a node read (41008, 41009) may be logged: once per tenant, key (event,
+    ///     pipeline node and CK type) and <see cref="UnknownCallerInterval" />, at most
+    ///     <see cref="MaxNodeReadInformationPerHour" /> per interval and process.
     /// </summary>
-    internal bool ShouldReportWouldRefuseWithoutExecution(string tenantId, string ckTypeId) =>
-        TryMarkUnknownCaller(_unknownCallerWouldRefuse, tenantId, ckTypeId);
+    internal HourlyLogBudget.Verdict CheckNodeReadInformation(string tenantId, string key) =>
+        _nodeReadInformation.Check(tenantId, key, _timeProvider.GetUtcNow());
 
     private bool TryMarkUnknownCaller(ConcurrentDictionary<(string Tenant, string CkType), DateTimeOffset> table,
         string tenantId, string ckTypeId)
@@ -559,7 +569,7 @@ internal sealed class RuntimeReadGuard
     }
 
     /// <summary>
-    ///     Forgets the unknown-caller throttles of a tenant (unbounded, capped and would-be-refused reads), the guard's
+    ///     Forgets the hourly throttles of a tenant (unknown callers and the information events of node reads), the guard's
     ///     only tenant-keyed state, so nothing of the tenant outlives its lease on a pooled adapter or its deletion.
     ///     Called by <c>ISystemContext.InvalidateTenantResolveImportGuards</c>. The next read of the tenant
     ///     without execution is reported again. The counter series of <see cref="RuntimeReadGuardMetrics" /> are kept: they carry the tenant
@@ -572,7 +582,8 @@ internal sealed class RuntimeReadGuard
             return;
         }
 
-        foreach (var table in new[] { _unknownCallerReported, _unknownCallerCapped, _unknownCallerWouldRefuse })
+        _nodeReadInformation.ForgetTenant(tenantId);
+        foreach (var table in new[] { _unknownCallerReported, _unknownCallerNodeReads })
         {
             foreach (var key in table.Keys)
             {
