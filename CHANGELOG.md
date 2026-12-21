@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- AB#11347 Fix (breaking in Enforce): the limits of node reads no longer cut a result. In `Enforce` a read without `take`
+  is complete up to `RuntimeReadGuard:DefaultTake` and the host must fail it above
+  (`RuntimeReadCapOutcome.Limited`, `RuntimeReadCapDecision.IsLimitExceeded`); `RuntimeReadCapOutcome.Capped` is no longer
+  produced. `DecidePerOrigin` decides association targets. Event 41003 (`LimitExceeded`, before `CappedRead`) now means
+  that a node failed, never that a read was complete. The constant `RuntimeReadCapPolicy.CappedModeLabel` and the metric
+  label `mode=capped` are gone, and so are `RuntimeReadCapEvents.CappedRead` and the `init` accessor of
+  `RuntimeReadCapDecision.WouldRefuseInEnforce`: hosts built against an earlier version must be rebuilt. Every host must
+  handle `Limited` with `IsLimitExceeded` before a cluster runs `Enforce`; a host that does not runs a read without `take`
+  unbounded.
+- AB#11348 Fix: in `Warn` `DefaultTake` and `MaxResultTake` are the planned limits and change no result. The host reports
+  each read when the hits are known (`RuntimeReadCapPolicy.Report`); the cases `ok`, `paged`, `would_fail` (event 41007),
+  `would_refuse` (41005), `not_configured` (41008), `failed` and `refused` are the label `case` of the new counter
+  `octo.engine.runtime_read.node_reads`. Event 41009 proves that a read at a node path ran within its
+  limit (at most once per hour, process and lease; never count the lines); 41008 and 41009 together are at most 5000 lines per process and hour, 41010 says when that is reached.
+  Set the limits on a cluster in `Warn` only when all its adapters have this version and the `Sdk.MeshAdapter` with
+  AB#11347: older ones cut.
+- AB#11308 New: an aggregation through the engine loads at most 10000 entities while `MaxResultTake` is unset (`Enforce`
+  refuses, `Warn` only reports). Event 41006 names node and pipeline.
 - AB#11227 Fix (breaking in Enforce): the two read paths outside the query filter honour the caller's read rule (data
   policies and the default reader rule of AB#10501), a precondition for switching any cluster to Enforce.
   - Subscriptions: new `ITenantRepository` overloads `WatchRtEntitiesAsync(IOctoSession, …)` and
@@ -129,6 +147,20 @@
   association navigation"). Count-only, a page past the end, totals and the direct navigations are unchanged; no
   further read. `$sortArray` needs MongoDB 5.2 or later (FCV 5.2+), which the query already required. No CK model
   change.
+
+- AB#9381 Fix: a tenant restore no longer takes over another tenant's identities or platform-owned values
+  (`docs/tenant-restore-takeover.md`). `RestoredTenantSanitizer` strips the restored, unattached database of shadow
+  users and clients (`xt_`, or a name stored as anything but a plain string, such as `{ "_v": "xt_…" }`), client
+  mirror copies and foreign mirror rows, OAuth tokens, grants and sessions, data
+  protection keys, verified external identifiers, secret defaults, `System.Ai` credentials and every
+  sync origin not kept from the own archive. An archive whose ownership marker does not name the restoring tenant of
+  this installation is foreign: its `System.Identity` data is dropped unless the new optional `keepIdentity` is set
+  (`ITenantBackupService`/`ISystemContext.RestoreTenantAsync`; clones use it, so a clone and any archive dumped from it
+  carry no sync origins, `AiTokenLease`, `AiCredentialBinding` or `AiCredentialTicket` entities, client mirror rows,
+  data protection keys or verified external identifiers). New `CommandResult.IdentityHandling`. Known limitations, fixed in the follow-up change: `System.Ai`
+  credentials are removed by the types `AiTokenLease`, `AiCredentialBinding` and `AiCredentialTicket` themselves, not
+  by a type a tenant model derives from them; the sealed caller and caller access token of a pipeline execution, the
+  MCP server address of an AI configuration (`McpServerUrl`) and the AutoIncrement counters are taken over as-is. Also the restore side of AB#10773. No CK model change.
 
 - AB#10448 Fix: an indirect association navigation (`GetIndirectRtAssociationTargetsAsync`, GraphQL
   `includeIndirect: true`) returned no target and a total of 0 for every target type of a CK model at major version 2

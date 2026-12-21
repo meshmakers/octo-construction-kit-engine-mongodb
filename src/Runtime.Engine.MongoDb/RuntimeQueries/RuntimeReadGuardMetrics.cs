@@ -22,12 +22,17 @@ namespace Meshmakers.Octo.Runtime.Engine.MongoDb.RuntimeQueries;
 ///             <c>tenant</c>, <c>ck_type</c>, <c>node_type</c> and <c>read_kind</c>.
 ///         </item>
 ///         <item>
+///             <c>octo.engine.runtime_read.node_reads</c>: see <see cref="NodeReadsMetricName" />. Observable like the
+///             unbounded counter.
+///         </item>
+///         <item>
 ///             <c>octo.engine.runtime_read.unknown_caller_dropped</c>: reads without execution that were not
 ///             reported because the unknown-caller table was full of active keys. No labels.
 ///         </item>
 ///     </list>
 ///     The labelled instruments are bounded by the tenants, CK types, node types and read kinds of an installation and
-///     each capped at <see cref="MaxSeries" /> series, the overflow series included.
+///     each capped at <see cref="MaxSeries" /> series, the overflow series included (the two counters have one
+///     overflow series per mode or case).
 /// </summary>
 /// <remarks>
 ///     <para>
@@ -52,6 +57,14 @@ internal sealed class RuntimeReadGuardMetrics
 {
     /// <summary>Counter name. Contract with Dash0 queries; must not change.</summary>
     public const string UnboundedMetricName = "octo.engine.runtime_read.unbounded";
+
+    /// <summary>
+    ///     AB#11348: counter name of the judged node reads (<see cref="RuntimeReadCapPolicy" />), once per execution, node
+    ///     and case. Labels <c>tenant</c>, <c>ck_type</c>, <c>node_type</c> and <c>case</c>
+    ///     (<see cref="RuntimeReadCases" />); the pipeline is only in the log event, so the number of series stays small.
+    ///     Contract with Dash0 queries; must not change.
+    /// </summary>
+    public const string NodeReadsMetricName = "octo.engine.runtime_read.node_reads";
 
     /// <summary>Histogram name of the effective size of a large bounded batch.</summary>
     public const string EffectiveTakeMetricName = "octo.engine.runtime_read.effective_take";
@@ -88,6 +101,9 @@ internal sealed class RuntimeReadGuardMetrics
     /// <inheritdoc cref="TenantLabel" />
     public const string ReadKindLabel = "read_kind";
 
+    /// <summary>Label of <see cref="NodeReadsMetricName" />: one of <see cref="RuntimeReadCases" />.</summary>
+    public const string CaseLabel = "case";
+
     /// <summary>Label value of <see cref="NodeTypeLabel" /> for a read outside a pipeline node.</summary>
     public const string UnknownNodeType = "unknown";
 
@@ -95,12 +111,14 @@ internal sealed class RuntimeReadGuardMetrics
     public const string OtherLabelValue = "other";
 
     /// <summary>
-    ///     The largest number of series per labelled instrument, the overflow series included; further label
+    ///     The largest number of series per labelled instrument, the overflow series included (the two
+    ///     counters have one overflow series per mode or case); further label
     ///     combinations are recorded under <see cref="OtherLabelValue" />.
     /// </summary>
     public const int MaxSeries = 2000;
 
     private readonly SeriesTable<SeriesKey, Series> _unbounded = new();
+    private readonly SeriesTable<SeriesKey, Series> _nodeReads = new();
     private readonly SeriesTable<BatchKey, byte> _batches = new();
     private readonly Histogram<long> _effectiveTake;
     private long _droppedUnknownCallerReports;
@@ -111,10 +129,16 @@ internal sealed class RuntimeReadGuardMetrics
         var meter = meterFactory.Create(new MeterOptions(MongoCommandObservability.MeterName) { Version = "1.0.0" });
         meter.CreateObservableCounter(
             UnboundedMetricName,
-            ObserveUnbounded,
+            () => Observe(_unbounded, ModeLabel),
             unit: "{read}",
             description: "Runtime-entity reads through the engine (pipeline nodes) without take or with take above " +
                          "RuntimeReadGuard:MaxTake, once per execution and node.");
+        meter.CreateObservableCounter(
+            NodeReadsMetricName,
+            () => Observe(_nodeReads, CaseLabel),
+            unit: "{read}",
+            description: "Runtime-entity reads of pipeline nodes by case (ok, paged, would_fail, would_refuse, " +
+                         "not_configured, failed, refused), once per execution, node and case.");
         _effectiveTake = meter.CreateHistogram<long>(
             EffectiveTakeMetricName,
             unit: "{entity}",
@@ -145,10 +169,18 @@ internal sealed class RuntimeReadGuardMetrics
     public long DroppedUnknownCallerReports => Interlocked.Read(ref _droppedUnknownCallerReports);
 
     /// <summary>Counts one unbounded read.</summary>
-    public void RecordUnbounded(string tenantId, string ckTypeId, string? nodeType, string mode)
+    public void RecordUnbounded(string tenantId, string ckTypeId, string? nodeType, string mode) =>
+        Increment(_unbounded, tenantId, ckTypeId, nodeType, mode);
+
+    /// <summary>Counts one judged node read (<see cref="NodeReadsMetricName" />).</summary>
+    public void RecordNodeRead(string tenantId, string ckTypeId, string? nodeType, string readCase) =>
+        Increment(_nodeReads, tenantId, ckTypeId, nodeType, readCase);
+
+    private static void Increment(SeriesTable<SeriesKey, Series> table, string tenantId, string ckTypeId,
+        string? nodeType, string kind)
     {
-        var key = new SeriesKey(tenantId, ckTypeId, NodeTypeOrUnknown(nodeType), mode);
-        var series = _unbounded.GetOrAdd(key, new SeriesKey(OtherLabelValue, OtherLabelValue, OtherLabelValue, mode),
+        var key = new SeriesKey(tenantId, ckTypeId, NodeTypeOrUnknown(nodeType), kind);
+        var series = table.GetOrAdd(key, new SeriesKey(OtherLabelValue, OtherLabelValue, OtherLabelValue, kind),
             static () => new Series());
         Interlocked.Increment(ref series.Count);
     }
@@ -183,20 +215,21 @@ internal sealed class RuntimeReadGuardMetrics
     private static string NodeTypeOrUnknown(string? nodeType) =>
         string.IsNullOrEmpty(nodeType) ? UnknownNodeType : nodeType;
 
-    private IEnumerable<Measurement<long>> ObserveUnbounded()
+    private IEnumerable<Measurement<long>> Observe(SeriesTable<SeriesKey, Series> table,
+        string kindLabel)
     {
-        foreach (var (key, series) in _unbounded.Entries)
+        foreach (var (key, series) in table.Entries)
         {
             var value = Interlocked.Exchange(ref series.Published, 1) == 0 ? 0 : Interlocked.Read(ref series.Count);
             yield return new Measurement<long>(value,
                 new KeyValuePair<string, object?>(TenantLabel, key.Tenant),
                 new KeyValuePair<string, object?>(CkTypeLabel, key.CkType),
                 new KeyValuePair<string, object?>(NodeTypeLabel, key.NodeType),
-                new KeyValuePair<string, object?>(ModeLabel, key.Mode));
+                new KeyValuePair<string, object?>(kindLabel, key.Kind));
         }
     }
 
-    private readonly record struct SeriesKey(string Tenant, string CkType, string NodeType, string Mode);
+    private readonly record struct SeriesKey(string Tenant, string CkType, string NodeType, string Kind);
 
     private readonly record struct BatchKey(string Tenant, string CkType, string NodeType, string ReadKind);
 

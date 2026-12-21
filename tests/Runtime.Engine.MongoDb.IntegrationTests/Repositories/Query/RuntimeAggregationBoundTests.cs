@@ -248,6 +248,127 @@ public class RuntimeAggregationBoundTests(ImportTestCkModelFixture fixture)
         Assert.Null(RuntimeAggregationBound.Current);
     }
 
+    /// <summary>
+    ///     AB#11308, abuse case (Tyr, #345, (a)): a host with a read guard and no <c>MaxResultTake</c> bounds every
+    ///     aggregation by the default of 10000 entities. Exactly 10000 runs unchanged in both modes; 10001 is refused in
+    ///     Enforce and runs unchanged but reported (event 41006) in Warn, for a scalar and a grouping aggregation.
+    /// </summary>
+    [Fact]
+    public async Task DefaultBound_ScalarAndGrouping_InsideAndAboveTenThousand_BothModes()
+    {
+        const int bound = RuntimeReadGuardOptions.DefaultMaxAggregationEntities;
+        var (repository, continentRtId) = await SeedManyAsync(bound);
+        var shapes = new (string Name, Func<RtEntityQueryOptions> Options)[]
+        {
+            ("scalar", ScalarCount), ("grouping", GroupByIsoCode)
+        };
+
+        foreach (var mode in new[] { RuntimeReadGuardMode.Warn, RuntimeReadGuardMode.Enforce })
+        {
+            using var probe = new ReadGuardProbe(new RuntimeReadGuardOptions { Mode = mode.ToString() }, repository);
+            foreach (var (name, options) in shapes)
+            {
+                var (limits, result) = await RunGuardedAsync(repository, options());
+                Assert.Equal(bound, limits!.MaxEntities);
+                Assert.Equal(mode == RuntimeReadGuardMode.Enforce, limits.Enforce);
+                Assert.Equal(bound, Counted(name, result));
+            }
+
+            Assert.Empty(probe.WarningsOf(RuntimeReadGuardEvents.AggregationAboveLimit));
+        }
+
+        await InsertCountriesAsync(repository, continentRtId, bound, 1);
+
+        foreach (var mode in new[] { RuntimeReadGuardMode.Warn, RuntimeReadGuardMode.Enforce })
+        {
+            using var probe = new ReadGuardProbe(new RuntimeReadGuardOptions { Mode = mode.ToString() }, repository);
+            foreach (var (name, options) in shapes)
+            {
+                if (mode == RuntimeReadGuardMode.Enforce)
+                {
+                    var refused = await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
+                        RunGuardedAsync(repository, options()));
+                    Assert.Equal(RuntimeAggregationLimitKind.Entities, refused.Kind);
+                    Assert.Equal(bound, refused.Limit);
+                }
+                else
+                {
+                    var (_, result) = await RunGuardedAsync(repository, options());
+                    Assert.Equal(bound + 1, Counted(name, result));
+                }
+            }
+
+            var warnings = probe.WarningsOf(RuntimeReadGuardEvents.AggregationAboveLimit);
+            Assert.Equal(shapes.Length, warnings.Count);
+            Assert.All(warnings, w =>
+            {
+                Assert.Equal(bound, Convert.ToInt32(w["Limit"], CultureInfo.InvariantCulture));
+                Assert.Equal(mode == RuntimeReadGuardMode.Enforce, w["Refused"]);
+            });
+        }
+    }
+
+    private static RtEntityQueryOptions ScalarCount()
+    {
+        var options = RtEntityQueryOptions.Create();
+        options.AggregateResult().CountAttributePaths("Name");
+        return options;
+    }
+
+    private static long Counted(string shape, IResultSet<RtEntity> result) => shape == "scalar"
+        ? Convert.ToInt64(result.AggregationResult!.Count, CultureInfo.InvariantCulture)
+        : result.FieldAggregationResult!.Sum(g => Convert.ToInt64(g.Count, CultureInfo.InvariantCulture));
+
+    private static async Task<(RuntimeAggregationLimits? Limits, IResultSet<RtEntity> Result)> RunGuardedAsync(
+        TenantRepository repository, RtEntityQueryOptions options)
+    {
+        using var session = await repository.GetSessionAsync();
+        var query = await repository.CreateRtEntitiesByTypeQueryAsync<RtEntity>(session, TestCkIds.RtCkCountryTypeId,
+            options);
+        return (query.AggregationLimits, await query.ExecuteQuery(session));
+    }
+
+    private async Task<(TenantRepository Repository, OctoObjectId ContinentRtId)> SeedManyAsync(int count)
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = (TenantRepository)fixture.GetSystemContext().GetTenantRepository();
+        var continent = await repository.CreateTransientRtEntityAsync<RtContinent>();
+        continent.RtId = OctoObjectId.GenerateNewId();
+        continent.Name = "Default bound continent";
+        await ApplyAsync(repository, continent, null);
+        await InsertCountriesAsync(repository, continent.RtId, 0, count);
+        return (repository, continent.RtId);
+    }
+
+    // A country needs its continent (ParentChild, multiplicity One).
+    private static async Task InsertCountriesAsync(TenantRepository repository, OctoObjectId continentRtId, int first,
+        int count)
+    {
+        const int batch = 1000;
+        for (var start = first; start < first + count; start += batch)
+        {
+            var updates = new List<IEntityUpdateInfo<RtEntity>>();
+            var edges = new List<AssociationUpdateInfo>();
+            for (var i = start; i < Math.Min(start + batch, first + count); i++)
+            {
+                var country = await repository.CreateTransientRtEntityAsync<RtCountry>();
+                country.RtId = OctoObjectId.GenerateNewId();
+                country.Name = $"Country-{i:D5}";
+                country.ISOCode = "C" + (i % GroupCount).ToString(CultureInfo.InvariantCulture);
+                updates.Add(EntityUpdateInfo<RtEntity>.CreateInsert(country));
+                edges.Add(AssociationUpdateInfo.CreateInsert(new RtEntityId(TestCkIds.RtCkCountryTypeId, country.RtId),
+                    new RtEntityId(TestCkIds.RtCkContinentTypeId, continentRtId), SystemCkIds.RtCkParentChildRoleId));
+            }
+
+            using var session = await repository.GetSessionAsync();
+            session.StartTransaction();
+            var operationResult = new OperationResult();
+            await repository.ApplyChangesAsync(session, updates, edges, operationResult);
+            await session.CommitTransactionAsync();
+            Assert.False(operationResult.HasErrors);
+        }
+    }
+
     private static RtEntityQueryOptions GroupByIsoCode()
     {
         var options = RtEntityQueryOptions.Create();

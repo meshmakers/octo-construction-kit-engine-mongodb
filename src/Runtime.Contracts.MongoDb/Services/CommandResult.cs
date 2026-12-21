@@ -18,6 +18,9 @@ public class CommandResult
     /// </summary>
     public bool TenantCreatedNotificationFailed { get; set; }
 
+    /// <summary>What a tenant restore did with the archive's identity data; <c>null</c> for every other command.</summary>
+    public RestoredIdentityHandling? IdentityHandling { get; set; }
+
     public static CommandResult Failure(string error)
     {
         return new CommandResult

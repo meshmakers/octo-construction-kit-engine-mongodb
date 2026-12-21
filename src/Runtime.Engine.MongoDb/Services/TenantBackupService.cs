@@ -6,6 +6,7 @@ using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Services;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.TenantOwnership;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.TenantOwnership;
+using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSanitizing;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.Services.RestoreSystemModelCheck;
 
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,7 @@ internal class TenantBackupService(
     TenantDatabaseRegistrationLookup registrationLookup,
     SystemDatabaseMarkerStore systemDatabaseMarkerStore,
     RestoreSystemModelGuard systemModelGuard,
+    RestoredTenantSanitizer restoredTenantSanitizer,
     ITenantLifecycleStore? tenantLifecycleStore = null,
     IOptions<OctoSystemConfiguration>? systemConfiguration = null) : ITenantBackupService
 {
@@ -134,7 +136,8 @@ internal class TenantBackupService(
             }
 
             var restoreResult = await RestoreTenantAsync(tempTenantId, tempDatabaseName, tempArchive,
-                sourceDatabaseName, dropExistingTenant: false, attachTenant: true, timeout, cancellationToken);
+                sourceDatabaseName, dropExistingTenant: false, attachTenant: true, timeout, cancellationToken,
+                keepIdentity: true);
             if (!restoreResult.Success)
             {
                 return CommandResult.Failure(
@@ -148,6 +151,7 @@ internal class TenantBackupService(
             {
                 Success = true, ExitCode = 0,
                 TenantCreatedNotificationFailed = restoreResult.TenantCreatedNotificationFailed,
+                IdentityHandling = restoreResult.IdentityHandling,
                 Output = restoreResult.TenantCreatedNotificationFailed ? restoreResult.Output : string.Empty
             };
         }
@@ -179,7 +183,7 @@ internal class TenantBackupService(
     public async Task<CommandResult> RestoreTenantAsync(string tenantId, string databaseName,
         string archiveFilePath, string? sourceDatabaseName = null, bool dropExistingTenant = true,
         bool attachTenant = true, TimeSpan? timeout = null, CancellationToken? cancellationToken = null,
-        bool overrideForeignOwnership = false)
+        bool overrideForeignOwnership = false, bool keepIdentity = false)
     {
         try
         {
@@ -363,7 +367,7 @@ internal class TenantBackupService(
             {
                 var result = await RestoreClaimedTargetAsync(tenantId, databaseName, archiveFilePath,
                     effectiveSourceDatabaseName, detectedDatabases, dropExistingTenant, attachTenant,
-                    overrideForeignOwnership, claim, timeout, cancellationToken);
+                    overrideForeignOwnership, keepIdentity, claim, timeout, cancellationToken);
                 restored = result.Success;
                 return result;
             }
@@ -392,8 +396,8 @@ internal class TenantBackupService(
     /// </summary>
     private async Task<CommandResult> RestoreClaimedTargetAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
-        bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
-        TimeSpan? timeout, CancellationToken? cancellationToken)
+        bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, bool keepIdentity,
+        RestoreClaim claim, TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         var deleteNotificationWarning = new StrongBox<string?>();
         var droppedFromParent = new StrongBox<string?>();
@@ -402,7 +406,7 @@ internal class TenantBackupService(
         {
             result = await RestoreClaimedTargetCoreAsync(tenantId, databaseName, archivePath,
                 effectiveSourceDatabaseName, detectedDatabases, dropExistingTenant, attachTenant,
-                overrideForeignOwnership, claim, deleteNotificationWarning, droppedFromParent, timeout,
+                overrideForeignOwnership, keepIdentity, claim, deleteNotificationWarning, droppedFromParent, timeout,
                 cancellationToken);
         }
         catch (Exception ex) when (deleteNotificationWarning.Value != null || droppedFromParent.Value != null)
@@ -418,9 +422,9 @@ internal class TenantBackupService(
 
     private async Task<CommandResult> RestoreClaimedTargetCoreAsync(string tenantId, string databaseName,
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
-        bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
-        StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent, TimeSpan? timeout,
-        CancellationToken? cancellationToken)
+        bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, bool keepIdentity,
+        RestoreClaim claim, StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent,
+        TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         var existingTenantContext = await systemContext.TryFindTenantContextAsync(tenantId);
 
@@ -449,6 +453,10 @@ internal class TenantBackupService(
                 tenantId);
         }
 
+        var identityPlan = await PlanIdentityAsync(tenantId, databaseName, archivePath, effectiveSourceDatabaseName,
+            keepIdentity, existingTenantContext, dropExistingTenant, timeout,
+            cancellationToken ?? CancellationToken.None);
+
         StagedRestore? staged = null;
         try
         {
@@ -474,7 +482,8 @@ internal class TenantBackupService(
                 }
 
                 staged = await StageAndCheckAsync(engineSystemContext, tenantId, databaseName, archivePath,
-                    effectiveSourceDatabaseName, detectedDatabases, timeout, cancellationToken ?? CancellationToken.None);
+                    effectiveSourceDatabaseName, detectedDatabases, identityPlan, timeout,
+                    cancellationToken ?? CancellationToken.None);
                 if (staged.Failure != null)
                 {
                     return CommandResult.Failure(staged.Failure);
@@ -495,8 +504,8 @@ internal class TenantBackupService(
 
             return await RestoreIntoTargetAsync(tenantId, databaseName, archivePath, effectiveSourceDatabaseName,
                 detectedDatabases, dropExistingTenant, attachTenant, overrideForeignOwnership, claim,
-                deleteNotificationWarning, droppedFromParent, existingTenantContext, staged, parentToKeep, timeout,
-                cancellationToken);
+                deleteNotificationWarning, droppedFromParent, existingTenantContext, staged, parentToKeep,
+                identityPlan, timeout, cancellationToken);
         }
         finally
         {
@@ -512,8 +521,8 @@ internal class TenantBackupService(
         string archivePath, string? effectiveSourceDatabaseName, IReadOnlyList<string> detectedDatabases,
         bool dropExistingTenant, bool attachTenant, bool overrideForeignOwnership, RestoreClaim claim,
         StrongBox<string?> deleteNotificationWarning, StrongBox<string?> droppedFromParent,
-        ITenantContext? existingTenantContext, StagedRestore? staged, string? parentToKeep, TimeSpan? timeout,
-        CancellationToken? cancellationToken)
+        ITenantContext? existingTenantContext, StagedRestore? staged, string? parentToKeep,
+        RestoreIdentityPlan identityPlan, TimeSpan? timeout, CancellationToken? cancellationToken)
     {
         // Check if tenant exists and optionally drop it
         if (existingTenantContext != null)
@@ -631,6 +640,23 @@ internal class TenantBackupService(
         // older mongorestore without namespace exclusion may still have written.
         await systemDatabaseMarkerStore.RemoveAsync(databaseName, cancellationToken ?? CancellationToken.None);
 
+        var sanitizeReport = staged?.SanitizeReport ?? RestoreSanitizeReport.Nothing;
+        if (staged == null)
+        {
+            var (sanitizeFailure, targetSanitizeReport) = await SanitizeRestoredTargetAsync(tenantId, databaseName,
+                identityPlan, claim, cancellationToken ?? CancellationToken.None);
+            if (sanitizeFailure != null)
+            {
+                return CommandResult.Failure(sanitizeFailure);
+            }
+
+            sanitizeReport = targetSanitizeReport;
+        }
+
+        result.IdentityHandling = identityPlan.Handling;
+        AppendWarning(result, identityPlan.Summary);
+        AppendWarning(result, sanitizeReport.Describe());
+
         // The service-managed models of the dump (System, System.*) must be genuine published ones before the tenant can
         // become reachable: manipulated, unknown or too new models refuse the restore, genuine older ones are raised to
         // the platform's version here, while the database is still unattached. Also for a restore without attach, so a
@@ -731,6 +757,129 @@ internal class TenantBackupService(
         return result;
     }
 
+    /// <summary>Fails closed: a database that cannot be stripped is never attached.</summary>
+    private async Task<(string? Failure, RestoreSanitizeReport Report)> SanitizeRestoredTargetAsync(
+        string tenantId, string databaseName, RestoreIdentityPlan identityPlan, RestoreClaim claim,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var report = await restoredTenantSanitizer.SanitizeAsync(databaseName, tenantId.NormalizeString(),
+                identityPlan.Handling, targetIdentityDatabaseName: null, identityPlan.MirrorChildTenantIds,
+                cancellationToken);
+            return (null, report);
+        }
+        catch (Exception exception)
+        {
+            claim.DropRestoredDatabase();
+            if (exception is OperationCanceledException)
+            {
+                throw;
+            }
+
+            logger.LogError(exception,
+                "Restore of tenant '{TenantId}' refused: the restored database '{DatabaseName}' could not be stripped",
+                tenantId, databaseName);
+            return ($"The restored database '{databaseName}' could not be stripped of the values a restore never " +
+                    $"takes over ({exception.Message}). The tenant '{tenantId}' was not attached; the database is " +
+                    "dropped again when this restore created it.", RestoreSanitizeReport.Nothing);
+        }
+    }
+
+    private sealed record RestoreIdentityPlan(RestoredIdentityHandling Handling, string? TargetIdentityDatabaseName,
+        string Summary, IReadOnlySet<string> MirrorChildTenantIds);
+
+    private async Task<RestoreIdentityPlan> PlanIdentityAsync(string tenantId, string databaseName, string archivePath,
+        string? effectiveSourceDatabaseName, bool keepIdentity, ITenantContext? existingTenantContext,
+        bool dropExistingTenant, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        var archiveSource = await ReadArchiveSourceAsync(tenantId, databaseName, archivePath,
+            effectiveSourceDatabaseName, timeout, cancellationToken);
+        var handling = RestoreIdentityDecision.Decide(archiveSource, tenantId.NormalizeString(),
+            systemContext.DatabaseName, keepIdentity);
+        var keepsTargetIdentity = handling == RestoredIdentityHandling.DroppedForeignArchive &&
+                                  existingTenantContext != null && dropExistingTenant &&
+                                  systemContext is TenantContext;
+        var summary = RestoreIdentityDecision.Describe(handling, archiveSource, keepsTargetIdentity);
+        if (handling == RestoredIdentityHandling.TakenOverByKeepIdentity)
+        {
+            logger.LogWarning("Restore of tenant '{TenantId}' takes over foreign identity data (keepIdentity): {Summary}",
+                tenantId, summary);
+        }
+        else
+        {
+            logger.LogInformation("Restore of tenant '{TenantId}': {Summary}", tenantId, summary);
+        }
+
+        return new RestoreIdentityPlan(handling, keepsTargetIdentity ? existingTenantContext!.DatabaseName : null,
+            summary, await ReadRegisteredDescendantsAsync(tenantId));
+    }
+
+    private async Task<IReadOnlySet<string>> ReadRegisteredDescendantsAsync(string tenantId)
+    {
+        try
+        {
+            using var session = await systemContext.GetAdminSessionAsync();
+            var registry = await systemContext.GetAllTenantsAsync(session);
+            return RegisteredDescendants.Of(registry.Items, tenantId, systemContext.TenantId);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception,
+                "Restore of tenant '{TenantId}': the tenant registry could not be read, every client mirror row of the " +
+                "archive is removed", tenantId);
+            return new HashSet<string>();
+        }
+    }
+
+    /// <summary>A marker that cannot be read makes the archive foreign; it never aborts the restore.</summary>
+    private async Task<ArchiveSourceTenant?> ReadArchiveSourceAsync(string tenantId, string databaseName,
+        string archivePath, string? effectiveSourceDatabaseName, TimeSpan? timeout,
+        CancellationToken cancellationToken)
+    {
+        if (systemContext is not TenantContext engineSystemContext)
+        {
+            return null;
+        }
+
+        var scratchDatabaseName = NewRestoreDatabaseName("restoresource_");
+        var sourceDatabaseName = string.IsNullOrEmpty(effectiveSourceDatabaseName)
+            ? databaseName
+            : effectiveSourceDatabaseName;
+        try
+        {
+            var restore = await repositoryOpsService.ExecuteMongoRestoreAsync(new MongoRestoreOptions
+            {
+                Database = scratchDatabaseName,
+                Archive = archivePath,
+                Gzip = true,
+                Drop = true,
+                NsFrom = $"{sourceDatabaseName}.{TenantOwnershipStore.CollectionName}",
+                NsTo = $"{scratchDatabaseName}.{TenantOwnershipStore.CollectionName}"
+            }, timeout, cancellationToken);
+            if (!restore.Success)
+            {
+                logger.LogWarning(
+                    "Restore of tenant '{TenantId}': the source tenant of the archive could not be read ({Error}); " +
+                    "the archive counts as foreign", tenantId, restore.Error);
+                return null;
+            }
+
+            return await restoredTenantSanitizer.ReadArchiveSourceAsync(scratchDatabaseName, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception,
+                "Restore of tenant '{TenantId}': reading the source tenant of the archive failed; the archive counts " +
+                "as foreign", tenantId);
+            return null;
+        }
+        finally
+        {
+            await engineSystemContext.DropRestoreCheckDatabaseAsync(scratchDatabaseName);
+        }
+    }
+
     /// <summary>
     ///     Restores only the CK collections of the archive into a scratch database
     ///     (<c>&lt;prefix&gt;restorecheck_&lt;id&gt;</c>), checks their service-managed models without raising anything and
@@ -803,7 +952,8 @@ internal class TenantBackupService(
     /// </summary>
     private async Task<StagedRestore> StageAndCheckAsync(TenantContext engineSystemContext, string tenantId,
         string databaseName, string archivePath, string? effectiveSourceDatabaseName,
-        IReadOnlyList<string> detectedDatabases, TimeSpan? timeout, CancellationToken cancellationToken)
+        IReadOnlyList<string> detectedDatabases, RestoreIdentityPlan identityPlan, TimeSpan? timeout,
+        CancellationToken cancellationToken)
     {
         var stagingDatabaseName = NewRestoreDatabaseName("restorestage_");
         var sourceDatabaseName = string.IsNullOrEmpty(effectiveSourceDatabaseName)
@@ -845,6 +995,10 @@ internal class TenantBackupService(
                     $"namespaces in the archive matched.{archiveInfo}"));
             }
 
+            var sanitizeReport = await restoredTenantSanitizer.SanitizeAsync(stagingDatabaseName,
+                tenantId.NormalizeString(), identityPlan.Handling, identityPlan.TargetIdentityDatabaseName,
+                identityPlan.MirrorChildTenantIds, cancellationToken);
+
             // The CK cache is keyed by tenant id: the live tenant's cache must not serve the raise's migrations, and the
             // staging models the raise loads must not serve the live tenant longer than the raise.
             engineSystemContext.UnloadCkCacheForRestore(tenantId);
@@ -870,7 +1024,7 @@ internal class TenantBackupService(
             }
 
             staged = true;
-            return new StagedRestore(null, stagedArchive, stagingDatabaseName);
+            return new StagedRestore(null, stagedArchive, stagingDatabaseName) { SanitizeReport = sanitizeReport };
         }
         finally
         {
@@ -897,6 +1051,8 @@ internal class TenantBackupService(
     /// </summary>
     private sealed record StagedRestore(string? Failure, string? ArchivePath, string? StagingDatabaseName)
     {
+        public RestoreSanitizeReport SanitizeReport { get; init; } = RestoreSanitizeReport.Nothing;
+
         public static StagedRestore Failed(string message) => new(message, null, null);
 
         public void DeleteArchive(ILogger log) => DeleteFile(ArchivePath, log);

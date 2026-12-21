@@ -229,13 +229,14 @@ public sealed class RuntimeReadGuardTests : IDisposable
     [Theory]
     [InlineData("Off", null, 1000, false, false)]
     [InlineData("Warn", null, 1000, false, true)]
+    [InlineData("Enforce", null, 1000, true, true)]
     [InlineData("Enforce", 50, 1000, true, true)]
     [InlineData("Enforce", 50, 0, true, true)]
     [InlineData("Enforce", 50, 7, true, true)]
     public void AggregationLimits_FollowTheModeMaxResultTakeAndMaxGroups(string mode, int? maxResultTake,
         int maxGroups, bool enforce, bool bounded)
     {
-        // AB#8917: entities bounded by MaxResultTake (no new key), groups by MaxGroups (below 1: default 1000).
+        // AB#8917: entities bounded by MaxResultTake (AB#11308: unset 10000, in every mode but Off), groups by MaxGroups (below 1: default 1000).
         _options.Mode = mode;
         _options.MaxResultTake = maxResultTake;
         _options.MaxGroups = maxGroups;
@@ -249,7 +250,7 @@ public sealed class RuntimeReadGuardTests : IDisposable
         }
 
         Assert.NotNull(limits);
-        Assert.Equal(maxResultTake, limits.MaxEntities);
+        Assert.Equal(maxResultTake ?? 10_000, limits.MaxEntities);
         Assert.Equal(maxGroups > 0 ? maxGroups : RuntimeReadGuardOptions.DefaultMaxGroups, limits.MaxGroups);
         Assert.Equal(enforce, limits.Enforce);
     }
@@ -260,13 +261,19 @@ public sealed class RuntimeReadGuardTests : IDisposable
         _options.Mode = "Warn";
         var limits = _guard.ResolveAggregationLimits(Tenant)!;
 
-        limits.OnExceeded!(new RuntimeAggregationLimitExceeded(CkType, RuntimeAggregationLimitKind.Groups, 1000, 1001,
-            false));
+        using (RuntimeReadScope.BeginExecution(new RuntimeReadExecution(Tenant, "pipeline-1", null, null, "exec-1")))
+        using (RuntimeReadScope.BeginNode("GetQueryById@1", "Pipeline/GetQueryById@1", "0:GetQueryById@1"))
+        {
+            limits.OnExceeded!(new RuntimeAggregationLimitExceeded(CkType, RuntimeAggregationLimitKind.Groups, 1000,
+                1001, false));
+        }
 
         var warning = Assert.Single(_logger.Warnings, w => w.EventId == RuntimeReadGuardEvents.AggregationAboveLimit);
         Assert.Equal(41006, warning.EventId.Id);
         Assert.Equal(CkType, warning.State["CkTypeId"]);
         Assert.Equal(Tenant, warning.State["TenantId"]);
+        Assert.Equal("GetQueryById@1", warning.State["NodeType"]);
+        Assert.Equal("pipeline-1", warning.State["PipelineId"]);
     }
 
     [Theory]
