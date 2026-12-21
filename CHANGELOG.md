@@ -11,10 +11,10 @@
   set with one archived entity is refused as a whole, like one with a missing entity. Each refusal is logged as a
   warning with the code `ARCHIVED_ENTITY_WRITE_REFUSED`, tenant, CK type and rtId. Unchanged: deletes of an archived
   entity (archive, erase), an update that archives an active entity, bulk import and blueprint seeds, the maintenance
-  repository, and the `ForMigrationAsync` methods. The recompute state of a deleted stream data archive is no longer
+  repository, the `ForMigrationAsync` methods and the tenant restore. The recompute state of a deleted stream data archive is no longer
   written. Details and the remaining gaps without a transaction:
-  `docs/runtime-write-semantics.md`, "Updating an archived entity". **Release order:** the communication controller with
-  its part of AB#11317 runs first.
+  `docs/runtime-write-semantics.md`, "Updating an archived entity". **Release order:** the communication controller and
+  octo-ai-services with their parts of AB#11317 run first; on prod-1 AB#11342 runs before.
 - AB#11347 Fix (breaking in Enforce): the limits of node reads no longer cut a result. In `Enforce` a read without `take`
   is complete up to `RuntimeReadGuard:DefaultTake` and the host must fail it above
   (`RuntimeReadCapOutcome.Limited`, `RuntimeReadCapDecision.IsLimitExceeded`); `RuntimeReadCapOutcome.Capped` is no longer

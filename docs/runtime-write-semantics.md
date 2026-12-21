@@ -141,7 +141,10 @@ update changes a locked attribute, as an active one does, and without the log co
   the archived document and take a number is refused with `EntityNotFoundException`.
 - **Unchanged.** Archiving and erasing an archived entity; an update that archives an active one (stream data archive
   stores); bulk import (`BulkInsertRtEntitiesAsync`: ImportRt, blueprint seeds), which can make it active again; the
-  maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods.
+  maintenance repository (`MongoRuntimeRepositoryProvider`) and the `ForMigrationAsync` methods; the tenant restore
+  (`TenantBackupService`, `RestoredTenantSanitizer`, `SyncOriginStripper`), which restores archived entities as they were
+  and strips their sync origins with raw collection statements
+  (`ForeignArchive_StripsTheOriginOfAnArchivedCopy_AndKeepsItArchivedAndUnchanged`).
 - **Skipped on purpose:** the recompute state of a deleted stream data archive (`MongoArchiveRecomputeStateStore`). The
   archive lifecycle archives the entity and then drops its queued recompute work, and a running recompute reports its
   end even later. The store writes nothing for an archived archive; a re-import replaces the whole entity.
