@@ -129,7 +129,7 @@ public class RestoreSyncOriginTests(ImportTestCkModelFixture fixture)
             ObjectId.Parse(copyId.ToString()));
         Assert.NotNull(restoredCopy);
         Assert.Equal((int)RtState.Archived, restoredCopy["rtState"].ToInt32());
-        Assert.Equal("copy", restoredCopy["attributes"]["GuardText"].AsString);
+        Assert.Equal("copy", restoredCopy["attributes"]["guardText"].AsString);
         Assert.False(PlantedSyncCopies.CarriesAnOrigin(restoredCopy), "The archived copy must lose its origin.");
         Assert.Contains(copyId.ToString(), restored.Result.Output, StringComparison.Ordinal);
 
@@ -143,7 +143,7 @@ public class RestoreSyncOriginTests(ImportTestCkModelFixture fixture)
         var unchangedCopy = await PlantedSyncCopies.FindRawAsync(scenario.Database(restored.DatabaseName),
             ObjectId.Parse(copyId.ToString()));
         Assert.NotNull(unchangedCopy);
-        Assert.Equal("copy", unchangedCopy["attributes"]["GuardText"].AsString);
+        Assert.Equal("copy", unchangedCopy["attributes"]["guardText"].AsString);
         Assert.Equal((int)RtState.Archived, unchangedCopy["rtState"].ToInt32());
     }
 

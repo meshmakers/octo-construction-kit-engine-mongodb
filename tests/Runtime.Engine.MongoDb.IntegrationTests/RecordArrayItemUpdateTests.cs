@@ -215,6 +215,36 @@ public class RecordArrayItemUpdateTests(ImportTestCkModelFixture fixture)
         Assert.Equal(before, await FindRawEntityAsync(rtId));
     }
 
+    /// <summary>
+    ///     AB#11317 (known and decided): an update of only RecordArray items of an archived (deleted) entity changes no
+    ///     item. It is answered like an item that does not exist - the "no item matched" warning, no error, no log code -
+    ///     and the stored document stays byte for byte as it was, with and without a transaction.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArchivedEntity_ItemOnlyUpdate_ChangesNothing_AndReportsTheNoMatchWarning(bool useTransaction)
+    {
+        await fixture.ClearCollectionAsync();
+        var repository = fixture.GetSystemContext().GetTenantRepository();
+        var rtId = OctoObjectId.GenerateNewId();
+        await InsertAsync(repository, NewHolder(rtId, ("A", 1.0), ("B", 2.0)));
+        await ApplyAsync(repository, EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(HolderTypeId, rtId)),
+            new OperationResult(), useTransaction: true);
+        var before = (await FindRawEntityAsync(rtId))!;
+        Assert.Equal((int)RtState.Archived, before["rtState"].ToInt32());
+
+        var operationResult = new OperationResult();
+        await ApplyAsync(repository, ItemUpdate("A", 5).Build(rtId), operationResult, useTransaction);
+
+        Assert.False(operationResult.HasErrors);
+        Assert.False(operationResult.HasFatalErrors);
+        var warning = Assert.Single(operationResult.Messages);
+        Assert.Equal(MessageLevel.Warning, warning.MessageLevel);
+        Assert.Equal(27, warning.MessageNumber);
+        Assert.Equal(before, await FindRawEntityAsync(rtId));
+    }
+
     [Fact]
     public async Task EntityWithoutTheArray_ItemOnly_IsNotMatched_AndMixedStillWritesTheRegularAttributes()
     {

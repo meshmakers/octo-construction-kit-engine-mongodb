@@ -3,6 +3,7 @@ using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 using Microsoft.Extensions.Logging;
@@ -241,6 +242,115 @@ public partial class AutoIncrementReleaseTests
             Assert.Equal(counterBefore, await CounterDocumentAsync(database, counterId));
             await ApplyAsync(repository, Release(draft));
             Assert.EndsWith("-00001", (await AttributesAsync(database, draft.RtId))["number"].AsString);
+        });
+    }
+
+    /// <summary>
+    ///     A change set that deletes a draft and also updates it with <c>RtState = Archived</c>, a new title and a
+    ///     released state (the delete exemption of the rule): the release takes no number, and the draft keeps its
+    ///     stored attributes. Both orders, before and after an earlier delete, with and without a transaction.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    public async Task DeleteWithAnArchivedReleasePayload_TakesNoNumber_AndChangesNoAttribute(bool deletedBefore,
+        bool deleteFirst, bool transaction)
+    {
+        await WithTenantAsync("reldelpay", async (repository, database, _) =>
+        {
+            var counterId = await InsertReleaseCounterAsync(repository);
+            var draft = Invoice(Draft);
+            var next = Invoice(Draft);
+            await ApplyAsync(repository, Insert(draft), Insert(next));
+            if (deletedBefore)
+            {
+                await ApplyAsync(repository, Delete(draft));
+            }
+
+            var counterBefore = await CounterDocumentAsync(database, counterId);
+            var payload = new RtEntity(InvoiceTypeId, draft.RtId,
+                new Dictionary<string, object?> { ["Title"] = "rewritten", [StateAttribute] = Released })
+            {
+                RtState = RtState.Archived
+            };
+            var update = EntityUpdateInfo<RtEntity>.CreateUpdate(payload.ToRtEntityId(), payload);
+            IEntityUpdateInfo<RtEntity>[] changes = deleteFirst ? [Delete(draft), update] : [update, Delete(draft)];
+
+            try
+            {
+                await ApplyAsync(repository, transaction, changes);
+            }
+            catch (EntityNotFoundException)
+            {
+                // Refused like a write to a missing id: also a refusal.
+            }
+
+            Assert.Equal(counterBefore, await CounterDocumentAsync(database, counterId));
+            var stored = await AttributesAsync(database, draft.RtId);
+            Assert.False(stored.Contains("number"), stored.ToString());
+            Assert.Equal(Draft, stored["documentState"].ToInt32());
+            Assert.Equal("invoice", stored["title"].AsString);
+
+            await ApplyAsync(repository, Release(next));
+            Assert.EndsWith("-00001", (await AttributesAsync(database, next.RtId))["number"].AsString);
+        });
+    }
+
+    /// <summary>
+    ///     A guarded update (<see cref="AttributeNewerThanGuard" />) of a deleted draft with a guard that passes for an
+    ///     active one: a plain one writes nothing and raises no error (like a missing id), one that would release the
+    ///     draft is refused like a missing id and takes no number. The same writes apply to an active draft.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GuardedUpdateOfADeletedDraft_WritesNothing_AndAGuardedReleaseTakesNoNumber(bool transaction)
+    {
+        await WithTenantAsync("relguard", async (repository, database, _) =>
+        {
+            var counterId = await InsertReleaseCounterAsync(repository);
+            var deleted = Invoice(Draft);
+            var active = Invoice(Draft);
+            await ApplyAsync(repository, Insert(deleted), Insert(active));
+            await ApplyAsync(repository, Delete(deleted));
+            var counterBefore = await CounterDocumentAsync(database, counterId);
+            var documentBefore = await TryFindDocumentAsync(database, deleted.RtId);
+            var guard = new AttributeNewerThanGuard("rtChangedDateTime", DateTime.UtcNow.AddHours(1));
+
+            IEntityUpdateInfo<RtEntity> Retitle(OctoObjectId rtId)
+            {
+                var retitle = new RtEntity(InvoiceTypeId, rtId,
+                    new Dictionary<string, object?> { ["Title"] = "guarded" });
+                return EntityUpdateInfo<RtEntity>.CreateConditionalUpdate(retitle.ToRtEntityId(), retitle, guard);
+            }
+
+            IEntityUpdateInfo<RtEntity> GuardedRelease(OctoObjectId rtId)
+            {
+                var release = StateUpdate(rtId, Released);
+                return EntityUpdateInfo<RtEntity>.CreateConditionalUpdate(release.ToRtEntityId(), release, guard);
+            }
+
+            await ApplyAsync(repository, transaction, Retitle(deleted.RtId));
+            Assert.Equal(documentBefore, await TryFindDocumentAsync(database, deleted.RtId));
+
+            var refused = await Assert.ThrowsAsync<EntityNotFoundException>(() =>
+                ApplyAsync(repository, transaction, GuardedRelease(deleted.RtId)));
+            Assert.Equal(EntityNotFoundException.IdNotFound(nameof(RtEntity), deleted.RtId.ToString()).Message,
+                refused.Message);
+            Assert.Equal(counterBefore, await CounterDocumentAsync(database, counterId));
+            Assert.Equal(documentBefore, await TryFindDocumentAsync(database, deleted.RtId));
+
+            // Control: the guard passes for the active draft.
+            await ApplyAsync(repository, transaction, Retitle(active.RtId));
+            Assert.Equal("guarded", (await AttributesAsync(database, active.RtId))["title"].AsString);
+            await ApplyAsync(repository, transaction, GuardedRelease(active.RtId));
+            Assert.EndsWith("-00001", (await AttributesAsync(database, active.RtId))["number"].AsString);
         });
     }
 
