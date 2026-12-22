@@ -270,7 +270,9 @@ through `IStreamDataTenantServicesProvider`, implemented here by `TenantStreamDa
 resolves `ISystemContext` lazily for the same DI-cycle reason; returns `null` without a stream-data backend, `IsStreamDataEnabled` from the tenant
 flag). Rules: engine `docs/blueprints.md`, "Archives and rollups in a blueprint". Test: `BlueprintArchiveActivationIntegrationTests` (fixture
 `BlueprintArchiveActivationFixture`: MongoDB plus a real CrateDB container wired into the tenant context; test blueprints `ArchiveActivationBp`,
-`ArchiveBackfillBp`; drives the backfill with `IRecomputeOrchestrator.TickAsync` and checks the rollup of a rollup converges).
+`ArchiveBackfillBp`; drives the backfill with `IRecomputeOrchestrator.TickAsync` and checks the rollup of a rollup converges; `ArchiveMixedBp`
+updates a tenant that never had stream data: its archives are left out and named, the other entities are updated). A deleted archive that a
+seed brings back is never `Activated` without a table: `DeletedArchiveReimportIntegrationTests` (same fixture).
 
 ### Rollups report their manual values
 

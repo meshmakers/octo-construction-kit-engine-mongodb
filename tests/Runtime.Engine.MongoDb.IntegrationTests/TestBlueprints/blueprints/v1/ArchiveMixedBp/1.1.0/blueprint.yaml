@@ -1,0 +1,8 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: ArchiveMixedBp-1.1.0
+description: Stream-data archives next to entities a tenant without stream data can hold
+ckModelDependencies:
+  - System-[2.0,3.0)
+  - System.StreamData-[1.8,2.0)
+  - Test-[1.0,2.0)
+seedDataPath: seed-data/entities.yaml

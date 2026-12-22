@@ -1,0 +1,51 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System-2.0.0
+  - Test-1.0.0
+entities:
+  - rtId: 6a1130210000000000000001
+    ckTypeId: Test/OwnershipEntity
+    rtWellKnownName: ArchivedOwner
+    attributes:
+      - id: Test/Name
+        value: Owner 2.0.0
+      - id: Test/TariffRate
+        value: 1.5
+      - id: Test/SyncCursor
+        value: seed-cursor
+  - rtId: 6a1130210000000000000002
+    ckTypeId: Test/SecretHolder
+    rtWellKnownName: ArchivedSecret
+    attributes:
+      - id: Test/Name
+        value: Secret 2.0.0
+      - id: Test/SecretHolder.Credentials
+        value:
+          - ckRecordId: Test/CredentialEntry
+            attributes:
+              - id: Test/SecretHolder.CredentialKey
+                value: k1
+      - id: Test/SecretHolder.PrimaryCredential
+        value:
+          ckRecordId: Test/CredentialEntry
+          attributes:
+            - id: Test/SecretHolder.CredentialKey
+              value: p1
+  - rtId: 6a1130210000000000000003
+    ckTypeId: System/AutoIncrement
+    rtWellKnownName: ArchivedCounter
+    attributes:
+      - id: System/AutoIncrement.End
+        value: 99999
+      - id: System/AutoIncrement.CurrentValue
+        value: 1
+      - id: System/AutoIncrement.Format
+        value: "{0:D4}"
+  - rtId: 6a1130210000000000000004
+    ckTypeId: Test/DeployableItem
+    rtWellKnownName: ArchivedItem
+    attributes:
+      - id: Test/Name
+        value: Item 2.0.0
+      - id: Test/ItemDeployState
+        value: 0
