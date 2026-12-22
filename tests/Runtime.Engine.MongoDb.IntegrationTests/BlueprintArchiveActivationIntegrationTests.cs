@@ -4,6 +4,8 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Engine.CrateDb;
 using Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.Collections;
@@ -133,6 +135,55 @@ public class BlueprintArchiveActivationIntegrationTests(BlueprintArchiveActivati
             {
                 (await StatusAsync(tenant, archive)).Should().BeNull();
             }
+        }
+        finally
+        {
+            await ThrowawayTenant.DropAsync(fixture.GetSystemContext(), tenantId);
+        }
+    }
+
+    /// <summary>
+    ///     The tenant never had stream data, so it does not know the archive types. A tenant that switched it off again
+    ///     still holds the model and does not show whether the update copes with unknown types.
+    /// </summary>
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task Update_TenantThatNeverHadStreamData_UpdatesTheRest_AndNamesTheLeftOutArchives(BlueprintUpdateMode mode)
+    {
+        var service = fixture.GetBlueprintService();
+        var target = new BlueprintId("ArchiveMixedBp", "1.1.0");
+        var withBackup = new BlueprintUpdateOptions { Snapshot = BlueprintSnapshotMode.Required };
+        string[] leftOut = ["6a1136000000000000000a01", "6a1136000000000000000a02"];
+        var tenantId = await fixture.CreateTestTenantAsync("bpnever");
+        try
+        {
+            var installed = await service.ApplyBlueprintAsync(tenantId, new BlueprintId("ArchiveMixedBp", "1.0.0"),
+                force: false, Ct);
+            installed.IsSuccess.Should().BeTrue(string.Join("; ", installed.OperationResult.Messages));
+            (await fixture.GetRuntimeRepositoryProvider().GetSchemaVersionsAsync(tenantId, Ct))
+                .Should().NotContainKey("System.StreamData", "the test needs a tenant that does not know the archive types");
+
+            var preview = await service.PreviewUpdateAsync(tenantId, target, mode, withBackup, Ct);
+            var updated = await service.ApplyUpdateAsync(tenantId, target, mode, withBackup, Ct);
+
+            updated.Success.Should().BeTrue(string.Join("; ", updated.Errors));
+            (updated.EntitiesAdded, updated.EntitiesUpdated).Should().Be((1, 1));
+            (preview.EntitiesToAdd, preview.EntitiesToUpdate).Should().Be((1, 1));
+            preview.Warnings.Should().ContainSingle(w =>
+                w.Contains("will not be imported") && w.Contains("mixed-raw,") && w.Contains("mixed-raw-added"));
+            updated.ArchiveActivations.Select(a => a.ArchiveRtId).Should().BeEquivalentTo(leftOut);
+            updated.ArchiveActivations.Should()
+                .OnlyContain(a => a.Outcome == BlueprintArchiveActivationOutcome.SkippedStreamDataDisabled);
+            updated.Warnings.Should().ContainSingle(w => w.Contains("System.StreamData is not installed"));
+            updated.SnapshotId.Should().NotBeNull("the left-out archives do not stop the backup");
+
+            var repository = (await fixture.GetRuntimeRepositoryProvider().GetRepositoryAsync(tenantId, Ct))!;
+            using var session = await repository.GetSessionAsync();
+            var continents = await repository.GetRtEntitiesByTypeAsync(session, new RtCkId<CkTypeId>("Test/Continent"),
+                RtEntityQueryOptions.Create());
+            continents.Items.Select(c => c.GetAttributeStringValueOrDefault("Name"))
+                .Should().BeEquivalentTo("Europe 1.1.0", "Asia");
         }
         finally
         {
