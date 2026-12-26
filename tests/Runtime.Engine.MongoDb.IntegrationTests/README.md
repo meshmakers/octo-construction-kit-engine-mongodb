@@ -227,7 +227,7 @@ OCTO_TEST_INTERFACE_QUERY_ENTITIES=1000000 dotnet test tests/Runtime.Engine.Mong
 dotnet test Octo.ConstructionKit.Engine.MongoDb.sln -c DebugL --filter "Category!=LoadSensitive"
 
 # the xUnit v3 executable directly
-dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Performance"
+dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net11.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Performance"
 ```
 
 Numbers measured on a developer machine: `docs/interface-query.md`.
@@ -307,10 +307,10 @@ Run them locally (Docker running, solution built in DebugL):
 
 ```bash
 # only the stress tests
-dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Stress"
+dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net11.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Stress"
 
 # what the CI runs (without performance and stress tests)
-dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait- "Category=Performance" -trait- "Category=Stress"
+dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net11.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait- "Category=Performance" -trait- "Category=Stress"
 dotnet test Octo.ConstructionKit.Engine.MongoDb.sln -c DebugL --filter "Category!=Performance&Category!=Stress"
 ```
 

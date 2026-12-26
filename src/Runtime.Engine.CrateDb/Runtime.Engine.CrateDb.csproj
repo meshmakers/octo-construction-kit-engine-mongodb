@@ -13,11 +13,11 @@
 
     <ItemGroup>
         <PackageReference Include="Meshmakers.Octo.Runtime.Engine" Version="$(OctoCoreLibVersion)" />
-        <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.15" />
-        <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.15" />
-        <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.15" />
+        <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.1" />
         <PackageReference Include="Dapper" Version="2.1.100" />
-        <PackageReference Include="Npgsql" Version="10.0.4" />
+        <PackageReference Include="Npgsql" Version="11.0.0" />
         <PackageReference Include="Polly.Core" Version="8.9.1" />
     </ItemGroup>
 
