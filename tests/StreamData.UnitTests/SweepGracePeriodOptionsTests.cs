@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.CrateDb.Configuration;
 using Meshmakers.Octo.Runtime.Engine.CrateDb.Extensions;
@@ -48,11 +50,11 @@ public class SweepGracePeriodOptionsTests
     }
 
     [Fact]
-    public void NegativeValue_FailsAtStart_NamingTheKey()
+    public async Task NegativeValue_FailsAtStart_NamingTheKey()
     {
         using var provider = Provider(null, ("StreamData:Recompute:SweepGracePeriod", "-00:05:00"));
 
-        var exception = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(() => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(CancellationToken.None));
 
         Assert.Contains("StreamData:Recompute:SweepGracePeriod", exception.Message, StringComparison.Ordinal);
         Assert.Contains("zero", exception.Message, StringComparison.Ordinal);
@@ -67,11 +69,11 @@ public class SweepGracePeriodOptionsTests
     }
 
     [Fact]
-    public void OtherInvalidValues_StillFail_WithTheSameMessage()
+    public async Task OtherInvalidValues_StillFail_WithTheSameMessage()
     {
         using var provider = Provider(null, ("StreamData:Recompute:SliceTargetRows", "0"));
 
-        var exception = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(() => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(CancellationToken.None));
 
         Assert.Contains("SliceTargetRows", exception.Message, StringComparison.Ordinal);
     }

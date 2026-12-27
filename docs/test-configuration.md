@@ -30,7 +30,7 @@ The CrateDB tests (`StagingCopy/`, `CrateCompat/`) run on `crate:6.4.6`. `OCTO_T
 run on every supported CrateDB line (for example `crate:5.10.10`):
 
 ```bash
-OCTO_TEST_CRATEDB_IMAGE=crate:5.10.10 dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll \
+OCTO_TEST_CRATEDB_IMAGE=crate:5.10.10 dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net11.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll \
   -namespace Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.CrateCompat
 ```
 
@@ -249,7 +249,7 @@ acquire within 5 s of the release, heartbeat loss, cancellation while polling wi
 index, holder info, stale-lock reclaim, waiter markers) stay in the CI. The memory-pressure tests took a local full run from ~13 to more than 22 minutes (decision Reimar 2026-11-09: stress tests do not belong in the
 integration suite). The CI filter is `Category!=Performance&Category!=Stress`; the pipeline
 `octo-construction-kit-engine-mongodb-Performance` runs `Category=Performance|Category=Stress`. Locally:
-`dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net10.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Stress"`.
+`dotnet tests/Runtime.Engine.MongoDb.IntegrationTests/bin/DebugL/net11.0/Meshmakers.Octo.Runtime.Engine.MongoDb.IntegrationTests.dll -trait "Category=Stress"`.
 The rules they prove stay in the CI as fast tests that produce the shortfall on purpose: `MissingRowRetryTests`,
 `StreamDataWriteLoss/ArchiveWriteShortfallIntegrationTests`, `StreamDataWriteLoss/RollupShortfallIntegrationTests`.
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 
 namespace Meshmakers.Octo.Runtime.Engine.CrateDb.Client;
@@ -240,7 +241,7 @@ internal static class ConflictOutcome
         {
             try
             {
-                return Convert.ToDecimal(stored, CultureInfo.InvariantCulture) == Convert.ToDecimal(sent, CultureInfo.InvariantCulture);
+                return LegacyNumeric.ToDecimal(stored, CultureInfo.InvariantCulture) == LegacyNumeric.ToDecimal(sent, CultureInfo.InvariantCulture);
             }
             catch (OverflowException)
             {
