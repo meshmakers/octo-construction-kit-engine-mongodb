@@ -154,6 +154,19 @@ tenant, CK type, case and hour); `failed` and `refused` every time.
 - Every decision reads the options once (one snapshot): a configuration change while a decision runs cannot mix the
   mode of the old settings with the limits of the new ones.
 
+### A host declares that it handles `Limited`
+
+`Limited` bounds a read only when the host counts the hits and fails the node above the limit. A host that does not know
+the outcome would run the read without a bound. It therefore says so with
+`RuntimeReadCapPolicy.Apply(..., handlesLimited)`:
+
+- `true`: a read without `take` gets `Limited`, as described above.
+- `false`: in `Enforce` a read without `take` is `Refused` (event 41004), never unbounded and never cut. In `Warn` the
+  read is unchanged and reported as `would_refuse`.
+
+The overload without `handlesLimited` still answers `Limited`; a later version refuses there too. `DecidePerOrigin` has no
+declaration: it is as old as `Limited`, and each of its callers must handle it.
+
 ### Gate for the switch to Enforce
 
 1. Every mesh and EDA adapter of the cluster runs a version in which **both** this engine and `Sdk.MeshAdapter` have
@@ -250,6 +263,11 @@ the runtime CK type id, for a navigation the target types joined by `,` -, `Kind
 `RuntimeReadGuard.AggregationAboveLimit`, fields `CkTypeId`, `TenantId`, `LimitKind`, `Limit`, `Found`, `Mode`,
 `Refused`, `NodeType`, `NodePath`, `PipelineId`, `ExecutionId`) and counts `octo.engine.runtime_aggregation.above_limit` (labels `limit_kind` `entities`/`groups`, `mode`
 `warn`/`enforce`).
+
+A single-origin aggregation (`ByType`, `ById`, `GraphByType`, `GraphById`) within its bounds is not an unbounded read,
+although it has no `take`: no event 41001 and no `octo.engine.runtime_read.unbounded`. This needs an entity bound; with
+a group bound alone the read is still reported. Above a bound 41006 is the signal, and in `Warn` 41001 is logged too,
+because the read loaded everything.
 
 Secret attributes (AB#5533) are refused in `Query.AddFieldAggregation` before the query runs, with or without bounds.
 

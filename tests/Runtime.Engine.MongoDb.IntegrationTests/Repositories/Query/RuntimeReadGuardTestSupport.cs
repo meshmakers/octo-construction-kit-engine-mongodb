@@ -19,6 +19,7 @@ internal sealed class ReadGuardProbe : IDisposable
     private readonly ProbeMeterFactory _meterFactory = new();
     private readonly MeterListener _listener = new();
     private readonly List<(long Value, Dictionary<string, object?> Tags)> _effectiveTakes = new();
+    private long _unboundedReads;
     private readonly List<(LogLevel Level, EventId EventId, Dictionary<string, object?> State)> _entries = new();
 
     public ReadGuardProbe(RuntimeReadGuardOptions options, TenantRepository? repository = null)
@@ -33,14 +34,21 @@ internal sealed class ReadGuardProbe : IDisposable
 
         _listener.InstrumentPublished = (instrument, listener) =>
         {
-            if (instrument.Name == RuntimeReadGuardMetrics.EffectiveTakeMetricName &&
+            if (instrument.Name is (RuntimeReadGuardMetrics.EffectiveTakeMetricName
+                    or RuntimeReadGuardMetrics.UnboundedMetricName) &&
                 _meterFactory.Owns(instrument.Meter))
             {
                 listener.EnableMeasurementEvents(instrument);
             }
         };
-        _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        _listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
         {
+            if (instrument.Name == RuntimeReadGuardMetrics.UnboundedMetricName)
+            {
+                Interlocked.Add(ref _unboundedReads, value);
+                return;
+            }
+
             var dict = new Dictionary<string, object?>();
             foreach (var tag in tags)
             {
@@ -68,6 +76,16 @@ internal sealed class ReadGuardProbe : IDisposable
                     .Select(e => e.State).ToList();
             }
         }
+    }
+
+    /// <summary>The value of the unbounded-read counter over all series.</summary>
+    public long UnboundedReads()
+    {
+        // A new series reports 0 at its first collection and its value from the next one.
+        _listener.RecordObservableInstruments();
+        Interlocked.Exchange(ref _unboundedReads, 0);
+        _listener.RecordObservableInstruments();
+        return Interlocked.Read(ref _unboundedReads);
     }
 
     /// <summary>Every warning.</summary>

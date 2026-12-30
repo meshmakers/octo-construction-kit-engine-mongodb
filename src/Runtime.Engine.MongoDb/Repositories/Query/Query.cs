@@ -35,6 +35,12 @@ internal abstract class Query<TEntity> : Engine<TEntity> where TEntity : class, 
     internal RuntimeAggregationLimits? AggregationLimits { get; set; }
 
     /// <summary>
+    ///     True when the last run of this query computed an aggregation within its <see cref="AggregationLimits" />: the
+    ///     aggregation is bounded without a take, so the read guard does not report it as unbounded.
+    /// </summary>
+    internal bool IsAggregationWithinBound { get; private protected set; }
+
+    /// <summary>
     ///     AB#8917: with an aggregation and enforced <see cref="AggregationLimits" />, the most documents an unpaged load
     ///     reads (<see cref="RuntimeAggregationLimits.MaxEntities" /> + 1, enough to detect the excess); else null.
     /// </summary>

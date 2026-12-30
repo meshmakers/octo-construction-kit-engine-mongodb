@@ -135,24 +135,28 @@ public static class RuntimeAggregationBound
     ///     <see cref="RuntimeAggregationLimits.OnExceeded" />; throws <see cref="RuntimeAggregationLimitExceededException" />
     ///     with <see cref="RuntimeAggregationLimits.Enforce" />.
     /// </summary>
-    internal static void Check<TEntity>(RuntimeAggregationLimits? limits, string ckTypeId,
+    /// <returns>
+    ///     True when an entity bound applies and the aggregation is within all its bounds; false without an entity bound
+    ///     and above a bound that is only reported.
+    /// </returns>
+    internal static bool Check<TEntity>(RuntimeAggregationLimits? limits, string ckTypeId,
         IReadOnlyCollection<TEntity> entities, FieldAggregationInput? fieldAggregation, ICkCacheService ckCacheService,
         string tenantId) where TEntity : RtEntity
     {
         if (limits == null)
         {
-            return;
+            return false;
         }
 
         if (limits.MaxEntities is { } maxEntities && entities.Count > maxEntities)
         {
             Exceeded(limits, ckTypeId, RuntimeAggregationLimitKind.Entities, maxEntities, entities.Count);
-            return;
+            return false;
         }
 
         if (fieldAggregation == null || limits.MaxGroups is not { } maxGroups)
         {
-            return;
+            return limits.MaxEntities is not null;
         }
 
         var groups = CountGroups(entities, fieldAggregation, ckCacheService, tenantId,
@@ -160,7 +164,10 @@ public static class RuntimeAggregationBound
         if (groups > maxGroups)
         {
             Exceeded(limits, ckTypeId, RuntimeAggregationLimitKind.Groups, maxGroups, groups);
+            return false;
         }
+
+        return limits.MaxEntities is not null;
     }
 
     // The same key and equality as RtStatisticFunctions.CalculateFieldAggregation (group-by values in order,
