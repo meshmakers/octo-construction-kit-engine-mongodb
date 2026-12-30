@@ -181,15 +181,17 @@ internal sealed partial class MongoDbRepositoryDataSource
 
         var serving = FindServingIndex(existing.Indexes, definition.Index, expectedName, collectionRoot, definingType);
         var inTargetShape = serving != null;
-        if (serving == null && definition.Legacy != null)
+        if (serving == null && definition.Legacy != null && definition.Index.IndexType == IndexTypes.Ascending)
         {
             serving = FindServingIndex(existing.Indexes, definition.Legacy, expectedName, collectionRoot, definingType);
         }
 
         if (serving != null)
         {
-            // The database decides: an index that exists is applied, whatever is recorded. In the earlier shape it still
-            // does its work, so a failed rebuild is told by the error text and not by the state.
+            // The database decides: an index that does what is declared is applied, whatever is recorded. The earlier
+            // shape of an Ascending index lacks only the paging tiebreak: same entities, same fields, and it never
+            // enforced anything. So a failed rebuild is told by the error text and not by the state. An index that
+            // protects or covers less (not unique, other keys, filter or types) is not found here: failed or missing.
             var applied = recorded.FirstOrDefault(s => s.State == IndexState.Applied && s.Name == serving.Name);
             return new CkDeclaredIndexCollection(existing.CollectionName, serving.Name, CkDeclaredIndexState.Applied,
                 inTargetShape ? null : IndexErrorText.WithoutValues(failure?.ErrorMessage), applied?.AppliedAt);

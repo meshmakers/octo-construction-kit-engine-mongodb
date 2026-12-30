@@ -24,8 +24,15 @@ index a tenant does not have. It reads only: no lock, no build, no write.
   `UpdateIndexesForCollectionRoot`, and `FindServingIndex` applies its rules: keys in order, no foreign options, the exact
   type set of a unique index, any name (types with the same keys share one index). Change them only together;
   `RightAfterTheImport_EveryDeclaredIndexIsApplied` fails when the two differ.
-- **An index in the earlier shape is applied.** An Ascending index without the paging tiebreak serves the definition. When
-  its rebuild failed, the entry is `Applied` with an error text.
+- **An index that does less than declared is not applied**, whatever its name: `Failed` when a rebuild failed, otherwise
+  `Missing`. Less is: not unique where the model says unique, `UniqueNotDeleted` instead of `Unique`, other or additional
+  keys, another type set, a foreign option (sparse, hidden, collation, TTL, any filter the engine does not set). A failed
+  build keeps the index of the earlier model version, so such a leftover is common after an update that tightens an index
+  (`TightenedIndexThatCannotBeBuilt_IsFailed_ThoughTheEarlierIndexStays`,
+  `IndexThatDoesLessThanTheDeclaredOne_IsNotApplied`).
+- **One difference is harmless and counts as applied:** an Ascending index in the earlier shape, without the paging
+  tiebreak `_id`. It covers the same entities and fields and enforces nothing; only the order of a page needs a sort. Every
+  tenant has such indexes until its paging upgrade. When the rebuild failed, the entry is `Applied` with an error text.
 - **Text indexes** of all types of a collection are built as one that belongs to the collection root. A declared one is
   applied when the text index of the collection contains its fields. Weights and language are not compared.
 - **The owner attribute** of a type (`OwnerAttributePath`) counts as a declared index, as the index update builds one.

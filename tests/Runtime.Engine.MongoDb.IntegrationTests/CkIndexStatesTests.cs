@@ -145,42 +145,88 @@ public class CkIndexStatesTests(ImportTestCkModelFixture fixture)
     }
 
     /// <summary>
-    ///     An index with the right name does not count when it does not do what the model declares: a unique index that
-    ///     leaves out a derived type, or one without the unique option.
+    ///     An index that protects or covers less than the declared one is never applied, whatever its name says: missing,
+    ///     and failed with the error when a rebuild failed.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task IndexUnderTheExpectedNameWithAnotherDefinition_IsMissing(bool unique)
+    [InlineData(IndexTypeDto.Unique, "not unique")]
+    [InlineData(IndexTypeDto.Unique, "not unique, same filter")]
+    [InlineData(IndexTypeDto.Unique, "without a derived type")]
+    [InlineData(IndexTypeDto.Unique, "not for deleted entities")]
+    [InlineData(IndexTypeDto.Unique, "additional key")]
+    [InlineData(IndexTypeDto.Unique, "sparse")]
+    [InlineData(IndexTypeDto.UniqueNotDeleted, "not unique")]
+    [InlineData(IndexTypeDto.UniqueNotDeleted, "additional key")]
+    [InlineData(IndexTypeDto.Ascending, "other field")]
+    [InlineData(IndexTypeDto.Ascending, "partial")]
+    public async Task IndexThatDoesLessThanTheDeclaredOne_IsNotApplied(IndexTypeDto declared, string difference)
     {
         await WithTenantAsync(async (tenant, _) =>
         {
             const string model = "OtherDef";
-            await tenant.ImportCkModelAsync(Model(model, "1.0.0", rootIndexes: [Index(IndexTypeDto.Unique, First)]));
+            await tenant.ImportCkModelAsync(Model(model, "1.0.0", rootIndexes: [Index(declared, First)]));
+            var built = await SingleIndexAsync(tenant, model, Root);
+            Assert.Equal(CkDeclaredIndexState.Applied, built.State);
+            var name = built.Name!;
             var collection = Collection(tenant, model);
-            var name = BaseName(model, Root);
-            using (var cursor = await collection.Indexes.ListAsync())
-            {
-                var existing = (await cursor.ToListAsync()).Single(i => i["name"] == name);
-                await collection.Indexes.DropOneAsync(name);
-                await collection.Indexes.CreateOneAsync(new CreateIndexModel<BsonDocument>(existing["key"].AsBsonDocument,
-                    new CreateIndexOptions<BsonDocument>
-                    {
-                        Name = name,
-                        Unique = unique,
-                        PartialFilterExpression = unique
-                            ? new BsonDocument("ckTypeId", new BsonDocument("$in", new BsonArray { $"{model}/{Root}" }))
-                            : null
-                    }));
-            }
+            await ReplaceIndexAsync(collection, name, difference, model);
 
             Assert.Equal(CkDeclaredIndexState.Missing, (await SingleIndexAsync(tenant, model, Root)).State);
+
+            await SetIndexStatesAsync(tenant, $"{model}-1.0.0/{Root}",
+            [
+                new CkIndexState
+                {
+                    Name = name, CollectionName = collection.CollectionNamespace.CollectionName,
+                    State = IndexState.Failed, ErrorMessage = "The build was stopped", AppliedAt = DateTime.UtcNow
+                }
+            ]);
+
+            var failed = await SingleIndexAsync(tenant, model, Root);
+            Assert.Equal((CkDeclaredIndexState.Failed, "The build was stopped"), (failed.State, failed.ErrorText));
+            Assert.Single(failed.AffectedCollections);
         });
     }
 
     /// <summary>
-    ///     An index in the earlier shape (without the paging tiebreak) still serves the definition: applied, and a failed
-    ///     rebuild is told by the error text.
+    ///     A model update that tightens an index the tenant's data violates: the build fails and the engine keeps the
+    ///     index of the earlier version. That one does not protect as declared, so the index is failed and not applied.
+    /// </summary>
+    [Theory]
+    [InlineData(IndexTypeDto.Ascending, new[] { First })]
+    [InlineData(IndexTypeDto.Unique, new[] { First, Second })]
+    public async Task TightenedIndexThatCannotBeBuilt_IsFailed_ThoughTheEarlierIndexStays(IndexTypeDto earlierType,
+        string[] earlierFields)
+    {
+        await WithTenantAsync(async (tenant, _) =>
+        {
+            const string model = "TightModel";
+            await tenant.ImportCkModelAsync(Model(model, "1.0.0", rootIndexes: [Index(earlierType, earlierFields)]));
+            var earlierName = (await SingleIndexAsync(tenant, model, Root)).Name;
+            await InsertAsync(tenant, model, "Same");
+            var second = await InsertAsync(tenant, model, "Same", "Other");
+
+            await tenant.ImportCkModelAsync(Model(model, "2.0.0", rootIndexes: [Index(IndexTypeDto.Unique, First)]));
+
+            var failed = await SingleIndexAsync(tenant, model, Root);
+            Assert.Equal(CkDeclaredIndexState.Failed, failed.State);
+            Assert.Contains("E11000 duplicate key", failed.ErrorText);
+            if (earlierType == IndexTypeDto.Unique)
+            {
+                // The scenario holds: the weaker unique index is still there.
+                using var cursor = await Collection(tenant, model).Indexes.ListAsync();
+                Assert.Contains(await cursor.ToListAsync(), i => i["name"] == earlierName);
+            }
+
+            await SetFirstAsync(tenant, model, second, "Different");
+            await tenant.ImportCkModelAsync(Model(model, "3.0.0", rootIndexes: [Index(IndexTypeDto.Unique, First)]));
+            Assert.Equal(CkDeclaredIndexState.Applied, (await SingleIndexAsync(tenant, model, Root)).State);
+        });
+    }
+
+    /// <summary>
+    ///     The one harmless difference: an Ascending index without the paging tiebreak <c>_id</c> covers the same entities
+    ///     and fields. It is applied, and a failed rebuild is told by the error text.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -414,13 +460,77 @@ public class CkIndexStatesTests(ImportTestCkModelFixture fixture)
     private static string BaseName(string model, string type, int number = 0) =>
         new RtCkId<CkTypeId>($"{model}/{type}").GetCkTypeCollectionName() + "_" + number;
 
-    private static async Task<OctoObjectId> InsertAsync(ITenantContext tenant, string model, string first)
+    /// <summary>Replaces an index the engine built by one of the same name that differs in one point.</summary>
+    private static async Task ReplaceIndexAsync(IMongoCollection<BsonDocument> collection, string name,
+        string difference, string model)
+    {
+        BsonDocument existing;
+        using (var cursor = await collection.Indexes.ListAsync())
+        {
+            existing = (await cursor.ToListAsync()).Single(i => i["name"] == name);
+        }
+
+        var keys = existing["key"].AsBsonDocument.DeepClone().AsBsonDocument;
+        var filter = existing.GetValue("partialFilterExpression", BsonNull.Value) as BsonDocument;
+        var options = new CreateIndexOptions<BsonDocument>
+        {
+            Name = name, Unique = filter != null, PartialFilterExpression = filter
+        };
+        switch (difference)
+        {
+            case "not unique":
+                options.Unique = false;
+                options.PartialFilterExpression = null;
+                break;
+            case "not unique, same filter":
+                options.Unique = false;
+                break;
+            case "without a derived type":
+                options.PartialFilterExpression =
+                    new BsonDocument("ckTypeId", new BsonDocument("$in", new BsonArray { $"{model}/{Root}" }));
+                break;
+            case "not for deleted entities":
+                options.PartialFilterExpression = new BsonDocument(filter!)
+                {
+                    { "rtState", new BsonDocument("$in", new BsonArray { BsonNull.Value, 0 }) }
+                };
+                break;
+            case "additional key":
+                keys.Add("attributes.secondField", 1);
+                break;
+            case "sparse":
+                options.Sparse = true;
+                options.PartialFilterExpression = null;
+                break;
+            case "other field":
+                keys = new BsonDocument(keys.Select(k =>
+                    new BsonElement(k.Name == "attributes.firstField" ? "attributes.secondField" : k.Name, k.Value)));
+                break;
+            case "partial":
+                options.PartialFilterExpression =
+                    new BsonDocument("ckTypeId", new BsonDocument("$in", new BsonArray { $"{model}/{Root}" }));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(difference), difference, null);
+        }
+
+        await collection.Indexes.DropOneAsync(name);
+        await collection.Indexes.CreateOneAsync(new CreateIndexModel<BsonDocument>(keys, options));
+    }
+
+    private static async Task<OctoObjectId> InsertAsync(ITenantContext tenant, string model, string first,
+        string? secondField = null)
     {
         var repository = tenant.GetTenantRepository();
         using var session = await repository.GetSessionAsync();
         session.StartTransaction();
         var entity = await repository.CreateTransientRtEntityAsync(new CkId<CkTypeId>($"{model}/{Root}"));
         entity.SetAttributeValue(First, AttributeValueTypesDto.String, first);
+        if (secondField != null)
+        {
+            entity.SetAttributeValue(Second, AttributeValueTypesDto.String, secondField);
+        }
+
         await repository.InsertOneRtEntityAsync(session, entity);
         await session.CommitTransactionAsync();
         return entity.RtId;
