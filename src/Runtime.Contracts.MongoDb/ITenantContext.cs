@@ -521,6 +521,28 @@ public interface ITenantContext
         throw new NotSupportedException("This tenant context does not support the tiebreak index upgrade.");
 
     /// <summary>
+    ///     Reads, per CK type of the tenant, which declared indexes exist, failed or are missing. The indexes in the
+    ///     database decide, the recorded states add the error and the time: an index is
+    ///     <see cref="CkDeclaredIndexState.Missing" /> when the model declares it and the database does not hold it, also
+    ///     when no state was ever recorded. Read-only, takes no lock and builds nothing.
+    ///     <para>
+    ///         Cost: a fixed number of queries for the CK metadata and one index list per collection that stores a
+    ///         selected type, eight at a time; nothing is read per type. A filter without a declared index reads one
+    ///         query.
+    ///     </para>
+    ///     <para>
+    ///         The error texts hold no entity values, for every caller: the text of a duplicate key error ends at the
+    ///         key. Types of models that are not <c>Available</c> are left out.
+    ///     </para>
+    /// </summary>
+    /// <param name="filter">Selects the types; null for every type of the tenant.</param>
+    /// <param name="cancellationToken">Stops between two reads.</param>
+    /// <returns>One entry per evaluated type, ordered by type id; also for a type that declares no index.</returns>
+    Task<IReadOnlyList<CkTypeIndexStates>> GetIndexStatesAsync(CkIndexStateFilter? filter = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This tenant context does not support reading the index states.");
+
+    /// <summary>
     ///     Removes the surplus copies of every association (origin, role, target) the tenant stores more than once and
     ///     then builds the unique association index, so no writer can store a second copy again. The oldest document of
     ///     each association is kept; only active documents count (archived ones are left alone). Logs the number of

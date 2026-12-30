@@ -303,6 +303,11 @@ public class TenantContext : ITenantContext
                                "{DatabaseName}", TenantId, DatabaseName);
     }
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CkTypeIndexStates>> GetIndexStatesAsync(CkIndexStateFilter? filter = null,
+        CancellationToken cancellationToken = default) =>
+        CreateRepositoryDataSource(DatabaseName).GetIndexStatesAsync(filter, cancellationToken);
+
     public async Task<RtAssociationDeduplicationResult> DeduplicateRtAssociationsAsync(
         IOctoAdminSession adminSession, bool dryRun, CancellationToken cancellationToken = default)
     {

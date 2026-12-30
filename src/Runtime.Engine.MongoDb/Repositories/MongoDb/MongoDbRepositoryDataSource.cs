@@ -23,7 +23,7 @@ using MongoDB.Driver;
 
 namespace Meshmakers.Octo.Runtime.Engine.MongoDb.Repositories.MongoDb;
 
-internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongoDbRepositoryDataSource,
+internal sealed partial class MongoDbRepositoryDataSource : RepositoryDataSource, IMongoDbRepositoryDataSource,
     ICkModelImportLockScope
 {
     /// <summary>Prefix of the lock id of a CK model import lock; the model name follows it.</summary>
@@ -843,7 +843,8 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
     }
 
     private async Task<IndexUpdatePlan> ReadIndexUpdatePlanAsync(IOctoSession session,
-        bool includeModelsInStateImporting, CkModelId? scopeToModelId, CancellationToken cancellationToken)
+        bool includeModelsInStateImporting, CkModelId? scopeToModelId, CancellationToken cancellationToken,
+        bool forIndexUpdate = true)
     {
         var aggregate = _ckTypes.Aggregate(session);
         aggregate = aggregate.Match(x => x.IsCollectionRoot == true &&
@@ -860,7 +861,8 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
 
         // Pre-fetch all base types for all collection roots to avoid long transactions
         var baseTypesMap =
-            await CollectBaseTypesForCollectionRoots(session, collectionRootTypes, includeModelsInStateImporting);
+            await CollectBaseTypesForCollectionRoots(session, collectionRootTypes, includeModelsInStateImporting,
+                forIndexUpdate);
 
         // When scoped to a specific model, only process collection roots that belong to that model, derive from
         // a type of that model or hold a type of that model. This significantly reduces index update time on
@@ -887,7 +889,8 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
     }
 
     private async Task<Dictionary<CkId<CkTypeId>, List<CkType>>> CollectBaseTypesForCollectionRoots(
-        IOctoSession session, IEnumerable<CkTypeInfo> collectionRoots, bool includeModelsInStateImporting)
+        IOctoSession session, IEnumerable<CkTypeInfo> collectionRoots, bool includeModelsInStateImporting,
+        bool forIndexUpdate)
     {
         var result = new Dictionary<CkId<CkTypeId>, List<CkType>>();
         var collectionRootsList = collectionRoots.ToList();
@@ -970,7 +973,7 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
             result[collectionRoot.CkTypeId] = baseTypes;
         }
 
-        if (missingBaseTypes.Count > 0)
+        if (forIndexUpdate && missingBaseTypes.Count > 0)
         {
             _logger.LogInformation(
                 "Index update of tenant '{TenantId}': base types not found for {Count} collection root(s), indexes of their " +
@@ -1298,9 +1301,39 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         SharedIndexKeySpecs? keySpecs = null,
         IReadOnlyDictionary<CkId<CkTypeId>, IReadOnlyList<CkType>>? typeChains = null)
     {
-        if (ckTypeIndex.IndexType == IndexTypes.None)
+        var definition = ResolveIndexDefinition(indexDefiningType, ckTypeIndex, allCkAttributes, allCkRecords,
+            collectionTypes, typeChains, _logger);
+        if (definition == null)
         {
             return;
+        }
+
+        await CreateOrUpdateIndexWithTracking(collection.CollectionName, definition.Index, repositoryIndices,
+            collection, uniqueIndexNumber, collectionRootType, indexDefiningType,
+            definition.Legacy == null ? null : new LegacyIndexRule(definition.Legacy, upgradeTiebreakIndexes), keySpecs);
+    }
+
+    /// <summary>
+    ///     An index a type declares, with its fields resolved to MongoDB field paths: the shape the engine builds.
+    /// </summary>
+    /// <param name="Index">The target shape (an Ascending index with the paging tiebreak).</param>
+    /// <param name="Legacy">The earlier shape of an Ascending index without <c>_id</c>; null when there is none.</param>
+    private sealed record IndexDefinition(CkTypeIndex Index, CkTypeIndex? Legacy);
+
+    /// <summary>
+    ///     Resolves a declared index to the shape the engine builds. The index update builds what this returns and the
+    ///     index state read (<see cref="GetIndexStatesAsync" />) looks for the same, so the two cannot disagree. Null
+    ///     when nothing is built: no index type, or no field that may be indexed.
+    /// </summary>
+    private static IndexDefinition? ResolveIndexDefinition(CkType indexDefiningType, CkTypeIndex ckTypeIndex,
+        IReadOnlyDictionary<CkId<CkAttributeId>, CkAttribute>? allCkAttributes,
+        IReadOnlyDictionary<CkId<CkRecordId>, CkRecord>? allCkRecords,
+        IReadOnlyCollection<CkType>? collectionTypes,
+        IReadOnlyDictionary<CkId<CkTypeId>, IReadOnlyList<CkType>>? typeChains, ILogger logger)
+    {
+        if (ckTypeIndex.IndexType == IndexTypes.None)
+        {
+            return null;
         }
 
         // Build a local CkTypeIndex with resolved/normalized fields. The input ckTypeIndex
@@ -1348,15 +1381,15 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                 // match the database applies to field names.
                 fields.AttributeNames = IndexAttributePaths.ResolveFields(fields.AttributeNames, metadataProvider,
                     hiddenProviders,
-                    name => _logger.LogWarning(
+                    name => logger.LogWarning(
                         "Skipping Secret attribute '{AttributePath}' in a {IndexType} index on type '{CkTypeId}': " +
                         "Secret attributes are never indexed",
                         name, localIndex.IndexType, indexDefiningType.CkTypeId),
-                    name => _logger.LogError(
+                    name => logger.LogError(
                         "Skipping Hidden attribute '{AttributePath}' in a {IndexType} index on type '{CkTypeId}': " +
                         "Hidden attributes are never indexed (a type stored in the same collection assigns it Hidden)",
                         name, localIndex.IndexType, indexDefiningType.CkTypeId),
-                    name => _logger.LogWarning(
+                    name => logger.LogWarning(
                         "Could not resolve attribute path '{AttributePath}' for index on type '{CkTypeId}', using fallback",
                         name, indexDefiningType.CkTypeId));
             }
@@ -1382,9 +1415,9 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         localIndex.Fields = localIndex.Fields.Where(f => f.AttributeNames.Any()).ToList();
         if (localIndex.Fields.Count == 0)
         {
-            _logger.LogWarning("Index on type '{CkTypeId}' has no indexable field left and is not created",
+            logger.LogWarning("Index on type '{CkTypeId}' has no indexable field left and is not created",
                 indexDefiningType.CkTypeId);
-            return;
+            return null;
         }
 
         // Prepend ckTypeId as first field and append rtState as last field to Ascending indexes.
@@ -1436,15 +1469,11 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                                 string.Equals(a, rtStateFieldName, StringComparison.OrdinalIgnoreCase)))
                             ?? localIndex.Fields.Last();
                 group.AttributeNames = TiebreakIndexShape.WithIdTiebreak(group.AttributeNames)!;
-                await CreateOrUpdateIndexWithTracking(collection.CollectionName, localIndex, repositoryIndices,
-                    collection, uniqueIndexNumber, collectionRootType, indexDefiningType,
-                    new LegacyIndexRule(legacyIndex, upgradeTiebreakIndexes), keySpecs);
-                return;
+                return new IndexDefinition(localIndex, legacyIndex);
             }
         }
 
-        await CreateOrUpdateIndexWithTracking(collection.CollectionName, localIndex, repositoryIndices,
-            collection, uniqueIndexNumber, collectionRootType, indexDefiningType, keySpecs: keySpecs);
+        return new IndexDefinition(localIndex, null);
     }
 
     /// <summary>
@@ -2121,7 +2150,7 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         _indexStateService.RemoveIndexState(typeId, indexName, collection.CollectionName);
     }
 
-    private List<RtCkId<CkTypeId>> CollectTypeIdsForIndex(CkTypeInfo? collectionRootType, CkType? indexDefiningType,
+    private static List<RtCkId<CkTypeId>> CollectTypeIdsForIndex(CkTypeInfo? collectionRootType, CkType? indexDefiningType,
         string indexTypeName)
     {
         if (collectionRootType == null || indexDefiningType == null)
@@ -2139,7 +2168,7 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
         return typeIds;
     }
 
-    private IEnumerable<RtCkId<CkTypeId>> GetDerivedTypeIds(RtCkId<CkTypeId> baseRtCkTypeId, CkTypeInfo ckTypeInfo)
+    private static IEnumerable<RtCkId<CkTypeId>> GetDerivedTypeIds(RtCkId<CkTypeId> baseRtCkTypeId, CkTypeInfo ckTypeInfo)
     {
         // Get all inheritance relationships where the base type is our target type
         var directDerived = ckTypeInfo.InheritedTypes
@@ -2165,18 +2194,10 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
     private void AnalyseIndex(CkType ckTypeInfo, Dictionary<CkType, List<CkTypeIndex>> regularIndices,
         ref CkTypeIndex? textIndex)
     {
-        var indices = new List<CkTypeIndex>();
-        regularIndices.Add(ckTypeInfo, indices);
+        regularIndices.Add(ckTypeInfo, RegularIndexesOf(ckTypeInfo));
 
         if (ckTypeInfo.Indexes != null)
         {
-            // Add regular indexes (Ascending, Unique, UniqueNotDeleted)
-            indices.AddRange(
-                ckTypeInfo.Indexes.Where(i =>
-                    i.IndexType == IndexTypes.Ascending ||
-                    i.IndexType == IndexTypes.Unique ||
-                    i.IndexType == IndexTypes.UniqueNotDeleted).ToList());
-
             // Handle text indexes separately (only one text index allowed per collection)
             foreach (var index in ckTypeInfo.Indexes.Where(i => i.IndexType == IndexTypes.Text))
             {
@@ -2196,6 +2217,16 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                 textIndex.Fields = textIndex.Fields.Union(index.Fields).ToList();
             }
         }
+    }
+
+    /// <summary>
+    ///     The Ascending, Unique and UniqueNotDeleted indexes of a type; the position in the list is the number in the
+    ///     index name. Text indexes are merged per collection and are not part of it.
+    /// </summary>
+    private static List<CkTypeIndex> RegularIndexesOf(CkType ckTypeInfo)
+    {
+        var indices = (ckTypeInfo.Indexes ?? []).Where(i =>
+            i.IndexType is IndexTypes.Ascending or IndexTypes.Unique or IndexTypes.UniqueNotDeleted).ToList();
 
         // AB#4978: a declared owner attribute gets an implicit ascending index — the OwnedOnly
         // data-permission predicate filters (ckTypeId, attributes.<owner>) on every read.
@@ -2213,6 +2244,8 @@ internal sealed class MongoDbRepositoryDataSource : RepositoryDataSource, IMongo
                 ]
             });
         }
+
+        return indices;
     }
 
     public async Task<IOctoSession> CreateSessionAsync()
