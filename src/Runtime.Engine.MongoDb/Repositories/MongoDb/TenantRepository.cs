@@ -81,12 +81,16 @@ internal class TenantRepository(
     private RuntimeAggregationLimits? CurrentAggregationLimits() =>
         RuntimeAggregationBound.Current ?? ReadGuard?.ResolveAggregationLimits(TenantId);
 
-    /// <summary>Reports a single-origin read to the <see cref="ReadGuard" /> (AB#9824) and returns its result unchanged.</summary>
+    /// <summary>
+    ///     Reports a single-origin read to the <see cref="ReadGuard" /> and returns its result unchanged. An aggregation
+    ///     within its own bound is not reported: it has no take, but it is bounded. Above that bound it has its own signal
+    ///     and is reported here as before.
+    /// </summary>
     private IResultSet<TDocument> ObserveRead<TDocument>(IResultSet<TDocument> result, string readKind,
-        RtCkId<CkTypeId> ckTypeId, int? take, int? keyCount)
+        RtCkId<CkTypeId> ckTypeId, int? take, int? keyCount, bool aggregationWithinBound = false)
     {
         var guard = ReadGuard;
-        if (guard != null && guard.IsCandidate(take, keyCount))
+        if (guard != null && !aggregationWithinBound && guard.IsCandidate(take, keyCount))
         {
             guard.Observe(TenantId, readKind, ckTypeId.ToString(), take, keyCount, CountItems(result.Items));
         }
@@ -1341,7 +1345,7 @@ internal class TenantRepository(
     {
         var query = await CreateRtEntitiesByTypeQueryAsync<TEntity>(session, ckTypeId, queryOptions);
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ByType, ckTypeId, take,
-            null);
+            null, query.IsAggregationWithinBound);
     }
 
     /// <inheritdoc />
@@ -1353,7 +1357,7 @@ internal class TenantRepository(
 
         var query = await CreateRtEntitiesByTypeQueryAsync<RtEntity>(session, ckTypeId, queryOptions);
         return ObserveRead(await query.ExecuteQuery(session, skip, take, includeTotalCount), RuntimeReadKinds.ByType,
-            ckTypeId, take, null);
+            ckTypeId, take, null, query.IsAggregationWithinBound);
     }
 
     /// <inheritdoc />
@@ -1506,7 +1510,7 @@ internal class TenantRepository(
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.ById, ckTypeId, take,
-            rtIds.Count);
+            rtIds.Count, query.IsAggregationWithinBound);
     }
 
     /// <inheritdoc />
@@ -1609,11 +1613,11 @@ internal class TenantRepository(
                 .ToList();
 
             return ObserveRead(await query.ExecuteEnrichmentForIds(session, pageIds, cached.Value.TotalCount),
-                RuntimeReadKinds.GraphByType, ckTypeId, take, null);
+                RuntimeReadKinds.GraphByType, ckTypeId, take, null, query.IsAggregationWithinBound);
         }
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take, includeTotalCount),
-            RuntimeReadKinds.GraphByType, ckTypeId, take, null);
+            RuntimeReadKinds.GraphByType, ckTypeId, take, null, query.IsAggregationWithinBound);
     }
 
     public override async Task<IResultSet<RtEntityGraphItem>> GetRtEntitiesGraphByIdAsync(IOctoSession session,
@@ -1656,7 +1660,7 @@ internal class TenantRepository(
         query.TimeLimiter = CreateRuntimeQueryTimeLimiter(ckTypeId.ToString());
 
         return ObserveRead(await query.ExecuteQuery(session, skip, take), RuntimeReadKinds.GraphById, ckTypeId, take,
-            rtIds.Count);
+            rtIds.Count, query.IsAggregationWithinBound);
     }
 
     #endregion Data query

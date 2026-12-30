@@ -16,7 +16,8 @@ public enum RuntimeReadCapOutcome
     ///     No longer produced since AB#11347: a node read is never cut. Kept only so that source that names it still
     ///     compiles. A host built against an earlier version does not know <see cref="Limited" />: it would run a read
     ///     without take unbounded in Enforce. Every host must handle <see cref="Limited" /> with
-    ///     <see cref="RuntimeReadCapDecision.IsLimitExceeded" /> before a cluster runs Enforce.
+    ///     <see cref="RuntimeReadCapDecision.IsLimitExceeded" /> before a cluster runs Enforce, and declares it with
+    ///     <see cref="RuntimeReadCapPolicy.Apply(string, string, string, string, int?, bool)" />.
     /// </summary>
     Capped,
 
@@ -142,7 +143,8 @@ internal readonly record struct RuntimeReadCapSettings(
 
 /// <summary>
 ///     AB#8911, AB#11347: the limits of the runtime reads of pipeline nodes. The mesh adapter asks
-///     <see cref="Apply" /> (association targets: <see cref="DecidePerOrigin" />) before every such read, before paging,
+///     <see cref="Apply(string, string, string, string, int?, bool)" /> (association targets:
+///     <see cref="DecidePerOrigin" />) before every such read, before paging,
 ///     and calls <see cref="Report" /> when the number of hits is known. Registered by <c>AddRuntimeReadGuard</c>;
 ///     configured in the same section as the guard (<see cref="RuntimeReadGuardOptions" />).
 ///     <para>
@@ -233,7 +235,12 @@ public sealed class RuntimeReadCapPolicy
     ///     True for association targets: the node has no take option, so without a default the limit is the effective
     ///     maximum instead of a refusal.
     /// </param>
-    internal static RuntimeReadCapDecision Decide(RuntimeReadCapSettings settings, int? take, bool perOrigin = false)
+    /// <param name="handlesLimited">
+    ///     False for a host that does not handle <see cref="RuntimeReadCapOutcome.Limited" />: it gets
+    ///     <see cref="RuntimeReadCapOutcome.Refused" /> instead.
+    /// </param>
+    internal static RuntimeReadCapDecision Decide(RuntimeReadCapSettings settings, int? take, bool perOrigin = false,
+        bool handlesLimited = true)
     {
         var mode = settings.Mode;
         if (mode == RuntimeReadGuardMode.Off)
@@ -242,6 +249,12 @@ public sealed class RuntimeReadCapPolicy
         }
 
         var (outcome, limit) = DecideEnforce(settings, take, perOrigin);
+        if (outcome == RuntimeReadCapOutcome.Limited && !handlesLimited)
+        {
+            // The host would run the read without a bound. The limit of a refusal is the largest take that runs.
+            (outcome, limit) = (RuntimeReadCapOutcome.Refused, settings.MaxResultTake ?? settings.MaxTake);
+        }
+
         var enforced = mode == RuntimeReadGuardMode.Enforce;
         return new RuntimeReadCapDecision(
             enforced ? outcome : RuntimeReadCapOutcome.Unchanged,
@@ -283,15 +296,37 @@ public sealed class RuntimeReadCapPolicy
     ///     <see cref="RuntimeReadCapDecision.IsLimitExceeded" /> and calls <see cref="Report" />. When
     ///     <see cref="RuntimeReadCapOutcome.Refused" /> it fails the node with <c>RUNTIME_READ_UNBOUNDED</c>. The decision
     ///     never throws; a failing log or metric is swallowed.
+    ///     <para>
+    ///         This overload does not say whether the host handles <see cref="RuntimeReadCapOutcome.Limited" />. A later
+    ///         version answers <see cref="RuntimeReadCapOutcome.Refused" /> here instead: use the overload with
+    ///         <c>handlesLimited</c>.
+    ///     </para>
     /// </summary>
     /// <param name="tenantId">The tenant that is read.</param>
     /// <param name="ckTypeId">The CK type that is read.</param>
     /// <param name="nodeType">The node type, e.g. <c>GetRtEntitiesByType@1</c>.</param>
     /// <param name="nodePath">The path of the node in the pipeline.</param>
     /// <param name="take">The node's own take, or null.</param>
-    public RuntimeReadCapDecision Apply(string tenantId, string ckTypeId, string nodeType, string nodePath, int? take)
+    public RuntimeReadCapDecision Apply(string tenantId, string ckTypeId, string nodeType, string nodePath, int? take) =>
+        Apply(tenantId, ckTypeId, nodeType, nodePath, take, handlesLimited: true);
+
+    /// <summary>
+    ///     As <see cref="Apply(string, string, string, string, int?)" />, for a host that declares whether it handles
+    ///     <see cref="RuntimeReadCapOutcome.Limited" />.
+    /// </summary>
+    /// <param name="tenantId">The tenant that is read.</param>
+    /// <param name="ckTypeId">The CK type that is read.</param>
+    /// <param name="nodeType">The node type, e.g. <c>GetRtEntitiesByType@1</c>.</param>
+    /// <param name="nodePath">The path of the node in the pipeline.</param>
+    /// <param name="take">The node's own take, or null.</param>
+    /// <param name="handlesLimited">
+    ///     True: the host fails a limited read when <see cref="RuntimeReadCapDecision.IsLimitExceeded" />. False: in mode
+    ///     Enforce a read without take is refused, because the host would run it without a bound.
+    /// </param>
+    public RuntimeReadCapDecision Apply(string tenantId, string ckTypeId, string nodeType, string nodePath, int? take,
+        bool handlesLimited)
     {
-        var decision = Decide(_guard.ResolveCapSettings(), take);
+        var decision = Decide(_guard.ResolveCapSettings(), take, handlesLimited: handlesLimited);
         if (decision.Outcome != RuntimeReadCapOutcome.Refused)
         {
             return decision;
@@ -319,7 +354,9 @@ public sealed class RuntimeReadCapPolicy
 
     /// <summary>
     ///     Decides a read of association targets, which has no take option: in Enforce it is limited per origin to
-    ///     <c>DefaultTake</c>, else to the effective maximum, and never refused. Otherwise as <see cref="Apply" />.
+    ///     <c>DefaultTake</c>, else to the effective maximum, and never refused. Otherwise as
+    ///     <see cref="Apply(string, string, string, string, int?, bool)" />. Every caller must handle
+    ///     <see cref="RuntimeReadCapOutcome.Limited" />.
     /// </summary>
     public RuntimeReadCapDecision DecidePerOrigin() => Decide(_guard.ResolveCapSettings(), null, perOrigin: true);
 
@@ -327,7 +364,7 @@ public sealed class RuntimeReadCapPolicy
     ///     Reports a finished (or failed) read: counts its case and logs the event of the case. Call it once per read,
     ///     when the hits are known. Never throws.
     /// </summary>
-    /// <param name="decision">The decision of <see cref="Apply" /> or <see cref="DecidePerOrigin" />.</param>
+    /// <param name="decision">The decision of <c>Apply</c> or <see cref="DecidePerOrigin" />.</param>
     /// <param name="tenantId">The tenant that was read.</param>
     /// <param name="ckTypeId">The CK type that was read (for association reads the target type).</param>
     /// <param name="nodeType">The node type.</param>

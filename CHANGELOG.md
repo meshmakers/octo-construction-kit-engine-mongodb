@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#11587 New: a host declares with `RuntimeReadCapPolicy.Apply(..., handlesLimited)` whether it handles
+  `RuntimeReadCapOutcome.Limited`. With `false` a read without `take` is refused in `Enforce` instead of running without a
+  bound. The existing `Apply` is unchanged; a later version refuses there too, so hosts should move to the new overload.
+- AB#11586 Fix: an aggregation within its entity and group bound is no longer reported as an unbounded read (event 41001,
+  counter `octo.engine.runtime_read.unbounded`), in `Warn` and in `Enforce`. Above a bound nothing changes: 41006 is
+  logged, and in `Warn` 41001 as well.
 - AB#11302 New: the content of a blueprint backup (`snapshotJson` of `System/BlueprintBackup`) is masked in every
   rendered MongoDB command (Debug command log, slow-query WARN line and buffer, explain preview), before truncation and
   case-insensitively, as a known credential name (`MongoCommandSensitiveAttributeNames`). A backup can hold the plain

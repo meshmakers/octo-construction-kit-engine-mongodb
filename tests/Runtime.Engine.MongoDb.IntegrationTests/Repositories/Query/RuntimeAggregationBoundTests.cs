@@ -308,6 +308,90 @@ public class RuntimeAggregationBoundTests(ImportTestCkModelFixture fixture)
         }
     }
 
+    /// <summary>
+    ///     An aggregation has no take, but its own bound: within it the read is not reported as unbounded, although it
+    ///     loads more entities than <c>MaxTake</c>. Above it the aggregation reports its own signal, and in Warn the read
+    ///     is still reported as unbounded.
+    /// </summary>
+    [Theory]
+    [InlineData(RuntimeReadGuardMode.Warn, false)]
+    [InlineData(RuntimeReadGuardMode.Warn, true)]
+    [InlineData(RuntimeReadGuardMode.Enforce, false)]
+    [InlineData(RuntimeReadGuardMode.Enforce, true)]
+    public async Task ReadGuard_AggregationWithinItsBound_IsNoUnboundedRead_AboveItIsReported(
+        RuntimeReadGuardMode mode, bool grouping)
+    {
+        var (repository, _) = await SeedAsync();
+        Func<RtEntityQueryOptions> aggregation = grouping ? GroupByIsoCode : ScalarCount;
+
+        // Exactly at both bounds.
+        using (var within = Probe(CountryCount, GroupCount))
+        {
+            await ReadGraphAsync(aggregation());
+
+            Assert.Equal(0, within.WarningCount);
+            Assert.Equal(0, within.UnboundedReads());
+        }
+
+        await AssertAboveAsync(CountryCount - 1, GroupCount);
+        if (grouping)
+        {
+            await AssertAboveAsync(CountryCount, GroupCount - 1);
+        }
+
+        // Positive control: the same read without an aggregation is unbounded.
+        using var control = Probe(CountryCount, GroupCount);
+        await ReadGraphAsync(RtEntityQueryOptions.Create());
+        Assert.Single(control.UnboundedWarnings);
+        Assert.Equal(1, control.UnboundedReads());
+
+        async Task AssertAboveAsync(int maxEntities, int maxGroups)
+        {
+            using var above = Probe(maxEntities, maxGroups);
+            if (mode == RuntimeReadGuardMode.Enforce)
+            {
+                await Assert.ThrowsAsync<RuntimeAggregationLimitExceededException>(() =>
+                    ReadGraphAsync(aggregation()));
+            }
+            else
+            {
+                await ReadGraphAsync(aggregation());
+            }
+
+            Assert.Single(above.WarningsOf(RuntimeReadGuardEvents.AggregationAboveLimit));
+            var unbounded = mode == RuntimeReadGuardMode.Warn ? 1 : 0;
+            Assert.Equal(unbounded, above.UnboundedWarnings.Count);
+            Assert.Equal(unbounded, above.UnboundedReads());
+        }
+
+        ReadGuardProbe Probe(int maxEntities, int maxGroups) => new(new RuntimeReadGuardOptions
+        {
+            Mode = mode.ToString(), MaxTake = 2, MaxResultTake = maxEntities, MaxGroups = maxGroups
+        }, repository);
+
+        async Task ReadGraphAsync(RtEntityQueryOptions options)
+        {
+            using var session = await repository.GetSessionAsync();
+            await repository.GetRtEntitiesGraphByTypeAsync(session, TestCkIds.RtCkCountryTypeId, options, []);
+        }
+    }
+
+    [Fact]
+    public async Task ReadGuard_AggregationWithoutAnEntityBound_IsStillAnUnboundedRead()
+    {
+        var (repository, _) = await SeedAsync();
+        using var probe = new ReadGuardProbe(new RuntimeReadGuardOptions
+        {
+            Mode = nameof(RuntimeReadGuardMode.Warn), MaxTake = 2
+        }, repository);
+        using var scope = RuntimeAggregationBound.Use(new RuntimeAggregationLimits(null, GroupCount, false));
+        using var session = await repository.GetSessionAsync();
+
+        await repository.GetRtEntitiesGraphByTypeAsync(session, TestCkIds.RtCkCountryTypeId, GroupByIsoCode(), []);
+
+        Assert.Single(probe.UnboundedWarnings);
+    }
+
     private static RtEntityQueryOptions ScalarCount()
     {
         var options = RtEntityQueryOptions.Create();
