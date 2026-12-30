@@ -1,6 +1,6 @@
 ---
 description: "Index states: which index a CK type declares exists, failed or is missing; matching rules, cost, removal of entity values from error texts"
-applies_to: src/Runtime.Engine.MongoDb/Repositories/MongoDb/MongoDbRepositoryDataSource.IndexStates.cs, src/Runtime.Engine.MongoDb/Repositories/MongoDb/IndexErrorText.cs, src/Runtime.Contracts.MongoDb/Repositories/CkIndexStates.cs, tests/Runtime.Engine.MongoDb.IntegrationTests/CkIndexStatesTests.cs
+applies_to: ["src/Runtime.Engine.MongoDb/Repositories/MongoDb/MongoDbRepositoryDataSource.IndexStates.cs", "src/Runtime.Engine.MongoDb/Repositories/MongoDb/IndexErrorText.cs", "src/Runtime.Contracts.MongoDb/Repositories/CkIndexStates.cs", "tests/Runtime.Engine.MongoDb.IntegrationTests/CkIndexStatesTests.cs"]
 ---
 
 # Index states of the CK types
