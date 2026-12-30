@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories.Entities;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
@@ -39,6 +40,11 @@ public interface ICkMongoDbRepositoryDataSource
     /// </summary>
     Task UpgradeTiebreakIndexesAsync(IOctoSession session, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This data source does not support the tiebreak index upgrade.");
+
+    /// <inheritdoc cref="ITenantContext.GetIndexStatesAsync" />
+    Task<IReadOnlyList<CkTypeIndexStates>> GetIndexStatesAsync(CkIndexStateFilter? filter = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This data source does not support reading the index states.");
 
     /// <summary>
     ///     Removes the surplus copies of every association (origin, role, target) stored more than once - the oldest

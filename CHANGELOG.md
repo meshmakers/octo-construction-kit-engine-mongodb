@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#5373 New: `ITenantContext.GetIndexStatesAsync` reads per CK type which declared indexes are applied, failed or missing.
+  The indexes in the database decide, so an index is missing also when no state was ever recorded; the recorded states add
+  the error and the time. The number of queries does not depend on the number of types, plus one index list per collection.
+  The error texts hold no entity values: a duplicate key error ends at the key, for every caller. Read-only, no CK model
+  change, the import and its log line for a failed build are unchanged. Docs: `docs/index-states.md`. Tests:
+  `CkIndexStatesTests`, `IndexErrorTextTests`, `IndexStateServiceLogTests`.
 - AB#11587 New: a host declares with `RuntimeReadCapPolicy.Apply(..., handlesLimited)` whether it handles
   `RuntimeReadCapOutcome.Limited`. With `false` a read without `take` is refused in `Enforce` instead of running without a
   bound. The existing `Apply` is unchanged; a later version refuses there too, so hosts should move to the new overload.
