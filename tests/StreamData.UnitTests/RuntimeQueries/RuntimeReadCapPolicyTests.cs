@@ -185,10 +185,10 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
             Decide(RuntimeReadGuardMode.Enforce, int.MaxValue, maxResult: int.MaxValue).Outcome);
     }
 
-    // Abuse case (Tyr, #345, (b)): a host that does not handle Limited runs the read with Take and no bound. The
-    // engine keeps the contract a host needs to fail closed: Limited is the only outcome of a read without take in
+    // Abuse case: a host that does not handle Limited runs the read with Take and no bound. A host that says so is
+    // refused (HostThatDoesNotHandleLimited_*). The engine keeps the contract a host needs to fail closed: Limited is the only outcome of a read without take in
     // Enforce besides Refused, it always carries a Limit of at least 1 and the node's own (missing) take, and Capped is
-    // never produced. A host that ignores Limited is a known limitation of the rollout (PR #345), not of this policy.
+    // never produced.
     [Theory]
     [InlineData(null, null, null, false)]
     [InlineData(null, null, null, true)]
@@ -222,6 +222,62 @@ public sealed class RuntimeReadCapPolicyTests : IDisposable
             Assert.True(decision.IsLimitExceeded(decision.Limit!.Value + 1L));
             Assert.False(decision.IsLimitExceeded(decision.Limit.Value));
         }
+    }
+
+    [Theory]
+    // take, defaultTake, maxResult, limit of the refusal (the largest take that runs)
+    [InlineData(null, 50, null, 1000)]
+    [InlineData(-1, 50, 100, 100)]
+    [InlineData(int.MaxValue, 50, 100, 100)]
+    [InlineData(null, 5000, 100, 100)]
+    [InlineData(null, null, null, 1000)]
+    public void HostThatDoesNotHandleLimited_ReadWithoutTake_IsRefusedInEnforce_AndUnchangedOtherwise(int? take,
+        int? defaultTake, int? maxResult, int limit)
+    {
+        foreach (var mode in Enum.GetValues<RuntimeReadGuardMode>())
+        {
+            var decision = ApplyDeclared(mode, take, defaultTake, maxResult, handlesLimited: false);
+
+            var enforced = mode == RuntimeReadGuardMode.Enforce;
+            Assert.Equal(enforced ? RuntimeReadCapOutcome.Refused : RuntimeReadCapOutcome.Unchanged, decision.Outcome);
+            Assert.Equal(enforced ? null : take, decision.Take);
+            Assert.Equal(enforced ? limit : null, decision.Limit);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, RuntimeReadCapOutcome.Unchanged)]
+    [InlineData(100, RuntimeReadCapOutcome.Unchanged)]
+    [InlineData(101, RuntimeReadCapOutcome.Refused)]
+    public void ATakeOfTheAuthor_IsDecidedTheSame_WhateverTheHostDeclares(int take, RuntimeReadCapOutcome outcome)
+    {
+        Assert.Equal(outcome, ApplyDeclared(RuntimeReadGuardMode.Enforce, take, 50, 100, true).Outcome);
+        Assert.Equal(outcome, ApplyDeclared(RuntimeReadGuardMode.Enforce, take, 50, 100, false).Outcome);
+    }
+
+    [Fact]
+    public void ReadWithoutTake_IsLimited_ForAHostThatHandlesIt_AndStillWithoutADeclaration()
+    {
+        var declared = ApplyDeclared(RuntimeReadGuardMode.Enforce, null, 50, null, true);
+
+        Assert.Equal(RuntimeReadCapOutcome.Limited, declared.Outcome);
+        Assert.Equal(50, declared.Limit);
+        Assert.Equal(declared, ApplyDeclared(RuntimeReadGuardMode.Enforce, null, 50, null, null));
+    }
+
+    /// <summary>One decision through the public API; <paramref name="handlesLimited" /> null: without a declaration.</summary>
+    private RuntimeReadCapDecision ApplyDeclared(RuntimeReadGuardMode mode, int? take, int? defaultTake, int? maxResult,
+        bool? handlesLimited)
+    {
+        var options = new RuntimeReadGuardOptions
+        {
+            Mode = mode.ToString(), DefaultTake = defaultTake, MaxResultTake = maxResult
+        };
+        var policy = RuntimeReadCapPolicy.Create(() => options,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, _meterFactory);
+        return handlesLimited is { } declared
+            ? policy.Apply("t", "Test/Type", "Node@1", "path", take, declared)
+            : policy.Apply("t", "Test/Type", "Node@1", "path", take);
     }
 
     [Fact]
