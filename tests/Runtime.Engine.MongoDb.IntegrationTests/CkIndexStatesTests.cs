@@ -101,11 +101,11 @@ public class CkIndexStatesTests(ImportTestCkModelFixture fixture)
             Assert.All(types.SelectMany(t => t.Indexes).Where(i => i.CollectionCount > 0),
                 i => Assert.Equal(CkDeclaredIndexState.Applied, i.State));
 
-            var root = Assert.Single(types, t => t.CkTypeId.FullName == $"{model}-1.0.0/{Root}");
+            var root = Assert.Single(types, t => t.CkTypeId.FullName == $"{model}-1.0.0/{Root}-1");
             Assert.Equal([IndexTypes.Ascending, IndexTypes.Unique, IndexTypes.Ascending, IndexTypes.Text],
                 root.Indexes.Select(i => i.IndexType));
             Assert.Equal([false, true, false, false], root.Indexes.Select(i => i.IsUnique));
-            var child = Assert.Single(types, t => t.CkTypeId.FullName == $"{model}-1.0.0/{Child}");
+            var child = Assert.Single(types, t => t.CkTypeId.FullName == $"{model}-1.0.0/{Child}-1");
             Assert.Equal([IndexTypes.Ascending, IndexTypes.Text], child.Indexes.Select(i => i.IndexType));
             // One index in the database serves both types.
             Assert.Equal(root.Indexes[0].Name, child.Indexes[0].Name);
@@ -264,7 +264,7 @@ public class CkIndexStatesTests(ImportTestCkModelFixture fixture)
             await tenant.ImportCkModelAsync(Model(model, "1.0.0", rootIndexes: [Index(IndexTypeDto.Ascending, First)]));
 
             var ofModel = await tenant.GetIndexStatesAsync(new CkIndexStateFilter { ModelName = model });
-            Assert.Equal([$"{model}-1.0.0/{Child}", $"{model}-1.0.0/{Root}", $"{model}-1.0.0/{Unstored}"],
+            Assert.Equal([$"{model}-1.0.0/{Child}-1", $"{model}-1.0.0/{Root}-1", $"{model}-1.0.0/{Unstored}-1"],
                 ofModel.Select(t => t.CkTypeId.FullName));
             Assert.Empty(ofModel[0].Indexes);
 
@@ -299,7 +299,7 @@ public class CkIndexStatesTests(ImportTestCkModelFixture fixture)
             {
                 TypeId = new CkTypeId($"Derived{i}"),
                 DerivedFromCkTypeId = new CkId<CkTypeId>($"{model}-1.0.0/{Root}"),
-                Indexes = [Index(IndexTypeDto.Unique, First)]
+                Indexes = [Index(IndexTypeDto.Ascending, First)]
             }));
             await tenant.ImportCkModelAsync(compiled);
 

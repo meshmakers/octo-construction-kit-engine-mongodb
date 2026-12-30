@@ -27,7 +27,7 @@ public class IndexStateServiceLogTests
 
         var (level, message, _) = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Warning, level);
-        Assert.Equal("Index 'ModelType_0' failed for type 'Model-1.0.0/Type' on collection 'RtEntity_ModelType': " +
+        Assert.Equal("Index 'ModelType_0' failed for type 'Model-1.0.0/Type-1' on collection 'RtEntity_ModelType': " +
                      "E11000 duplicate key", message);
     }
 
